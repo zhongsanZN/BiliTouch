@@ -709,6 +709,7 @@ public partial class PlayerWindow
         var source = e.OriginalSource as DependencyObject;
         if (IsInAnyPlayerPopup(source)) { _videoGestureActive = false; return; }
         if (ControlBar != null && (ControlBar.IsMouseOver || IsDescendantOf(source, ControlBar))) { _videoGestureActive = false; return; }
+        if (TouchHelp?.Visibility == Visibility.Visible && IsDescendantOf(source, TouchHelp)) { _videoGestureActive = false; return; }
         // 落在窗口边缘缩放带里的按下是"拖边缘改大小", 不算视频区手势(见 TryBeginEdgeResize)
         if (TryBeginEdgeResize()) { e.Handled = true; return; }
         if (_mp == null) return;
@@ -745,6 +746,14 @@ public partial class PlayerWindow
         // 跳过提示条上的点击(「撤回」按钮)同样不算视频区手势 ——
         // 它是覆盖层里除了控制栏之外唯一会吃掉左键的自绘元素, 不挡住就会"点撤回顺带切一次播放/暂停"。
         if (SkipNoticeBorder != null && SkipNoticeBorder.IsMouseOver) return;
+        if (TouchHelp?.Visibility == Visibility.Visible)
+        {
+            DismissTouchHelp();
+            ShowControls();
+            _videoGestureActive = false;
+            e.Handled = true;
+            return;
+        }
         // ★ 弹层开着 ⇒ 这次按下属于浮层, 视频区手势**不起步**。
         //   这是整套防护的地基(见 _videoGestureActive 的说明): 不起步, 随后漏进来的
         //   那个孤立 Up 才会因为"没有配对 Down"而被丢掉。
@@ -1125,6 +1134,11 @@ public partial class PlayerWindow
     /// </summary>
     private void HandleBackRequest()
     {
+        if (TouchHelp?.Visibility == Visibility.Visible)
+        {
+            DismissTouchHelp();
+            return;
+        }
         if (DanmakuAreaPopup?.IsOpen == true)
         {
             CloseDanmakuAreaPopup();

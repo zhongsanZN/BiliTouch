@@ -1529,6 +1529,8 @@ public class AppSettings
     public bool PlayerDefaultMaximized { get; set; }
     public TabletMode TabletMode { get; set; } = TabletMode.Off;
     public bool SurfaceTabletHintDismissed { get; set; }
+    /// <summary>播放器首次触屏手势说明是否已展示过（持久化，避免每次打开新视频重复弹出）</summary>
+    public bool PlayerTouchHelpShown { get; set; }
     public int TouchpadFeedSensitivity { get; set; } = 100;
     public int FeedWheelScalePercent {get;set;}
 

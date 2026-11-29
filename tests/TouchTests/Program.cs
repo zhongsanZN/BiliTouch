@@ -456,12 +456,18 @@ internal static class Program
         Check(Math.Abs(info.PanningRatio - 0.75) < 0.01, "touch panning ratio is softened for touchpads");
         Check(VirtualizingPanel.GetScrollUnit(Element<ListBox>(player, "SeasonList")) == ScrollUnit.Pixel,
             "player episode list is configured for per-pixel touch panning");
+        var prevTouchHelpShown = Svc.Settings.PlayerTouchHelpShown;
+        Svc.Settings.PlayerTouchHelpShown = false;
+        try
+        {
         var finger = new Finger(root);
         finger.Down(x, y); finger.Up(x, y); Pump(500);
-        // ★ 首次用手指点: 现在会自动弹出手势说明(控制栏的「触控」按钮已删)。
+        // ★ 首次用手指点: 现在会自动弹出手势说明(控制栏的「触控」按钮已删), 且立刻持久化标记避免后续新视频再弹。
         //   所以这里先断言"说明被自动打开", 再关掉它继续测普通点击。
         Check(help.Visibility == Visibility.Visible,
             "the first real finger opens the gesture sheet (no toggle button needed)");
+        Check(Svc.Settings.PlayerTouchHelpShown,
+            "opening the gesture sheet persists PlayerTouchHelpShown so subsequent videos will not re-prompt");
         Call(player, "OnTouchHelpClose", player, new RoutedEventArgs());
         Pump(120);
         // 首次弹说明时顺带 StartControlsHideCountdown 了, 控件可能已自动收起。
@@ -586,7 +592,13 @@ internal static class Program
         Call(player, "InfoUp");
         Pump(400);
         Check(introTab.IsChecked == true, "horizontal swipe switches back to the intro tab");
-        player.Close(); Pump(1400);
+        }
+        finally
+        {
+            Svc.Settings.PlayerTouchHelpShown = prevTouchHelpShown;
+            Svc.Settings.SaveNow();
+            player.Close(); Pump(1400);
+        }
     }
 
     private static T Element<T>(PlayerWindow player, string name) => (T)player.FindName(name)!;

@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BiliTouch.Helpers;
+using BiliTouch.Services;
 
 namespace BiliTouch.Views;
 
@@ -20,8 +21,6 @@ public partial class PlayerWindow
     private double _touchBrightness = 1, _touchStartBrightness;
     private bool _touchDoubleTap, _touchOwnsSeek;
     private bool _lastPlayerInputWasTouch;
-    /// <summary>手势说明只在首次用手指点时自动弹一次(控制栏的「触控」按钮已删除)</summary>
-    private bool _touchHelpShown;
 
     // ---- 双指捏合 = 全屏 / 退出全屏 ----
     // 手机/平板上这是最自然的"放大画面"手势: 两指张开 → 全屏, 捏合 → 退出。
@@ -122,11 +121,12 @@ public partial class PlayerWindow
         }
         if (IsTouchControl(touchSource) || AnyPlayerPopupOpen || _mp == null) return;
         // ★ 首次用手指点视频: 自动弹一次手势说明(控制栏那个「触控」按钮已经删了)。
-        //   只弹一次; 这一次触摸**只用于展示**, 不继续走单击/长按 —— 否则同一帧里
+        //   状态持久化在 Svc.Settings.PlayerTouchHelpShown，避免关闭播放器窗口再开新视频或重启后反复弹出。
+        //   这一次触摸**只用于展示**, 不继续走单击/长按 —— 否则同一帧里
         //   下面那段"点说明面板就收起"会立刻把它关掉(自己吃自己)。
-        if (!_touchHelpShown)
+        if (!Svc.Settings.PlayerTouchHelpShown)
         {
-            _touchHelpShown = true;
+            Svc.Settings.MarkPlayerTouchHelpShown();
             TouchHelp.Visibility = Visibility.Visible;
             ShowControls();
             StartControlsHideCountdown();
@@ -137,9 +137,8 @@ public partial class PlayerWindow
         {
             // Tapping the picture dismisses the gesture sheet instead of toggling the control bar.
             e.Handled = true;
-            TouchHelp.Visibility = Visibility.Collapsed;
+            DismissTouchHelp();
             ShowControls();
-            StartControlsHideCountdown();
             return;
         }
         e.Handled = true; // Prevent WPF from promoting this gesture to mouse clicks/right-clicks.
@@ -425,6 +424,12 @@ public partial class PlayerWindow
 
     private void OnTouchHelpClose(object sender, RoutedEventArgs e)
     {
+        DismissTouchHelp();
+    }
+
+    private void DismissTouchHelp()
+    {
+        Svc.Settings.MarkPlayerTouchHelpShown();
         TouchHelp.Visibility = Visibility.Collapsed;
         StartControlsHideCountdown();
     }

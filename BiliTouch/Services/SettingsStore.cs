@@ -58,6 +58,7 @@ public class SettingsStore
     {if(PlayerDefaultMaximized==enabled)return;PlayerDefaultMaximized=enabled;Save();}
     public TabletMode TabletMode { get; set; } = TabletMode.Off;
     public bool SurfaceTabletHintDismissed { get; set; }
+    public bool PlayerTouchHelpShown { get; set; }
     public void SetTabletMode(TabletMode mode)
     {
         if (!Enum.IsDefined(typeof(TabletMode), mode)) mode = TabletMode.Off;
@@ -70,6 +71,12 @@ public class SettingsStore
     {
         if (SurfaceTabletHintDismissed) return;
         SurfaceTabletHintDismissed = true;
+        Save();
+    }
+    public void MarkPlayerTouchHelpShown()
+    {
+        if (PlayerTouchHelpShown) return;
+        PlayerTouchHelpShown = true;
         Save();
     }
 
@@ -615,6 +622,7 @@ public class SettingsStore
         PlayerDefaultMaximized = s.PlayerDefaultMaximized;
         TabletMode = Enum.IsDefined(typeof(TabletMode), s.TabletMode) ? s.TabletMode : TabletMode.Off;
         SurfaceTabletHintDismissed = s.SurfaceTabletHintDismissed;
+        PlayerTouchHelpShown = s.PlayerTouchHelpShown;
         ExperimentalVideoEnhancement=s.ExperimentalVideoEnhancement;VideoEnhancementActive=s.VideoEnhancementActive;
         VideoEnhancementMode=s.VideoEnhancementMode=="视频处理器缩放"?s.VideoEnhancementMode:"自动厂商增强";
         VideoEnhancementHdr=s.VideoEnhancementHdr;EnhancementAdapterId=s.EnhancementAdapterId??"auto";
@@ -890,6 +898,7 @@ public class SettingsStore
         PlayerDefaultMaximized = PlayerDefaultMaximized,
         TabletMode = TabletMode,
         SurfaceTabletHintDismissed = SurfaceTabletHintDismissed,
+        PlayerTouchHelpShown = PlayerTouchHelpShown,
         ExperimentalVideoEnhancement=ExperimentalVideoEnhancement,VideoEnhancementActive=VideoEnhancementActive,
         VideoEnhancementMode=VideoEnhancementMode,VideoEnhancementHdr=VideoEnhancementHdr,EnhancementAdapterId=EnhancementAdapterId,
         TouchpadFeedSensitivity = TouchpadFeedSensitivity,

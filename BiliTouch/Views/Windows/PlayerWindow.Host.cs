@@ -111,6 +111,11 @@ public partial class PlayerWindow
     internal bool HandleEmbeddedBack()
     {
         if (!_isEmbeddedInMain) return false;
+        if (TouchHelp?.Visibility == Visibility.Visible)
+        {
+            DismissTouchHelp();
+            return true;
+        }
         if (_portraitDrawerOpen)
         {
             SetPortraitCommentDrawerOpen(false);

@@ -1660,7 +1660,7 @@
                                 <StackPanel>
                                     <TextBlock Text="触屏手势" FontSize="18" Foreground="White" Margin="0,0,0,12" />
                                     <TextBlock Foreground="White" FontSize="14" TextWrapping="Wrap" LineHeight="25"
-                                               Text="单击画面：显示 / 隐藏控制栏&#10;双击画面：进入 / 退出全屏&#10;横向滑动：预览进度，松手跳转&#10;左侧上下滑：画面亮度（不改系统亮度）&#10;右侧上下滑：音量&#10;长按画面（播放中）：临时倍速，松手恢复&#10;播放 / 暂停：点控制栏左侧按钮" />
+                                               Text="单击画面：显示 / 隐藏控制栏&#10;双击画面：播放 / 暂停&#10;双指张开 / 捏合：进入 / 退出全屏&#10;横向滑动：预览进度，松手跳转&#10;左侧上下滑：画面亮度（不改系统亮度）&#10;右侧上下滑：音量&#10;长按画面（播放中）：临时倍速，松手恢复" />
                                     <Button Style="{StaticResource PlayerTextBtn}"
                                             Margin="0,14,0,0" HorizontalAlignment="Stretch"
                                             Click="OnTouchHelpClose" AutomationProperties.Name="关闭手势说明">

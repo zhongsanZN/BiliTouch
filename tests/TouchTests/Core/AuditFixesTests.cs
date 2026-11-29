@@ -49,6 +49,7 @@ internal static class AuditFixesTests
         TestPrecisionTouchpadContactMotion(check);
         TestNativeTouchFeedbackFollowsWindowSource(check);
         TestHomePageTouchSwipePointerIsolation(check);
+        TestPlayerTouchHelpShownOncePersisted(check);
         TestDashRemuxerCttsLeadingZeros(check);
         TestDynamicLikeIconStability(check);
         TestVideoTailEndingAndElstPatch(check);
@@ -255,6 +256,113 @@ internal static class AuditFixesTests
         finally
         {
             win.Close();
+        }
+    }
+
+    private static void TestPlayerTouchHelpShownOncePersisted(Action<bool, string> check)
+    {
+        var apply = typeof(SettingsStore).GetMethod("ApplySanitized", AnyPrivate)!;
+        var snapshot = typeof(SettingsStore).GetMethod("Snapshot", AnyPrivate)!;
+
+        // 1. SettingsStore 读写契约与旧配置兼容（缺少字段默认 false，标记后快照保持 true）
+        var legacyStore = new SettingsStore();
+        apply.Invoke(legacyStore, new object[] { new AppSettings() });
+        check(!legacyStore.PlayerTouchHelpShown,
+            "SettingsStore defaults PlayerTouchHelpShown to false on legacy configs");
+        legacyStore.PlayerTouchHelpShown = true;
+        var snap = (AppSettings)snapshot.Invoke(legacyStore, null)!;
+        check(snap.PlayerTouchHelpShown,
+            "SettingsStore.Snapshot preserves PlayerTouchHelpShown");
+
+        // 2. 真实窗口验证：首次触屏只弹一次并落盘；关闭播放器再开新视频窗口不再重复弹出，且手势文案准确。
+        void Pump(int ms)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+
+        var prevShown = Svc.Settings.PlayerTouchHelpShown;
+        PlayerWindow? first = null;
+        PlayerWindow? second = null;
+        try
+        {
+            Svc.Settings.PlayerTouchHelpShown = false;
+            Svc.Settings.SaveNow();
+
+            first = new PlayerWindow { Width = 1100, Height = 760, ShowInTaskbar = false, ShowActivated = false };
+            first.Show();
+            Pump(250);
+
+            var root1 = (Grid)first.FindName("VideoAreaRoot")!;
+            var help1 = (Border)first.FindName("TouchHelp")!;
+            var controls1 = (Border)first.FindName("ControlBar")!;
+            var helpTexts = string.Join("\n", ((StackPanel)help1.Child).Children.OfType<TextBlock>().Select(t => t.Text));
+            check(helpTexts.Contains("双击画面：播放 / 暂停", StringComparison.Ordinal)
+                  && helpTexts.Contains("双指张开 / 捏合：进入 / 退出全屏", StringComparison.Ordinal)
+                  && !helpTexts.Contains("双击画面：进入 / 退出全屏", StringComparison.Ordinal),
+                "TouchHelp copy reflects current double-tap play/pause and pinch fullscreen gestures");
+
+            var f1 = new SyntheticTouchFinger(root1);
+            f1.Down(root1.ActualWidth / 2, root1.ActualHeight / 2);
+            f1.Up(root1.ActualWidth / 2, root1.ActualHeight / 2);
+            Pump(120);
+            check(help1.Visibility == Visibility.Visible && Svc.Settings.PlayerTouchHelpShown && controls1.IsHitTestVisible,
+                "first-ever finger tap on video shows TouchHelp once and marks PlayerTouchHelpShown");
+
+            // 模拟应用重启：从磁盘重新加载 SettingsStore，确认状态已持久化。
+            Svc.Settings.Flush();
+            var reloaded = new SettingsStore();
+            reloaded.Load();
+            check(reloaded.PlayerTouchHelpShown,
+                "PlayerTouchHelpShown persists to settings.json across restarts");
+
+            // 再次点击画面空白处收起提示面板，不误隐藏控制栏。
+            var fDismiss = new SyntheticTouchFinger(root1);
+            fDismiss.Down(36, 36);
+            fDismiss.Up(36, 36);
+            Pump(120);
+            check(help1.Visibility == Visibility.Collapsed && controls1.IsHitTestVisible,
+                "tapping outside TouchHelp dismisses it without hiding controls");
+
+            // Esc/返回键应优先收起 TouchHelp，不直接关窗。
+            typeof(PlayerWindow).GetMethod("OnTouchHelpClick", AnyPrivate)!.Invoke(first, new object[] { first, new RoutedEventArgs() });
+            Pump(40);
+            typeof(PlayerWindow).GetMethod("HandleBackRequest", AnyPrivate)!.Invoke(first, null);
+            Pump(40);
+            check(help1.Visibility == Visibility.Collapsed && !first.IsClosing,
+                "HandleBackRequest dismisses visible TouchHelp without closing PlayerWindow");
+
+            // 关闭旧播放器，再打开全新播放器窗口（模拟看完上一个视频后再打开新视频）。
+            first.Close();
+            first = null;
+            Pump(300);
+
+            second = new PlayerWindow { Width = 1100, Height = 760, ShowInTaskbar = false, ShowActivated = false };
+            second.Show();
+            Pump(250);
+            typeof(PlayerWindow).GetMethod("ShowControls", AnyPrivate)!.Invoke(second, null);
+            Pump(60);
+
+            var root2 = (Grid)second.FindName("VideoAreaRoot")!;
+            var help2 = (Border)second.FindName("TouchHelp")!;
+            var controls2 = (Border)second.FindName("ControlBar")!;
+            var f2 = new SyntheticTouchFinger(root2);
+            f2.Down(root2.ActualWidth / 2, root2.ActualHeight / 2);
+            f2.Up(root2.ActualWidth / 2, root2.ActualHeight / 2);
+            Pump(450);
+            check(help2.Visibility == Visibility.Collapsed && !controls2.IsHitTestVisible,
+                "opening a new PlayerWindow never re-shows TouchHelp and handles the first finger tap normally");
+        }
+        finally
+        {
+            try { first?.Close(); } catch { }
+            try { second?.Close(); } catch { }
+            Svc.Settings.PlayerTouchHelpShown = prevShown;
+            Svc.Settings.SaveNow();
+            Pump(200);
         }
     }
 
