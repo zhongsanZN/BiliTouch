@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="BiliTouch.WinUI.Pages.DynamicDetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Background="Transparent"
+    KeyDown="OnPageKeyDown">
+
+    <!-- 1:1 复刻原版 WPF DynamicDetailPage：桌面左 3* 动态正文与左下原生评论图片展开区 | 分隔线 | 右 2* 评论列表与表情输入区；平板竖屏自动切上下分栏 -->
+    <Grid x:Name="DetailBody" Margin="24,10,24,18" SizeChanged="OnDetailBodySizeChanged">
+        <Grid x:Name="DetailColumns">
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="DetailTopRow" Height="0" />
+                <RowDefinition x:Name="DetailBottomRow" Height="*" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="DetailLeftCol" Width="3*" MinWidth="260" />
+                <ColumnDefinition x:Name="DetailMidCol" Width="20" />
+                <ColumnDefinition x:Name="DetailRightCol" Width="2*" MinWidth="300" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左栏：动态主体 + 详情加载/错误提示 + 左下原生评论图片查看区（不弹窗！） -->
+            <ScrollViewer x:Name="DynamicBodyScroll"
+                          Grid.Row="1" Grid.Column="0"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          HorizontalScrollMode="Disabled"
+                          IsHorizontalRailEnabled="False">
+                <StackPanel Spacing="10" Padding="0,0,8,20">
+                    <controls:DynamicCardControl x:Name="MainCard" IsDetail="True" MaxWidth="820" HorizontalAlignment="Stretch" />
+
+                    <StackPanel x:Name="DetailLoadingBar" Orientation="Horizontal" Spacing="8" Margin="4,0" Visibility="Collapsed">
+                        <ProgressRing x:Name="DetailLoadingRing" Width="16" Height="16" IsActive="False" />
+                        <TextBlock Text="正在加载完整动态内容…" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="DetailErrorBar" Spacing="6" Margin="4,0" Visibility="Collapsed">
+                        <TextBlock x:Name="DetailErrorText" FontSize="12.5" TextWrapping="Wrap" Foreground="{StaticResource BiliDangerTextBrush}" />
+                        <Button Content="重新加载完整内容" Style="{StaticResource BiliSubtleButtonStyle}" HorizontalAlignment="Left" Click="OnReloadDetailClick" />
+                    </StackPanel>
+
+                    <!-- 左下角原生评论图片内联查看区（1:1 复刻 WPF InlineImageHost，不生硬弹窗！） -->
+                    <Border x:Name="InlineImageHost"
+                            Visibility="Collapsed"
+                            CornerRadius="12"
+                            Padding="12"
+                            Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="&#xE8B9;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="13.5" Foreground="{StaticResource BiliAccentTextBrush}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="InlineImageTitle" Text="评论图片" FontSize="13" FontWeight="Bold"
+                                               Foreground="{StaticResource BiliTextPrimaryBrush}" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="360" />
+                                </StackPanel>
+                                <Button HorizontalAlignment="Right" Style="{StaticResource BiliBareIconButtonStyle}"
+                                        Width="30" Height="30" Click="OnCloseInlineImageClick" ToolTipService.ToolTip="关闭 (Esc)">
+                                    <TextBlock Text="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" />
+                                </Button>
+                            </Grid>
+
+                            <ContentControl x:Name="InlineImageGallerySlot"
+                                            Height="360"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch"
+                                            VerticalContentAlignment="Stretch" />
+
+                            <TextBlock Text="支持滚轮缩放 / 拖拽平移 / 左右切换 / 保存原图 · Esc 关闭"
+                                       FontSize="11" Foreground="{StaticResource BiliTextTertiaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 中间 1px 分隔线 -->
+            <Border x:Name="DetailDivider"
+                    Grid.Row="1" Grid.Column="1"
+                    Width="1"
+                    HorizontalAlignment="Center"
+                    Background="{StaticResource BiliDividerBrush}"
+                    Margin="0,4,0,4" />
+
+            <!-- 右栏：评论区顶栏（最热/最新）+ 可滚动评论流 + 底部表情/回复发送条 -->
+            <Grid x:Name="CommentsPane" Grid.Row="1" Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 评论标题 + 最热/最新切换 -->
+                <Grid Grid.Row="0" Margin="4,2,4,10">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock x:Name="CommentHeader" Text="评论" FontSize="17" FontWeight="Bold"
+                                   Foreground="{StaticResource BiliTextPrimaryBrush}" VerticalAlignment="Center" />
+                        <ProgressRing x:Name="LoadingRing" Width="16" Height="16" IsActive="False" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="SortHotBtn" Content="最热" Padding="10,4" FontSize="12" CornerRadius="6" BorderThickness="0" Click="OnSortHotClick" />
+                        <Button x:Name="SortTimeBtn" Content="最新" Padding="10,4" FontSize="12" CornerRadius="6" BorderThickness="0" Click="OnSortTimeClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- 评论滚动列表（带触底预取 + 空态/错误重试） -->
+                <Grid x:Name="CommentsScrollHost" Grid.Row="1">
+                    <ScrollViewer x:Name="CommentsScroller"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Disabled"
+                                  IsHorizontalRailEnabled="False"
+                                  ViewChanged="OnCommentsViewChanged">
+                        <StackPanel Padding="4,0,8,16" Spacing="4">
+                            <StackPanel x:Name="CommentsStack" />
+                            <TextBlock x:Name="CommentsStatusText" Visibility="Collapsed" Margin="0,12,0,4"
+                                       FontSize="12.5" TextWrapping="Wrap" HorizontalAlignment="Center"
+                                       Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                            <Button x:Name="BtnRetryComments" Content="重试加载评论" Visibility="Collapsed"
+                                    Style="{StaticResource BiliSubtleButtonStyle}" HorizontalAlignment="Center"
+                                    Margin="0,4,0,0" Click="OnRetryCommentsClick" />
+                            <Button x:Name="BtnLoadMore" Content="加载更多评论" Style="{StaticResource BiliSubtleButtonStyle}"
+                                    HorizontalAlignment="Center" Margin="0,8,0,0" Visibility="Collapsed" Click="OnLoadMoreClick" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+
+                <!-- 底部评论输入区（支持完整 EmotePickerControl 小黄脸 / 收藏集表情 / 颜文字） -->
+                <Border Grid.Row="2" Margin="0,8,0,0" Padding="10" CornerRadius="10"
+                        Background="{StaticResource BiliCardBackgroundBrush}"
+                        BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                    <StackPanel Spacing="6">
+                        <StackPanel x:Name="ReplyTargetBar" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                            <TextBlock x:Name="ReplyTargetText" FontSize="12" Foreground="{StaticResource BiliAccentTextBrush}" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" MaxWidth="240" />
+                            <Button Content="取消" Padding="8,2" FontSize="11" Style="{StaticResource BiliSubtleButtonStyle}" Click="OnCancelReplyClick" />
+                        </StackPanel>
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ReplyBox" Grid.Column="0"
+                                     PlaceholderText="说点什么… (Ctrl+Enter 发送)"
+                                     AcceptsReturn="True" TextWrapping="Wrap"
+                                     MinHeight="40" MaxHeight="92" MaxLength="1000"
+                                     KeyDown="OnReplyKeyDown" />
+                            <Button x:Name="BtnEmote" Grid.Column="1" Content="表情"
+                                    Style="{StaticResource BiliSubtleButtonStyle}"
+                                    MinHeight="40" Padding="10,6" VerticalAlignment="Bottom"
+                                    ToolTipService.ToolTip="插入小黄脸 / 收藏集表情 / 颜文字"
+                                    Click="OnEmoteClick" />
+                            <Button x:Name="BtnSend" Grid.Column="2" Content="发送"
+                                    Style="{StaticResource BiliAccentButtonStyle}"
+                                    MinHeight="40" Padding="14,6" VerticalAlignment="Bottom"
+                                    Click="OnSendCommentClick" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

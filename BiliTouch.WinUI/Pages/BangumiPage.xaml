@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="BiliTouch.WinUI.Pages.BangumiPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Transparent">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Padding="28,8,28,80" Spacing="18" MaxWidth="1040" HorizontalAlignment="Left">
+            <ProgressRing x:Name="LoadingRing" Width="32" Height="32" HorizontalAlignment="Center" IsActive="True" />
+
+            <!-- 头部海报与简介 -->
+            <Border x:Name="DetailCard" Visibility="Collapsed" Padding="20" CornerRadius="14"
+                    Background="{StaticResource BiliCardBackgroundBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                <Grid ColumnSpacing="22">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="170" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Height="226" CornerRadius="10" Background="{StaticResource BiliPlaceholderBrush}">
+                        <Image x:Name="PosterImg" Stretch="UniformToFill" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock x:Name="TitleText" FontSize="22" FontWeight="Bold" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock x:Name="ScoreText" FontSize="15" FontWeight="Bold" Foreground="{StaticResource BiliAccentTextBrush}" />
+                            <TextBlock x:Name="MetaText" FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock x:Name="RenewalText" FontSize="12.5" Foreground="{StaticResource BiliTextTertiaryBrush}" />
+                        <TextBlock x:Name="DescText" FontSize="13" LineHeight="20" TextWrapping="Wrap" MaxLines="5" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                        <Button x:Name="BtnPlayFirst" Content="立即播放第 1 话" Style="{StaticResource BiliAccentButtonStyle}" HorizontalAlignment="Left" Margin="0,6,0,0" Click="OnPlayFirstClick" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 选集列表 -->
+            <StackPanel x:Name="EpisodesSection" Visibility="Collapsed" Spacing="10">
+                <TextBlock x:Name="EpisodesHeader" Text="正片选集" Style="{StaticResource BiliSectionTitleStyle}" />
+                <ItemsRepeater x:Name="EpisodesRepeater">
+                    <ItemsRepeater.Layout>
+                        <UniformGridLayout MinItemWidth="210" MinItemHeight="48" MinColumnSpacing="10" MinRowSpacing="10" ItemsStretch="Fill" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

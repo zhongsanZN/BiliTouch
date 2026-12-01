@@ -52,6 +52,10 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        CoreHost.AppVersion = AppVersion;
+        CoreHost.ErrorReporter = ReportError;
+        CoreHost.UiDispatcher = new WpfUiDispatcher(Dispatcher);
+
         // Isolated publishing verification runs before the single-instance/user-profile path.
         if (e.Args.Contains("--verify-publish"))
         {

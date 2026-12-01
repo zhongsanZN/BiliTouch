@@ -5,8 +5,6 @@ using BiliTouch.ViewModels;
 
 namespace BiliTouch.Services;
 
-public sealed record MessageUnreadSnapshot(int? Private = null, int? Reply = null, int? At = null, int? Like = null);
-
 /// <summary>One account-scoped poller for the sidebar and message-channel badges.</summary>
 public sealed class MessageUnreadService : ObservableObject
 {

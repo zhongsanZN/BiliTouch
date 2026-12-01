@@ -1,0 +1,4542 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Threading.Tasks;
+using BiliTouch.Helpers;
+using BiliTouch.Models;
+using BiliTouch.Playback;
+using BiliTouch.Services;
+using BiliTouch.WinUI.Helpers;
+using BiliTouch.WinUI.Helpers.Touch;
+using BiliTouch.WinUI.Pages;
+using BiliTouch.WinUI.Playback;
+using BiliTouch.WinUI.Services;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+using Windows.UI;
+using IOPath = System.IO.Path;
+
+namespace BiliTouch.WinUI.Controls;
+
+public sealed partial class PlayerView : UserControl, IDisposable
+{
+    private static readonly Color LikeRed = Color.FromArgb(255, 0xF4, 0x3F, 0x5E);
+    private static readonly Color CoinGold = Color.FromArgb(255, 0xF5, 0x9E, 0x0B);
+    private static readonly Color FavBlue = Color.FromArgb(255, 0x3B, 0x82, 0xF6);
+
+    private MpvSwapChainEngine? _engine;
+    private DispatcherTimer? _uiTimer;
+    private DispatcherTimer? _historyTimer;
+    private DispatcherTimer? _hudTimer;
+    private DispatcherTimer? _controlAutoHideTimer;
+    private DispatcherTimer? _touchHoldTimer;
+    private DispatcherTimer? _tripleHoldTimer;
+    private DispatcherTimer? _favHoldTimer;
+    private DispatcherTimer? _skipNoticeTimer;
+
+    private VideoDetail? _detail;
+    private string _activeBvid = "";
+    private long _activeCid;
+    private long _activeAid;
+    private int _activeQn = 80;
+    private List<(int qn, string desc)> _availableQualities = new();
+    private List<AudioTrack> _availableAudioTracks = new();
+    private AudioQuality _actualAudioQuality = AudioQuality.Auto;
+    private List<SubtitleTrack> _subtitleTracks = new();
+    private IReadOnlyList<SubtitleCue> _activeSubCues = Array.Empty<SubtitleCue>();
+    private List<SponsorSegment> _sponsorSegments = new();
+    private readonly HashSet<string> _skippedSponsors = new();
+    private double _lastSkipFromSec = -1;
+
+    private enum PlayerLayoutMode { Split, Web, Portrait, TabletPortrait }
+
+    private bool _isLiked;
+    private int _coinCount;
+    private bool _isFav;
+    private bool _isWatchLater;
+    private bool _isFollowing;
+    private bool _listenMode;
+    private DateTime _listenStartedAt;
+    private bool _embeddedMode;
+    private PlayerLayoutMode _mountedLayout = PlayerLayoutMode.Split;
+    private Window? _hostWindow;
+    private int _detectedVideoWidth;
+    private int _detectedVideoHeight;
+    private bool _videoSizeFromMetadata;
+    private string _preboundDetailBvid = "";
+    private double _lastLayoutRootW;
+    private double _lastLayoutRootH;
+    private bool _miniControlsVisible = true;
+    private bool _pointerOverMiniOverlay;
+
+    // ---- 120Hz 网页布局跟手缩放停靠状态（1:1 对齐 WPF PlayerWindow.WebLayout.cs） ----
+    private double _webDockProgress;
+    private double _webDockVelocity;
+    private double _webDockTarget;
+    private bool _webTracking;
+    private bool _webSettling;
+    private bool _webFrameAttached;
+    private long _webLastScrollMs;
+    private long _webLastFrameTicks;
+    private double _webCachedLeftW;
+    private double _webCachedInlineH;
+    private double _webCachedDockY = 188;
+    private double _webAnchorLayoutGap;
+    private double _lastWebCornerRadius = -1;
+    private readonly CompositeTransform _webVideoTransform = new();
+    private readonly RectangleGeometry _bodyClip = new();
+
+    // ---- 120Hz 金标联盟「一镜到底」全场景共享元素展开状态 ----
+    private string? _pendingSeamlessBvid;
+    private bool _seamlessRunning;
+    private bool _seamlessFadingOut;
+    private bool _seamlessFrameAttached;
+    private bool _seamlessHasBackdropImg;
+    private int _seamlessHoldFrames;
+    private double _seamlessProgress;
+    private double _seamlessVelocity;
+    private double _seamlessOmega = SpringMotion.HyperOmegaContainer;
+    private double _seamlessStartRadius = 8.0;
+    private double _seamlessEndRadius;
+    private double _seamlessLastHeroRadius = -1;
+    private Windows.Foundation.Rect _seamlessStartRect;
+    private Windows.Foundation.Rect _seamlessEndRect;
+    private Windows.Foundation.Rect _seamlessCurrentRect;
+    private Windows.Foundation.Rect _seamlessShellStartRect;
+    private Windows.Foundation.Rect _seamlessShellEndRect;
+    private ImageSource? _currentCoverImage;
+    private string? _currentCoverUrl;
+    private long _seamlessLastFrameTicks;
+    private long _seamlessFadeStartTicks;
+    private long _seamlessStartedAtMs;
+    private bool _isFillWindow;
+    private bool _isFullscreen;
+    private bool _isPinnedTop;
+    private bool _updatingSlider;
+    private bool _seekingByDrag;
+    private bool _pointerOverControlBar;
+    private bool _controlBarVisible = true;
+    private int _sideTab;
+    private int _commentSort = 3;
+    private ApiClient.VideoCommentCursor? _commentCursor;
+    private readonly HashSet<long> _commentRpids = new();
+    private int _commentLoadGen;
+    private bool _commentsLoadingMore;
+    private long _replyRoot;
+    private long _replyParent;
+    private bool _commentsLoaded;
+    private bool _descExpanded;
+    private bool _pagesExpanded = true;
+    private bool _seasonExpanded = true;
+    private bool _disposed;
+
+    // ---- 1:1 触屏 / 触控板 / 鼠标 / 键盘手势状态 ----
+    private readonly Dictionary<uint, Windows.Foundation.Point> _activeTouches = new();
+    private PlayerTouchSession? _touchSession;
+    private uint _touchPointerId;
+    private Pointer? _capturedTouchPointer;
+    private long _touchStartPosMs;
+    private int _touchStartVolume;
+    private double _touchBrightness = 1.0;
+    private double _touchStartBrightness = 1.0;
+    private long _touchLastTapTick;
+    private Windows.Foundation.Point _touchLastTapPt;
+    private bool _touchIsDoubleTap;
+    private DispatcherTimer? _touchTapTimer;
+    private bool _pinchActive;
+    private bool _pinchSessionLocked;
+    private double _pinchStartDist;
+    private bool _pinchTriggered;
+    private long _pinchVolumeSuppressUntil;
+
+    // 鼠标左键单击/双击/长按 2x 状态（按 WPF 历史规范，已彻底移除右键快进与右键铺满）
+    private bool _mouseLeftDown;
+    private long _mouseLastClickTick;
+    private Windows.Foundation.Point _mouseLastClickPt;
+    private bool _mouseDoubleHandled;
+    private DispatcherTimer? _mouseSingleClickTimer;
+
+    // 倍速长按（触屏长按 / 鼠标左键长按 / Right 方向键长按）
+    private double _preHoldRate = 1.0;
+    private bool _holdSpeedActive;
+    private bool _rightKeyDown;
+    private bool _rightKeyFastForward;
+    private DispatcherTimer? _rightKeyHoldTimer;
+
+    // 滚轮音量累加 + Ctrl+Wheel 触控板捏合全屏
+    private int _wheelAccum;
+    private int _pinchWheelAccum;
+    private bool _pinchWheelConsumed;
+    private DispatcherTimer? _pinchWheelIdle;
+
+    // 精密触控板 / 传统横向滚轮：视频区细粒度拖拽进度 + 信息栏双页跟手切换
+    private long _ptpVideoStartMs;
+    private long _ptpVideoTargetMs;
+    private double _ptpVideoProgress;
+    private bool _ptpVideoActive;
+    private int _legacyHWheelRegion; // 0=None, 1=Video, 2=Info
+    private int _legacyHWheelAccum;
+    private DispatcherTimer? _legacyHWheelIdle;
+
+    private bool _tripleTriggered;
+    private bool _favHeld;
+    private bool _favBusy;
+    private WinUiHorizontalSwipe? _sideSwipe;
+    private int _wavePhase;
+
+    public FrameworkElement DragBar => PlayerTopBar;
+    public FrameworkElement TopActionsElement => TopRightActions;
+    public FrameworkElement EmbeddedBackElement => BtnEmbeddedBack;
+    public WindowButtonsControl WindowButtons => PlayerWindowButtons;
+
+    public event Action? EmbeddedBackRequested;
+    public event Action<bool>? FullscreenToggleRequested;
+    public event Action<bool>? PinTopToggleRequested;
+
+    public PlayerView()
+    {
+        InitializeComponent();
+
+        DanmakuGlyphPath.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuPath);
+        DanmakuOffSlash.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuOffSlashPath);
+        ShareIconPath.Data = BiliIcons.ParseGeometry(BiliIcons.SharePath);
+
+        _sideSwipe = WinUiHorizontalSwipe.Install(
+            SideSwipeHost,
+            new UIElement[] { IntroScroll, SecondaryPaneHost },
+            () => _sideTab,
+            SelectSideTab,
+            SideTabsRow,
+            OnSideTabSwipeProgress,
+            autoRegisterTouchpad: false);
+
+        SideTabIntro.IsChecked = true;
+        UpdateCommentSortButtons();
+        SyncLocalScaleRegistration();
+
+        // WinUI 3 Button 会内部吞掉 PointerPressed/Released，必须用 handledEventsToo=true 挂载长按监听（点赞三连 / 长按收藏选夹）
+        BtnLike.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnLikePointerPressed), true);
+        BtnLike.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnLikePointerReleased), true);
+        BtnLike.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(OnLikePointerReleased), true);
+        BtnLike.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnLikePointerReleased), true);
+
+        BtnFav.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnFavPointerPressed), true);
+        BtnFav.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnFavPointerReleased), true);
+        BtnFav.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(OnFavPointerReleased), true);
+        BtnFav.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnFavPointerReleased), true);
+
+        Loaded += OnLoaded;
+    }
+
+    private double ActiveSideScaleFactor => _embeddedMode ? 1.0 : WinUiScale.Factor;
+
+    private void SyncLocalScaleRegistration()
+    {
+        if (_embeddedMode)
+        {
+            // 平板内嵌模式下 MainWindow.UiScaleHost 已统一缩放整棵树，严禁叠加双重缩放
+            WinUiScale.Unregister(SidePanelScaleHost);
+            WinUiScale.Unregister(WebCommentsScaleHost);
+            SidePanelScaleHost.ScaleFactor = 1.0;
+            WebCommentsScaleHost.ScaleFactor = 1.0;
+        }
+        else
+        {
+            // 桌面独立窗：软件缩放仅作用于右侧 400px 信息栏与网页评论流，绝不挤占视频播放区
+            WinUiScale.Register(SidePanelScaleHost);
+            WinUiScale.Register(WebCommentsScaleHost);
+        }
+    }
+
+    public void AttachWindowChrome(Window window)
+    {
+        _hostWindow = window;
+        PlayerWindowButtons.AttachWindow(window);
+        PlayerWindowButtons.Visibility = Visibility.Visible;
+        SyncLocalScaleRegistration();
+    }
+
+    public void SetHostWindow(Window window) => _hostWindow = window;
+
+    public void SetEmbeddedMode(bool embedded)
+    {
+        _embeddedMode = embedded;
+        BtnEmbeddedBack.Visibility = embedded ? Visibility.Visible : Visibility.Collapsed;
+        BtnPinTop.Visibility = embedded ? Visibility.Collapsed : Visibility.Visible;
+        PlayerWindowButtons.Visibility = embedded ? Visibility.Collapsed : Visibility.Visible;
+        SyncLocalScaleRegistration();
+        ApplyLayoutMode();
+    }
+
+    public void SetFullscreenUi(bool isFullscreen)
+    {
+        _isFullscreen = isFullscreen;
+        if (isFullscreen) CloseCommentPicture();
+        TopBarRow.Height = isFullscreen ? new GridLength(0) : new GridLength(44);
+        PlayerTopBar.Visibility = isFullscreen ? Visibility.Collapsed : Visibility.Visible;
+        FullscreenGlyph.Text = isFullscreen ? "\uE73F" : "\uE92D";
+        ApplyLayoutMode();
+        UpdateCommentFloatingChromeVisibility();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        CoreSvc.Settings.LayoutChanged -= OnLayoutSettingChanged;
+        CoreSvc.Settings.LayoutChanged += OnLayoutSettingChanged;
+        CoreSvc.Settings.VideoEnhancementChanged -= OnVideoEnhancementSettingChanged;
+        CoreSvc.Settings.VideoEnhancementChanged += OnVideoEnhancementSettingChanged;
+        WinUiThemeManager.SkinChanged -= RefreshSkinSurfaces;
+        WinUiThemeManager.SkinChanged += RefreshSkinSurfaces;
+        WinUiThemeManager.ThemeChanged -= RefreshSkinSurfaces;
+        WinUiThemeManager.ThemeChanged += RefreshSkinSurfaces;
+        RefreshSkinSurfaces();
+        ApplyLayoutMode();
+        UpdateEnhancementButtonVisual();
+        SelectSideTab(_sideTab);
+        MoveSideTabIndicator(animate: false);
+
+        // 若存在待播放的「一镜到底」共享元素锚点，首帧同步就位并起飞动画，再异步初始化 libmpv，彻底消除首帧错位与黑闪！
+        if (!string.IsNullOrEmpty(_pendingSeamlessBvid))
+        {
+            if (LayoutRoot.ActualWidth > 64 && XamlRoot != null)
+                TryStartPendingSeamlessEntry();
+            else
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, TryStartPendingSeamlessEntry);
+        }
+        else
+        {
+            EnsureEngineInitialized();
+        }
+
+        if (_uiTimer == null)
+        {
+            _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+            _uiTimer.Tick += OnUiTick;
+            _uiTimer.Start();
+        }
+        if (_historyTimer == null)
+        {
+            _historyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+            _historyTimer.Tick += (_, _) => ReportCurrentHistory();
+            _historyTimer.Start();
+        }
+        if (_controlAutoHideTimer == null)
+        {
+            _controlAutoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(3500) };
+            _controlAutoHideTimer.Tick += (_, _) =>
+            {
+                _controlAutoHideTimer.Stop();
+                if (!_pointerOverControlBar && !_seekingByDrag && _engine?.State == PlaybackState.Playing && !_listenMode)
+                    SetControlBarVisible(false);
+            };
+        }
+    }
+
+    private void EnsureEngineInitialized()
+    {
+        if (_engine != null && _engine.IsInitialized) return;
+        try
+        {
+            _engine = new MpvSwapChainEngine();
+            _engine.AttachPanel(VideoSwapChainPanel, DispatcherQueue, CurrentMonitorDpiScale());
+            _engine.PositionChanged += OnPositionChanged;
+            _engine.DurationChanged += OnDurationChanged;
+            _engine.StateChanged += OnStateChanged;
+            _engine.VideoSizeChanged += OnEngineVideoSizeChanged;
+            _engine.FirstFramePresented += OnFirstFramePresented;
+            _engine.ErrorOccurred += OnErrorOccurred;
+            _engine.EndReached += OnEndReached;
+            _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
+            ApplyEnhancementFromSettings();
+            _engine.Danmaku.ApplySettings(CoreSvc.Settings);
+            UpdateDanmakuIconVisual();
+            UpdateVolumeIconVisual();
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            ShowHud($"播放器初始化失败：{ex.Message}", "\uE783");
+        }
+    }
+
+    private void OnVideoEnhancementSettingChanged() => DispatcherQueue.TryEnqueue(ApplyEnhancementFromSettings);
+
+    private void ApplyEnhancementFromSettings()
+    {
+        var s = CoreSvc.Settings;
+        _engine?.ApplyEnhancementSettings(
+            s.ExperimentalVideoEnhancement,
+            s.VideoEnhancementActive,
+            s.VideoEnhancementMode,
+            s.VideoEnhancementHdr);
+        UpdateEnhancementButtonVisual();
+    }
+
+    private void OnEnhancementToggleClick(object sender, RoutedEventArgs e)
+    {
+        var s = CoreSvc.Settings;
+        if (!s.ExperimentalVideoEnhancement)
+        {
+            s.UpdateVideoEnhancement(experimental: true, active: true);
+        }
+        else
+        {
+            s.UpdateVideoEnhancement(active: !s.VideoEnhancementActive);
+        }
+        ApplyEnhancementFromSettings();
+        var active = _engine?.IsEnhancementActive ?? (s.ExperimentalVideoEnhancement && s.VideoEnhancementActive);
+        ShowHud(active ? $"画质增强已开启（{_engine?.EnhancementSummary ?? "GPU 超分锐化"}）" : "画质增强已关闭", "\uE790");
+    }
+
+    private void UpdateEnhancementButtonVisual()
+    {
+        if (BtnEnhancement == null || EnhancementBtnText == null) return;
+        var s = CoreSvc.Settings;
+        var stageW = VideoStageHost.ActualWidth;
+        var showBtn = (s.ExperimentalVideoEnhancement || (_engine?.IsEnhancementActive ?? false)) && (stageW <= 0 || stageW >= 540);
+        BtnEnhancement.Visibility = showBtn ? Visibility.Visible : Visibility.Collapsed;
+        var active = _engine?.IsEnhancementActive ?? (s.ExperimentalVideoEnhancement && s.VideoEnhancementActive);
+        EnhancementBtnText.Text = active ? "增强·开" : "增强";
+        EnhancementBtnText.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
+        EnhancementBtnText.Foreground = active
+            ? (Application.Current.Resources["BiliAccentTextBrush"] as Brush ?? new SolidColorBrush(Microsoft.UI.Colors.DeepPink))
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
+        ToolTipService.SetToolTip(BtnEnhancement, _engine?.EnhancementSummary ?? (active ? "视频画质增强：已开启" : "视频画质增强：已关闭"));
+    }
+
+    private void RefreshSkinSurfaces()
+    {
+        if (_disposed) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            TopBarSkinSurface.UpdateVisibilityAndInvalidate();
+            SidePanelSkinSurface.UpdateVisibilityAndInvalidate();
+            WebLeftSkinSurface.UpdateVisibilityAndInvalidate();
+            PicturePaneSkinSurface.UpdateVisibilityAndInvalidate();
+        });
+    }
+
+    public void RefreshLayoutAfterPreRenderGeometry()
+    {
+        if (_disposed) return;
+        ApplyLayoutMode();
+        RefreshSkinSurfaces();
+    }
+
+    public void PrepareSeamlessHandoffCover(ImageSource? coverImage, string? coverUrl, int videoWidth, int videoHeight)
+    {
+        _videoSizeFromMetadata = false;
+        _preboundDetailBvid = "";
+        if (videoWidth > 0 && videoHeight > 0)
+        {
+            _detectedVideoWidth = videoWidth;
+            _detectedVideoHeight = videoHeight;
+        }
+        else if (coverImage is Microsoft.UI.Xaml.Media.Imaging.BitmapSource bs &&
+                 bs.PixelWidth > 0 && bs.PixelHeight > bs.PixelWidth * 1.05)
+        {
+            _detectedVideoWidth = bs.PixelWidth;
+            _detectedVideoHeight = bs.PixelHeight;
+        }
+        else
+        {
+            _detectedVideoWidth = 0;
+            _detectedVideoHeight = 0;
+        }
+        ShowLoadingPoster(coverImage, coverUrl);
+        HideLoadingOverlay();
+        RefreshSkinSurfaces();
+        ApplyLayoutMode();
+    }
+
+    /// <summary>
+    /// 在播放器窗口仍处于 DWMWA_CLOAK 隐身期间提前应用刚抵达的稿件元数据与权威宽高（特别是竖屏视频 9:16），
+    /// 让布局模式（Portrait/Web/Split）与右栏信息在揭幕前一次性落位，揭幕后零重排、零跳动！
+    /// </summary>
+    public void ApplyPreloadedDetailWhileCloaked(VideoDetail detail)
+    {
+        if (_disposed || detail == null) return;
+        _detail = detail;
+        _activeAid = detail.Aid;
+        if (detail.VideoWidth > 0 && detail.VideoHeight > 0)
+            UpdateDetectedVideoSize(detail.VideoWidth, detail.VideoHeight, fromMetadata: true);
+        BindDetailMetadata(detail);
+        _preboundDetailBvid = detail.Bvid ?? "";
+    }
+
+    public async Task PlayBvidAsync(
+        string bvid,
+        string? title = null,
+        long cid = 0,
+        long epId = 0,
+        Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
+        bool skipInternalMorph = false)
+    {
+        var alreadyPrebound = skipInternalMorph && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
+        _activeBvid = bvid;
+        _activeCid = cid;
+        if (!alreadyPrebound)
+        {
+            _detail = null;
+            _preboundDetailBvid = "";
+        }
+        if (!skipInternalMorph)
+        {
+            _videoSizeFromMetadata = false;
+            _detectedVideoWidth = 0;
+            _detectedVideoHeight = 0;
+        }
+        _commentsLoaded = false;
+        _isLiked = false;
+        _coinCount = 0;
+        _isFav = false;
+        _isWatchLater = false;
+        _subtitleTracks.Clear();
+        _activeSubCues = Array.Empty<SubtitleCue>();
+        _sponsorSegments.Clear();
+        _skippedSponsors.Clear();
+        SponsorMarks.Children.Clear();
+        EndOverlay.Visibility = Visibility.Collapsed;
+        CloseCommentPicture();
+        CloseCommentDetail(restoreScroll: false);
+        SetComposerOpen(false);
+        ClearReplyTarget();
+
+        if (!alreadyPrebound)
+        {
+            TopTitleText.Text = string.IsNullOrWhiteSpace(title) ? $"正在加载 {bvid}..." : title;
+            DetailTitleText.Text = TopTitleText.Text;
+            ListenOverlayTitle.Text = TopTitleText.Text;
+            TopPartText.Text = "";
+        }
+
+        // 1. 若已在实时主窗口完成一镜到底交接（skipInternalMorph），保持 LoadingPoster 无缝承接直至首帧出画；
+        //    否则（如播放器内点相关推荐）启动窗内轻盈共享元素飞跃。
+        var pendingAnchor = skipInternalMorph ? null : WinUiSeamlessTransition.PeekPending(bvid);
+        if (pendingAnchor != null)
+        {
+            ArmSeamlessEntry(bvid, pendingAnchor);
+            HideLoadingOverlay();
+        }
+        else if (skipInternalMorph)
+        {
+            _pendingSeamlessBvid = null;
+            HideLoadingOverlay();
+        }
+        else
+        {
+            _pendingSeamlessBvid = null;
+            ShowLoadingOverlay("正在加载视频…");
+        }
+
+        try
+        {
+            // 2. 并行/复用预拉稿件元数据
+            var (ok, err, detail) = preloadedDetail != null
+                ? await preloadedDetail
+                : await CoreSvc.Api.GetVideoAsync(bvid);
+            if (!ok || detail == null)
+            {
+                StopSeamlessMorph(restoreUi: true);
+                HideLoadingOverlay();
+                ShowHud($"获取稿件信息失败：{err ?? "未知错误"}", "\uE783");
+                return;
+            }
+            if (_activeBvid != bvid) return;
+
+            // 若窗内一镜到底仍在飞行，等到飞跃落位后再初始化 libmpv，彻底杜绝动画中段 D3D11/mpv 同步阻塞卡顿！
+            while (_seamlessRunning && !_seamlessFadingOut && !_disposed)
+            {
+                await Task.Delay(16);
+                if (_activeBvid != bvid || _disposed) return;
+            }
+
+            EnsureEngineInitialized();
+            if (_engine == null || !_engine.IsInitialized) return;
+
+            _detail = detail;
+            _activeAid = detail.Aid;
+            if (_activeCid <= 0) _activeCid = detail.Cid;
+
+            // 优先使用当前分 P 的 dimension（多 P 视频每 P 宽高可能不同），其次稿件主 dimension，并锁定为元数据权威值
+            var activePage = detail.Pages.FirstOrDefault(p => p.Cid == _activeCid);
+            var metaW = activePage is { VideoWidth: > 0, VideoHeight: > 0 } ? activePage.VideoWidth : detail.VideoWidth;
+            var metaH = activePage is { VideoWidth: > 0, VideoHeight: > 0 } ? activePage.VideoHeight : detail.VideoHeight;
+            if (metaW > 0 && metaH > 0)
+                UpdateDetectedVideoSize(metaW, metaH, fromMetadata: true);
+
+            if (!alreadyPrebound)
+                BindDetailMetadata(detail);
+            _preboundDetailBvid = "";
+
+            await OpenStreamAsync(bvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
+
+            _ = LoadDanmakuAsync(bvid, _activeCid, detail.DurationSec);
+            _ = LoadInteractionStateAsync(detail);
+            _ = LoadSubtitlesAsync(bvid, _activeCid, detail.Aid);
+            _ = LoadSponsorBlockAsync(bvid);
+            _ = LoadRelatedAsync(bvid);
+            _ = LoadEpisodesAsync(detail);
+            if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
+                _ = LoadCommentsAsync(reset: true);
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            StopSeamlessMorph(restoreUi: true);
+            HideLoadingOverlay();
+            ShowHud($"起播异常：{ex.Message}", "\uE783");
+        }
+    }
+
+    public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false)
+    {
+        EnsureEngineInitialized();
+        if (_engine == null || !_engine.IsInitialized) return;
+
+        _activeBvid = "";
+        _activeCid = 0;
+        _activeAid = 0;
+        _detail = null;
+        EndOverlay.Visibility = Visibility.Collapsed;
+        TopTitleText.Text = title ?? IOPath.GetFileName(path);
+        DetailTitleText.Text = TopTitleText.Text;
+        ListenOverlayTitle.Text = TopTitleText.Text;
+        DetailStatsText.Text = $"本地文件 · {path}";
+        _engine.Danmaku.ClearAll();
+        _engine.Danmaku.ResetClock(0);
+
+        await _engine.OpenAsync(new MediaSourceRequest
+        {
+            VideoUri = path,
+            Title = TopTitleText.Text,
+            InitialVolume = CoreSvc.Settings.PlayerVolume,
+            InitialMuted = muted,
+            InitialRate = 1.0
+        });
+    }
+
+    public async Task PlayOfflineEntryAsync(OfflineEntry entry)
+    {
+        EnsureEngineInitialized();
+        if (_engine == null || !_engine.IsInitialized) return;
+
+        var videoPath = entry.IsExternalClientCache && !string.IsNullOrWhiteSpace(entry.ExternalVideoPath)
+            ? entry.ExternalVideoPath
+            : entry.FilePath;
+        var audioPath = entry.IsExternalClientCache ? entry.ExternalAudioPath : null;
+
+        _activeBvid = entry.Bvid;
+        _activeCid = entry.Cid;
+        EndOverlay.Visibility = Visibility.Collapsed;
+        TopTitleText.Text = entry.Title;
+        DetailTitleText.Text = entry.Title;
+        ListenOverlayTitle.Text = entry.Title;
+        DetailStatsText.Text = $"{entry.Author} · {entry.QualityText}（离线播放）";
+        _engine.Danmaku.ClearAll();
+        _engine.Danmaku.ResetClock(0);
+
+        await _engine.OpenAsync(new MediaSourceRequest
+        {
+            VideoUri = videoPath,
+            AudioUri = string.IsNullOrWhiteSpace(audioPath) ? null : audioPath,
+            Title = entry.Title,
+            InitialVolume = CoreSvc.Settings.PlayerVolume
+        });
+
+        if (!string.IsNullOrWhiteSpace(entry.Bvid) && entry.Cid > 0)
+        {
+            _ = LoadDanmakuAsync(entry.Bvid, entry.Cid, entry.DurationSeconds);
+            var (ok, _, det) = await CoreSvc.Api.GetVideoAsync(entry.Bvid);
+            if (ok && det != null)
+            {
+                _detail = det;
+                _activeAid = det.Aid;
+                BindDetailMetadata(det);
+                _ = LoadRelatedAsync(entry.Bvid);
+            }
+        }
+    }
+
+    private async Task OpenStreamAsync(string bvid, long cid, int preferredQn, double startSec)
+    {
+        if (_engine == null) return;
+        ShowLoadingOverlay("正在获取视频流…");
+
+        var play = await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, CoreSvc.Settings.PreferredAudioQuality);
+        if (!play.ok || string.IsNullOrEmpty(play.url))
+        {
+            HideLoadingOverlay();
+            ShowHud($"取流失败：{play.err ?? "无法获取播放地址"}", "\uE783");
+            return;
+        }
+
+        _activeQn = play.actualQn;
+        _availableQualities = play.qualities ?? new();
+        _availableAudioTracks = play.audioTracks ?? new();
+        _actualAudioQuality = play.actualAudio;
+        QualityText.Text = QualityLabel(_activeQn);
+
+        if (startSec <= 0.5)
+        {
+            _engine.Danmaku.ClearAll();
+            _engine.Danmaku.ResetClock(0);
+        }
+
+        await _engine.OpenAsync(new MediaSourceRequest
+        {
+            VideoUri = play.url,
+            AudioUri = play.audioUrl,
+            Title = _detail?.Title ?? bvid,
+            Referer = $"https://www.bilibili.com/video/{bvid}",
+            UserAgent = HttpDefaults.UserAgent,
+            InitialVolume = CoreSvc.Settings.PlayerVolume,
+            InitialRate = _engine.PlaybackRate,
+            StartPositionSeconds = startSec
+        });
+    }
+
+    private void BindDetailMetadata(VideoDetail d)
+    {
+        TopTitleText.Text = d.Title;
+        DetailTitleText.Text = d.Title;
+        ListenOverlayTitle.Text = d.Title;
+        _currentCoverUrl = d.Pic;
+        if (_currentCoverImage == null && !string.IsNullOrWhiteSpace(d.Pic) && LoadingPosterImg.Visibility == Visibility.Visible)
+        {
+            WinUiImageCache.SetDecodeWidth(LoadingPosterImg, 720);
+            WinUiImageCache.SetUrl(LoadingPosterImg, d.Pic);
+        }
+        AuthorNameText.Text = d.Owner;
+        AuthorSubText.Text = $"UID {d.OwnerMid}";
+        WinUiImageCache.SetDecodeWidth(AuthorAvatar, 96);
+        WinUiImageCache.SetUrl(AuthorAvatar, d.OwnerFace);
+        WinUiImageCache.SetDecodeWidth(ListenCoverImg, 480);
+        WinUiImageCache.SetUrl(ListenCoverImg, d.Pic);
+
+        var pub = d.Pubdate > 0 ? DateTimeOffset.FromUnixTimeSeconds(d.Pubdate).LocalDateTime.ToString("yyyy-MM-dd") : "";
+        DetailStatsText.Text = $"{VideoItem.FormatCount(d.ViewCount)} 播放 · {VideoItem.FormatCount(d.DanmakuCount)} 弹幕 · {pub}";
+
+        var desc = string.IsNullOrWhiteSpace(d.Desc) ? "暂无简介" : d.Desc.Trim();
+        _descExpanded = false;
+        DetailDescText.Text = desc;
+        DetailDescText.MaxHeight = 108;
+        BtnDescFold.Visibility = desc.Length > 100 || desc.Count(c => c == '\n') >= 4 ? Visibility.Visible : Visibility.Collapsed;
+        DescFoldLabel.Text = "⌄ 展开简介";
+
+        LikeActionText.Text = d.LikeCount > 0 ? VideoItem.FormatCount(d.LikeCount) : "点赞";
+        CoinActionText.Text = d.CoinCount > 0 ? VideoItem.FormatCount(d.CoinCount) : "投币";
+        FavActionText.Text = d.FavoriteCount > 0 ? VideoItem.FormatCount(d.FavoriteCount) : "收藏";
+        UpdateInteractionButtons();
+    }
+
+    private async Task LoadDanmakuAsync(string bvid, long cid, int durationSec)
+    {
+        try
+        {
+            var list = await CoreSvc.Api.GetDanmakuAsync(cid, durationSec);
+            if (_activeBvid != bvid || _engine == null) return;
+            _engine.Danmaku.LoadTimeline(list);
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+    }
+
+    private async Task LoadInteractionStateAsync(VideoDetail d)
+    {
+        if (!CoreSvc.Session.HasLogin) return;
+        var aid = d.Aid;
+        var likedTask = CoreSvc.Api.HasLikedAsync(aid);
+        var coinsTask = CoreSvc.Api.GetCoinCountAsync(aid);
+        var favTask = CoreSvc.Api.GetVideoFavFoldersAsync(aid);
+        var relTask = CoreSvc.Api.GetRelationAsync(d.OwnerMid);
+        await Task.WhenAll(likedTask, coinsTask, favTask, relTask);
+        if (_disposed || _activeAid != aid) return;
+        if (likedTask.Result.ok) _isLiked = likedTask.Result.value;
+        if (coinsTask.Result.ok) _coinCount = coinsTask.Result.coins;
+        if (favTask.Result.ok && favTask.Result.folders != null) _isFav = favTask.Result.folders.Any(f => f.HasVideo);
+        if (relTask.Result.ok) _isFollowing = relTask.Result.value;
+        UpdateInteractionButtons();
+    }
+
+    private void UpdateInteractionButtons()
+    {
+        var secondary = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
+        var defaultTileBg = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+        var transparentBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var likeBrush = _isLiked ? new SolidColorBrush(LikeRed) : secondary;
+        var coinBrush = _coinCount > 0 ? new SolidColorBrush(CoinGold) : secondary;
+        var favBrush = _isFav ? new SolidColorBrush(FavBlue) : secondary;
+
+        LikeActionIcon.IsActive = _isLiked;
+        LikeActionIcon.Fill = likeBrush;
+        LikeActionIcon.Refresh();
+        LikeActionText.Foreground = likeBrush;
+        BtnLike.Background = _isLiked ? new SolidColorBrush(Color.FromArgb(0x22, LikeRed.R, LikeRed.G, LikeRed.B)) : defaultTileBg;
+        BtnLike.BorderBrush = _isLiked ? new SolidColorBrush(Color.FromArgb(0x52, LikeRed.R, LikeRed.G, LikeRed.B)) : transparentBrush;
+
+        CoinActionIcon.IsActive = _coinCount > 0;
+        CoinActionIcon.Count = _coinCount;
+        CoinActionIcon.Fill = coinBrush;
+        CoinActionIcon.Refresh();
+        CoinActionText.Foreground = coinBrush;
+        BtnCoin.Background = _coinCount > 0 ? new SolidColorBrush(Color.FromArgb(0x22, CoinGold.R, CoinGold.G, CoinGold.B)) : defaultTileBg;
+        BtnCoin.BorderBrush = _coinCount > 0 ? new SolidColorBrush(Color.FromArgb(0x52, CoinGold.R, CoinGold.G, CoinGold.B)) : transparentBrush;
+
+        FavActionIcon.IsActive = _isFav;
+        FavActionIcon.Fill = favBrush;
+        FavActionIcon.Refresh();
+        FavActionText.Foreground = favBrush;
+        BtnFav.Background = _isFav ? new SolidColorBrush(Color.FromArgb(0x22, FavBlue.R, FavBlue.G, FavBlue.B)) : defaultTileBg;
+        BtnFav.BorderBrush = _isFav ? new SolidColorBrush(Color.FromArgb(0x52, FavBlue.R, FavBlue.G, FavBlue.B)) : transparentBrush;
+
+        WatchLaterTopText.Text = _isWatchLater ? "已添加" : "稍后再看";
+        BtnWatchLaterTop.Foreground = _isWatchLater ? new SolidColorBrush(FavBlue) : Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
+
+        BtnFollowUp.Content = _isFollowing ? "已关注" : "+ 关注";
+        BtnFollowUp.Style = Application.Current.Resources[_isFollowing ? "BiliSubtleButtonStyle" : "BiliAccentButtonStyle"] as Style;
+    }
+
+    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid)
+    {
+        try
+        {
+            _subtitleTracks = await CoreSvc.Api.GetSubtitlesAsync(bvid, cid, aid);
+            SubtitleBtnText.Text = _subtitleTracks.Count > 0 ? $"字幕({_subtitleTracks.Count})" : "字幕";
+        }
+        catch { }
+    }
+
+    private async Task LoadSponsorBlockAsync(string bvid)
+    {
+        if (!CoreSvc.Settings.SponsorBlockEnabled) return;
+        try
+        {
+            var raw = await CoreSvc.SponsorBlock.GetRawAsync(bvid, _activeCid);
+            _sponsorSegments = raw.Where(s => s.ActionType == "skip" && s.Votes >= 0).ToList();
+            RenderSponsorMarks();
+        }
+        catch { }
+    }
+
+    private void OnSeekSliderSizeChanged(object sender, SizeChangedEventArgs e) => RenderSponsorMarks();
+
+    private void RenderSponsorMarks()
+    {
+        SponsorMarks.Children.Clear();
+        var dur = SeekSlider.Maximum;
+        var w = SeekSlider.ActualWidth;
+        if (_sponsorSegments.Count == 0 || dur <= 1 || w <= 20) return;
+
+        foreach (var seg in _sponsorSegments)
+        {
+            var left = Math.Clamp(seg.StartSec / dur, 0, 1) * w;
+            var right = Math.Clamp(seg.EndSec / dur, 0, 1) * w;
+            var segW = Math.Max(3, right - left);
+            var rect = new Rectangle
+            {
+                Width = segW,
+                Height = 4,
+                RadiusX = 2,
+                RadiusY = 2,
+                Fill = new SolidColorBrush(Color.FromArgb(0xD9, 0x00, 0xD4, 0x00))
+            };
+            Canvas.SetLeft(rect, left);
+            SponsorMarks.Children.Add(rect);
+        }
+    }
+
+    private async Task LoadRelatedAsync(string bvid)
+    {
+        RelatedStack.Children.Clear();
+        var (ok, _, items) = await CoreSvc.Api.GetRelatedAsync(bvid);
+        if (!ok || items == null) return;
+
+        foreach (var v in items.Take(18))
+        {
+            var item = v;
+            var grid = new Grid { ColumnSpacing = 10 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var img = new Image { Stretch = Stretch.UniformToFill };
+            WinUiImageCache.SetDecodeWidth(img, 280);
+            WinUiImageCache.SetUrl(img, item.Cover);
+            var covHost = new Grid
+            {
+                Height = 72,
+                CornerRadius = new CornerRadius(6),
+                Background = Application.Current.Resources["BiliPlaceholderBrush"] as Brush
+            };
+            covHost.Children.Add(img);
+            if (!string.IsNullOrEmpty(item.Duration))
+            {
+                covHost.Children.Add(new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, 4, 4),
+                    Padding = new Thickness(4, 1, 4, 1),
+                    CornerRadius = new CornerRadius(3),
+                    Background = Application.Current.Resources["BiliDurationBadgeBrush"] as Brush,
+                    Child = new TextBlock { Text = item.Duration, FontSize = 10, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
+                });
+            }
+            grid.Children.Add(covHost);
+
+            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4 };
+            txt.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontSize = 12.5,
+                FontWeight = FontWeights.Bold,
+                LineHeight = 18,
+                MaxLines = 2,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            txt.Children.Add(new TextBlock
+            {
+                Text = $"{item.Author} · {item.ViewCountText}",
+                FontSize = 11,
+                Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(txt, 1);
+            grid.Children.Add(txt);
+
+            var row = new Border
+            {
+                Padding = new Thickness(4),
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Child = grid
+            };
+            row.PointerEntered += (_, _) => row.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+            row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            row.Tapped += (_, _) =>
+            {
+                WinUiSeamlessTransition.Capture(covHost, item.Bvid, item.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
+                _ = PlayBvidAsync(item.Bvid, item.Title);
+            };
+            RelatedStack.Children.Add(row);
+        }
+    }
+
+    private async Task LoadEpisodesAsync(VideoDetail d)
+    {
+        PagesStack.Children.Clear();
+        SeasonStack.Children.Clear();
+
+        var hasMultiPart = d.Pages.Count > 1;
+        PagesSection.Visibility = hasMultiPart ? Visibility.Visible : Visibility.Collapsed;
+        if (hasMultiPart)
+        {
+            var curIdx = Math.Max(1, d.Pages.FindIndex(p => p.Cid == _activeCid) + 1);
+            PagesHeaderText.Text = $"分 P ({curIdx}/{d.Pages.Count})";
+            foreach (var p in d.Pages)
+            {
+                var part = p;
+                var active = part.Cid == _activeCid;
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var idxTb = new TextBlock { Text = $"P{part.Page}", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Foreground = Application.Current.Resources[active ? "BiliAccentTextBrush" : "BiliTextTertiaryBrush"] as Brush };
+                var titleTb = new TextBlock { Text = part.Part, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = Application.Current.Resources[active ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush };
+                var durTb = new TextBlock { Text = part.Duration, FontSize = 11, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush };
+                Grid.SetColumn(titleTb, 1);
+                Grid.SetColumn(durTb, 2);
+                row.Children.Add(idxTb);
+                row.Children.Add(titleTb);
+                row.Children.Add(durTb);
+
+                var btn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Content = row,
+                    Background = Application.Current.Resources[active ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush,
+                    BorderThickness = new Thickness(0),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(10, 7, 10, 7)
+                };
+                btn.Click += async (_, _) =>
+                {
+                    _activeCid = part.Cid;
+                    TopPartText.Text = $"· P{part.Page} {part.Part}";
+                    if (part.VideoWidth > 0 && part.VideoHeight > 0)
+                        UpdateDetectedVideoSize(part.VideoWidth, part.VideoHeight, fromMetadata: true);
+                    await OpenStreamAsync(d.Bvid, part.Cid, _activeQn, 0);
+                    _ = LoadDanmakuAsync(d.Bvid, part.Cid, part.DurationSec);
+                    _ = LoadEpisodesAsync(d);
+                };
+                PagesStack.Children.Add(btn);
+            }
+        }
+
+        var seasonRes = await CoreSvc.Api.GetSeasonAsync(d.Bvid);
+        var hasSeason = seasonRes.ok && seasonRes.data != null && seasonRes.data.Episodes.Count > 1;
+        SeasonSection.Visibility = hasSeason ? Visibility.Visible : Visibility.Collapsed;
+        BtnNextEp.Visibility = hasMultiPart || hasSeason ? Visibility.Visible : Visibility.Collapsed;
+
+        if (hasSeason && seasonRes.data != null)
+        {
+            SeasonHeaderText.Text = $"合集 · {seasonRes.data.Title} ({seasonRes.data.Episodes.Count})";
+            foreach (var ep in seasonRes.data.Episodes)
+            {
+                var e = ep;
+                var active = e.Bvid == d.Bvid;
+                var btn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Content = new TextBlock { Text = e.Title, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12.5 },
+                    Background = Application.Current.Resources[active ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush,
+                    Foreground = Application.Current.Resources[active ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush,
+                    BorderThickness = new Thickness(0),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(10, 7, 10, 7)
+                };
+                btn.Click += (_, _) => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid);
+                SeasonStack.Children.Add(btn);
+            }
+        }
+    }
+
+    private async Task LoadCommentsAsync(bool reset)
+    {
+        if (_activeAid <= 0) return;
+        if (!reset && (_commentsLoadingMore || _commentCursor == null)) return;
+
+        var aid = _activeAid;
+        var sort = _commentSort;
+        int gen;
+        if (reset)
+        {
+            gen = ++_commentLoadGen;
+            _commentCursor = null;
+            _commentRpids.Clear();
+            CommentsStack.Children.Clear();
+            BtnMoreComments.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            gen = _commentLoadGen;
+            _commentsLoadingMore = true;
+        }
+        CommentsLoading.IsActive = true;
+        try
+        {
+            var (ok, err, items, total, next) = await CoreSvc.Api.GetVideoCommentsPageAsync(
+                aid, count: 20, mode: sort, after: reset ? null : _commentCursor);
+            if (_disposed || gen != _commentLoadGen || aid != _activeAid || sort != _commentSort) return;
+
+            if (!ok)
+            {
+                if (reset)
+                {
+                    CommentsStack.Children.Add(new TextBlock
+                    {
+                        Text = err ?? "加载评论失败",
+                        Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush,
+                        Margin = new Thickness(0, 12, 0, 12),
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                return;
+            }
+
+            if (total > 0)
+            {
+                _savedCommentTabLabel = $"评论 {VideoItem.FormatCount(total)}";
+                if (!IsCommentDetailOpen) SideTabComments.Content = _savedCommentTabLabel;
+                CommentsCountHeader.Text = $"共 {VideoItem.FormatCount(total)} 条评论";
+            }
+            else if (reset)
+            {
+                _savedCommentTabLabel = items.Count > 0 ? $"评论 {items.Count}" : "评论";
+                if (!IsCommentDetailOpen) SideTabComments.Content = _savedCommentTabLabel;
+                CommentsCountHeader.Text = items.Count > 0 ? $"共 {items.Count} 条评论" : "评论";
+            }
+
+            foreach (var c in items)
+            {
+                if (!_commentRpids.Add(c.Rpid)) continue;
+                var ctrl = new CommentItemControl { Item = c };
+                WireCommentControlEvents(ctrl, c, aid, isDetailReply: false);
+                CommentsStack.Children.Add(ctrl);
+            }
+
+            if (reset && CommentsStack.Children.Count == 0)
+            {
+                CommentsStack.Children.Add(new TextBlock
+                {
+                    Text = "还没有人评论",
+                    Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 24, 0, 24)
+                });
+            }
+
+            _commentCursor = next;
+            BtnMoreComments.Visibility = (!IsCommentDetailOpen && _commentCursor != null) ? Visibility.Visible : Visibility.Collapsed;
+            _commentsLoaded = true;
+            UpdateCommentFloatingChromeVisibility();
+        }
+        finally
+        {
+            if (gen == _commentLoadGen)
+            {
+                _commentsLoadingMore = false;
+                CommentsLoading.IsActive = false;
+            }
+        }
+    }
+
+    private void OnCommentsScrollViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_mountedLayout == PlayerLayoutMode.Split || _mountedLayout == PlayerLayoutMode.TabletPortrait)
+            TryPrefetchComments(CommentsScroll);
+    }
+
+    private void TryPrefetchComments(ScrollViewer sv)
+    {
+        if (_commentsLoadingMore || _commentCursor == null || _activeAid <= 0) return;
+        if (sv.ScrollableHeight > 60 && sv.ScrollableHeight - sv.VerticalOffset < 280)
+            _ = LoadCommentsAsync(reset: false);
+    }
+
+    // ---- 实时时钟、字幕、SponsorBlock、听视频波纹 ----
+
+    private void OnUiTick(object? sender, object e)
+    {
+        if (_listenMode)
+        {
+            var elapsed = DateTime.Now - _listenStartedAt;
+            ListenBtnLabel.Text = $"正在聆听 {(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+            AnimateListenWave();
+        }
+
+        if (_engine == null || !_engine.IsInitialized) return;
+        if (StatsBadge.Visibility == Visibility.Visible)
+        {
+            var s = _engine.GetStats();
+            OverlayBadgeText.Text = $"{s.HwdecActive} · {s.VideoWidth}x{s.VideoHeight} · {s.EstimatedFps:F0}fps | Win2D {_engine.Danmaku.MeasuredFps:F0}Hz ({_engine.Danmaku.ActiveCount}/{_engine.Danmaku.TotalLoaded})";
+        }
+
+        var pos = _engine.Position.TotalSeconds;
+
+        if (_activeSubCues.Count > 0)
+        {
+            var cueText = SubtitleParser.FindActiveText(_activeSubCues, pos);
+            _engine.Danmaku.SetSubtitleText(cueText);
+        }
+
+        if (_sponsorSegments.Count > 0 && _engine.State == PlaybackState.Playing)
+        {
+            foreach (var seg in _sponsorSegments)
+            {
+                if (!_skippedSponsors.Contains(seg.Uuid) && pos >= seg.StartSec && pos < seg.EndSec - 0.5)
+                {
+                    _skippedSponsors.Add(seg.Uuid);
+                    _lastSkipFromSec = pos;
+                    _engine.Seek(TimeSpan.FromSeconds(seg.EndSec));
+                    ShowSkipNotice($"已跳过 {seg.Label} 片段");
+                    break;
+                }
+            }
+        }
+    }
+
+    private void AnimateListenWave()
+    {
+        _wavePhase = (_wavePhase + 1) % 12;
+        Border[] bars = [Wave1, Wave2, Wave3, Wave4, Wave5, Wave6, Wave7];
+        for (var i = 0; i < bars.Length; i++)
+        {
+            var v = Math.Sin((_wavePhase + i * 1.1) * 0.55);
+            bars[i].Height = 10 + (v * 0.5 + 0.5) * 20;
+        }
+    }
+
+    private void ShowSkipNotice(string text)
+    {
+        SkipNoticeText.Text = text;
+        SkipNoticeBorder.Visibility = Visibility.Visible;
+        if (_skipNoticeTimer == null)
+        {
+            _skipNoticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+            _skipNoticeTimer.Tick += (_, _) => { _skipNoticeTimer.Stop(); SkipNoticeBorder.Visibility = Visibility.Collapsed; };
+        }
+        _skipNoticeTimer.Stop();
+        _skipNoticeTimer.Start();
+    }
+
+    private void OnSkipUndoClick(object sender, RoutedEventArgs e)
+    {
+        SkipNoticeBorder.Visibility = Visibility.Collapsed;
+        _skipNoticeTimer?.Stop();
+        if (_lastSkipFromSec >= 0)
+        {
+            _engine?.Seek(TimeSpan.FromSeconds(_lastSkipFromSec));
+            _engine?.Danmaku.ResetClock(_lastSkipFromSec);
+        }
+    }
+
+    private void ReportCurrentHistory()
+    {
+        if (!CoreSvc.Session.HasLogin || _activeAid <= 0 || _activeCid <= 0 || _engine == null) return;
+        var sec = (long)_engine.Position.TotalSeconds;
+        if (sec > 3) _ = CoreSvc.Api.ReportHistoryAsync(_activeAid, _activeCid, sec);
+    }
+
+    // ---- 自动化烟雾探针（保留 --poc-smoke 像素级弹幕验证） ----
+
+    public async Task<PlayerSmokeReport> RunSmokeProbeAsync(string localVideoPath, string? saveImagePath = null)
+    {
+        for (var i = 0; i < 40 && (VideoSwapChainPanel.ActualWidth < 64 || VideoSwapChainPanel.ActualHeight < 64); i++)
+            await Task.Delay(50);
+
+        EnsureEngineInitialized();
+        if (_engine == null || !_engine.IsInitialized)
+            return new PlayerSmokeReport(false, "", "", "", 0, 0, 0, 0, 0, 0, 0, 0, 0, null, "libmpv 未初始化");
+
+        await PlayLocalFileAsync(localVideoPath, "v0.4 Full Player Smoke Probe", muted: true);
+        _engine.Danmaku.SetEnabled(true);
+        _engine.Danmaku.Engine.AreaFraction = 0.85f;
+        _engine.Danmaku.Engine.BaseFontSize = 24f;
+        _engine.Danmaku.Engine.Opacity = 1.0f;
+        _engine.Danmaku.Engine.ShowOutline = true;
+        _engine.Danmaku.EmitComment("Win2D + D3D11 全量版弹幕可见性实测！", 0xFB7299, mode: 5, isSelf: true);
+        _engine.Danmaku.EmitComment("前方高能预警！！", 0xFB7299, mode: 4, isSelf: false);
+        _engine.Danmaku.EmitBurstTest(60);
+
+        var peakActive = 0;
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 2200)
+        {
+            await Task.Delay(120);
+            peakActive = Math.Max(peakActive, _engine.Danmaku.ActiveCount);
+            var st = _engine.GetStats();
+            if (sw.ElapsedMilliseconds > 1100 && st.RenderedFrames >= 12 && _engine.Danmaku.TotalDrawFrames >= 20 && st.VideoWidth > 0)
+                break;
+        }
+
+        var probe = await _engine.ProbeRenderedBackBufferAsync(saveImagePath);
+        var stats = _engine.GetStats();
+
+        // 同一静止帧画质增强 A/B 像素差实证（关闭 vs 开启 EWA+CAS 锐化）
+        var enhVerified = false;
+        var enhMad = 0.0;
+        var enhChangedRatio = 0.0;
+        var enhSummary = "";
+        try
+        {
+            _engine.Pause();
+            await Task.Delay(160);
+            _engine.SetEnhancementPreset(VideoEnhancementPreset.None);
+            await Task.Delay(160);
+            var (bw, bh, baseBgra) = await _engine.ProbePureVideoFrameAsync();
+
+            _engine.ApplyEnhancementSettings(experimentalEnabled: true, active: true, mode: "自动厂商增强", hdrToneMap: false);
+            await Task.Delay(160);
+            var (ew, eh, enhBgra) = await _engine.ProbePureVideoFrameAsync();
+            enhSummary = _engine.EnhancementSummary;
+
+            if (baseBgra != null && enhBgra != null && bw == ew && bh == eh && baseBgra.Length == enhBgra.Length && bw > 0 && bh > 0)
+            {
+                long totalDelta = 0;
+                long changedPixels = 0;
+                var pixelCount = bw * bh;
+                for (var idx = 0; idx < baseBgra.Length; idx += 4)
+                {
+                    var d = Math.Abs(baseBgra[idx] - enhBgra[idx])
+                          + Math.Abs(baseBgra[idx + 1] - enhBgra[idx + 1])
+                          + Math.Abs(baseBgra[idx + 2] - enhBgra[idx + 2]);
+                    totalDelta += d;
+                    if (d >= 6) changedPixels++;
+                }
+                enhMad = Math.Round(totalDelta / (pixelCount * 3.0), 3);
+                enhChangedRatio = Math.Round((double)changedPixels / pixelCount, 4);
+                enhVerified = enhMad > 0.05 && changedPixels > 100;
+            }
+        }
+        catch (Exception ex)
+        {
+            enhSummary = "增强探测异常: " + ex.Message;
+        }
+
+        var passed = stats.RenderedFrames > 0 && stats.VideoWidth > 0 && stats.VideoHeight > 0
+            && _engine.Danmaku.TotalDrawFrames > 0 && peakActive > 0
+            && probe.NonBlackPixels > 10000 && probe.AccentDanmakuPixels > 200;
+
+        _engine.Stop();
+        return new PlayerSmokeReport(
+            passed, stats.EngineVersion, stats.VideoOutput, stats.HwdecActive,
+            stats.VideoWidth, stats.VideoHeight, stats.RenderedFrames,
+            _engine.Danmaku.TotalDrawFrames, Math.Round(_engine.Danmaku.MeasuredFps, 1),
+            Math.Round(_engine.Danmaku.LastDrawMs, 3), peakActive,
+            probe.NonBlackPixels, probe.AccentDanmakuPixels, probe.SavedImagePath,
+            passed ? null : $"像素/帧数未达预期 (nonBlack={probe.NonBlackPixels}, pink={probe.AccentDanmakuPixels})",
+            enhVerified, enhMad, enhChangedRatio, _engine.GpuAdapterName, enhSummary);
+    }
+
+    // ---- 四态布局引擎：Split(并排) / Web(网页含平滑右栏停靠) / Portrait(竖屏三列) / TabletPortrait ----
+    // 铁律：桌面 Split / Web / Portrait 三种模式下右侧 400px 信息栏始终保持展开，绝不自动收起！
+
+    private void OnLayoutSettingChanged() => DispatcherQueue.TryEnqueue(ApplyLayoutMode);
+
+    public void SetLayoutForAudit(bool useWebLayout)
+    {
+        _detectedVideoWidth = 0;
+        _detectedVideoHeight = 0;
+        _videoSizeFromMetadata = false;
+        CoreSvc.Settings.SetWebPlayerLayout(useWebLayout);
+        ApplyLayoutMode();
+        if (useWebLayout) UpdateWebVideoGeometry();
+    }
+
+    public void ScrollWebCommentsForAudit(double offsetY)
+    {
+        if (_mountedLayout != PlayerLayoutMode.Web) return;
+        StopWebMorphClock();
+        WebLeftScroll.UpdateLayout();
+        var maxScroll = Math.Max(0, WebLeftScroll.ScrollableHeight);
+        var target = maxScroll > 10 ? Math.Min(offsetY, maxScroll) : offsetY;
+        WebLeftScroll.ChangeView(null, target, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            UpdateWebMeasurements(forceCommitProgress: offsetY > 180 ? 1.0 : 0.0);
+        });
+    }
+
+    public void SetWebMorphProgressForAudit(double progress)
+    {
+        if (_mountedLayout != PlayerLayoutMode.Web) return;
+        StopWebMorphClock();
+        _webDockProgress = Math.Clamp(progress, 0.0, 1.0);
+        _webDockTarget = _webDockProgress;
+        _webDockVelocity = 0;
+        _webDocked = _webDockProgress >= 0.5;
+        UpdateWebMeasurements(forceCommitProgress: _webDockProgress);
+    }
+
+    public void PreviewSeamlessMorphForAudit(Windows.Foundation.Rect startLocalDipRect, string? coverUrl, double progress, ImageSource? backdropImage = null)
+    {
+        StopSeamlessMorph(restoreUi: false);
+        var targetRect = ResolveVideoStageTargetRectInRoot();
+        if (targetRect.Width < 32 || targetRect.Height < 32) return;
+
+        _seamlessStartRect = startLocalDipRect;
+        _seamlessEndRect = targetRect;
+        _seamlessCurrentRect = startLocalDipRect;
+        _seamlessShellStartRect = startLocalDipRect;
+        _seamlessShellEndRect = new Windows.Foundation.Rect(0, 0, Math.Max(64, LayoutRoot.ActualWidth), Math.Max(64, LayoutRoot.ActualHeight));
+        _seamlessStartRadius = 8.0;
+        _seamlessEndRadius = 0.0;
+        _seamlessLastHeroRadius = -1;
+        _seamlessProgress = Math.Clamp(progress, 0.0, 1.0);
+        _seamlessHasBackdropImg = backdropImage != null;
+        SeamlessBackdropImg.Source = backdropImage;
+        if (!string.IsNullOrWhiteSpace(coverUrl))
+        {
+            WinUiImageCache.SetDecodeWidth(SeamlessHeroImg, 640);
+            WinUiImageCache.SetUrl(SeamlessHeroImg, coverUrl);
+        }
+        SeamlessMorphOverlay.Visibility = Visibility.Visible;
+        SeamlessMorphOverlay.Opacity = 1.0;
+        SeamlessHeroCard.Opacity = 1.0;
+        ApplySeamlessMorphFrame(_seamlessProgress);
+    }
+
+    public void ClearSeamlessMorphForAudit() => StopSeamlessMorph(restoreUi: true);
+
+    public void PreviewDesktopSideScaleForAudit(double factor)
+    {
+        SidePanelScaleHost.ScaleFactor = factor;
+        WebCommentsScaleHost.ScaleFactor = factor;
+        SidePanelHost.UpdateLayout();
+        MoveSideTabIndicator(animate: false);
+    }
+
+    private bool _webDocked;
+
+    private void OnLayoutRootSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - _lastLayoutRootW) < 1.0 && Math.Abs(e.NewSize.Height - _lastLayoutRootH) < 1.0)
+            return;
+        _lastLayoutRootW = e.NewSize.Width;
+        _lastLayoutRootH = e.NewSize.Height;
+        UpdateBodyClip();
+        ApplyLayoutMode();
+        MoveSideTabIndicator(animate: false);
+        UpdatePictureSplitGeometry();
+        UpdateInlinePictureSize();
+    }
+
+    private void OnVideoStageSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_disposed || e.NewSize.Width <= 0 || e.NewSize.Height <= 0) return;
+        UpdateControlBarCompactness(e.NewSize.Width, e.NewSize.Height);
+    }
+
+    public void PreviewPortraitLayoutForAudit(int vw = 1080, int vh = 1920)
+    {
+        CoreSvc.Settings.PortraitVideoOptimization = true;
+        UpdateDetectedVideoSize(vw, vh, fromMetadata: true);
+    }
+
+    private void UpdateBodyClip()
+    {
+        var w = BodyGrid.ActualWidth;
+        var h = BodyGrid.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+        if (Math.Abs(_bodyClip.Rect.Width - w) >= 0.5 || Math.Abs(_bodyClip.Rect.Height - h) >= 0.5)
+            _bodyClip.Rect = new Windows.Foundation.Rect(0, 0, w, h);
+        if (!ReferenceEquals(BodyGrid.Clip, _bodyClip))
+            BodyGrid.Clip = _bodyClip;
+    }
+
+    private PlayerLayoutMode ComputeDesiredLayout()
+    {
+        var w = LayoutRoot.ActualWidth;
+        if (_embeddedMode && WinUiResponsive.CurrentPosture == WinUiLayoutPosture.TabletPortrait)
+            return PlayerLayoutMode.TabletPortrait;
+        // 仅在已完成首帧布局且窗口被用户缩得非常窄时退化到上下排，绝不在 ActualWidth==0 时误收起右栏！
+        if (w > 100 && w < 820)
+            return PlayerLayoutMode.TabletPortrait;
+
+        var isPortraitVideo = _detectedVideoWidth > 0 && _detectedVideoHeight > 0
+            && _detectedVideoHeight > _detectedVideoWidth * 1.05;
+        if (CoreSvc.Settings.PortraitVideoOptimization && isPortraitVideo && !_listenMode)
+            return PlayerLayoutMode.Portrait;
+
+        if (CoreSvc.Settings.UseWebPlayerLayout && !_listenMode)
+            return PlayerLayoutMode.Web;
+
+        return PlayerLayoutMode.Split;
+    }
+
+    private void ApplyLayoutMode()
+    {
+        if (_disposed) return;
+
+        // 全屏或用户手动点击「铺满窗口」：先卸载网页/竖屏重挂载，再纯全幅展示视频
+        if (_isFullscreen || _isFillWindow)
+        {
+            if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
+                UnmountDetachedLayout();
+            _mountedLayout = PlayerLayoutMode.Split;
+
+            VideoCol.Width = new GridLength(1, GridUnitType.Star);
+            SideCol.Width = new GridLength(0);
+            VideoRow.Height = new GridLength(1, GridUnitType.Star);
+            BottomInfoRow.Height = new GridLength(0);
+            SidePanelHost.Visibility = Visibility.Collapsed;
+            WebLeftPane.Visibility = Visibility.Collapsed;
+            ResetVideoStageToGridCell();
+            ApplyCompactControls(false);
+            return;
+        }
+
+        SidePanelHost.Visibility = Visibility.Visible;
+        var desired = ComputeDesiredLayout();
+
+        // 更新顶栏布局切换按钮的高亮与提示
+        var webPref = CoreSvc.Settings.UseWebPlayerLayout;
+        BtnLayoutSwitch.Background = Application.Current.Resources[webPref ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
+        LayoutSwitchGlyph.Foreground = Application.Current.Resources[webPref ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush;
+        ToolTipService.SetToolTip(BtnLayoutSwitch, webPref ? "当前：网页布局（点击切换并排布局）" : "当前：并排布局（点击切换网页布局）");
+
+        if (desired == PlayerLayoutMode.TabletPortrait)
+        {
+            if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
+                UnmountDetachedLayout();
+            _mountedLayout = PlayerLayoutMode.TabletPortrait;
+
+            VideoCol.Width = new GridLength(1, GridUnitType.Star);
+            SideCol.Width = new GridLength(0);
+            var refW = LayoutRoot.ActualWidth > 100 ? LayoutRoot.ActualWidth : 540;
+            var refH = LayoutRoot.ActualHeight > 100 ? LayoutRoot.ActualHeight : 860;
+            var targetVideoH = Math.Clamp(refW * 9.0 / 16.0, 220, Math.Max(260, refH * 0.52));
+            VideoRow.Height = new GridLength(targetVideoH);
+            BottomInfoRow.Height = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(SidePanelHost, 1);
+            Grid.SetColumn(SidePanelHost, 0);
+            SidePanelHost.BorderThickness = new Thickness(0, 1, 0, 0);
+            WebLeftPane.Visibility = Visibility.Collapsed;
+            ResetVideoStageToGridCell();
+            ApplyCompactControls(false);
+            return;
+        }
+
+        // 桌面三态（Split / Web / Portrait）：右侧 400px 信息栏始终可见！
+        VideoCol.Width = new GridLength(1, GridUnitType.Star);
+        SideCol.Width = new GridLength(400);
+        VideoRow.Height = new GridLength(1, GridUnitType.Star);
+        BottomInfoRow.Height = new GridLength(0);
+        Grid.SetRow(SidePanelHost, 0);
+        Grid.SetColumn(SidePanelHost, 1);
+        SidePanelHost.BorderThickness = new Thickness(1, 0, 0, 0);
+
+        if (desired == PlayerLayoutMode.Split)
+        {
+            if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
+                UnmountDetachedLayout();
+            _mountedLayout = PlayerLayoutMode.Split;
+            WebLeftPane.Visibility = Visibility.Collapsed;
+            WebDockAnchor.Visibility = Visibility.Collapsed;
+            WebDockAnchor.Height = 0;
+            ResetVideoStageToGridCell();
+            ApplyCompactControls(false);
+        }
+        else if (desired == PlayerLayoutMode.Web)
+        {
+            if (_mountedLayout != PlayerLayoutMode.Web)
+            {
+                _mountedLayout = PlayerLayoutMode.Web;
+                MountDetachedLayout(isPortrait: false);
+            }
+            UpdateWebMeasurements();
+        }
+        else if (desired == PlayerLayoutMode.Portrait)
+        {
+            if (_mountedLayout != PlayerLayoutMode.Portrait)
+            {
+                _mountedLayout = PlayerLayoutMode.Portrait;
+                MountDetachedLayout(isPortrait: true);
+            }
+            UpdatePortraitVideoGeometry();
+        }
+    }
+
+    private void MountDetachedLayout(bool isPortrait)
+    {
+        _sideSwipe?.CancelImmediate();
+
+        // 1. 评论区搬迁到左侧 WebCommentsHost，悬浮 FAB 与输入面板同步迁入 WebLeftPane
+        if (ReferenceEquals(CommentsScroll.Content, CommentsPaneRoot))
+        {
+            CommentsScroll.Content = null;
+            WebCommentsHost.Content = CommentsPaneRoot;
+        }
+        MountCommentFloatingChrome(detached: true);
+        UpdateCommentPicturePlacement();
+
+        // 2. 相关视频搬迁到右侧「推荐」页签
+        if (IntroContentStack.Children.Contains(RelatedSection))
+        {
+            IntroContentStack.Children.Remove(RelatedSection);
+            RecommendedHost.Children.Add(RelatedSection);
+            RelatedDivider.Visibility = Visibility.Collapsed;
+            RelatedHeading.Visibility = Visibility.Collapsed;
+        }
+
+        // 3. 右侧标签栏切换为「简介 | 推荐」
+        SideTabComments.Visibility = Visibility.Collapsed;
+        SideTabRecommended.Visibility = Visibility.Visible;
+        CommentsScroll.Visibility = Visibility.Collapsed;
+        RecommendedScroll.Visibility = Visibility.Visible;
+
+        // 4. 配置左侧滚动区与视频浮层
+        WebLeftPane.Visibility = Visibility.Visible;
+        WebVideoPlaceholder.Visibility = isPortrait ? Visibility.Collapsed : Visibility.Visible;
+        WebDockAnchor.Visibility = isPortrait ? Visibility.Collapsed : Visibility.Visible;
+        if (isPortrait)
+        {
+            StopWebMorphClock();
+            _webVideoTransform.ScaleX = 1.0;
+            _webVideoTransform.ScaleY = 1.0;
+            _webVideoTransform.TranslateX = 0.0;
+            _webVideoTransform.TranslateY = 0.0;
+            VideoStageHost.RenderTransform = null;
+            WebMiniOverlay.Visibility = Visibility.Collapsed;
+            SideTabsRow.Translation = Vector3.Zero;
+            SideSwipeHost.Translation = Vector3.Zero;
+            WebDockAnchor.Height = 0;
+            WebDockAnchor.Margin = new Thickness(18, 0, 18, 0);
+        }
+
+        Grid.SetColumnSpan(VideoStageHost, isPortrait ? 1 : 2);
+        Canvas.SetZIndex(VideoStageHost, 10);
+        VideoStageHost.HorizontalAlignment = HorizontalAlignment.Left;
+        VideoStageHost.VerticalAlignment = VerticalAlignment.Top;
+        _webDockProgress = 0;
+        _webDocked = false;
+        UpdateBodyClip();
+
+        SelectSideTab(_sideTab);
+        MoveSideTabIndicator(animate: false);
+
+        if (!_commentsLoaded && _activeAid > 0)
+            _ = LoadCommentsAsync(reset: true);
+    }
+
+    private void UnmountDetachedLayout()
+    {
+        _sideSwipe?.CancelImmediate();
+
+        if (ReferenceEquals(WebCommentsHost.Content, CommentsPaneRoot))
+        {
+            WebCommentsHost.Content = null;
+            CommentsScroll.Content = CommentsPaneRoot;
+        }
+        MountCommentFloatingChrome(detached: false);
+        UpdateCommentPicturePlacement();
+        if (RecommendedHost.Children.Contains(RelatedSection))
+        {
+            RecommendedHost.Children.Remove(RelatedSection);
+            IntroContentStack.Children.Add(RelatedSection);
+            RelatedDivider.Visibility = Visibility.Visible;
+            RelatedHeading.Visibility = Visibility.Visible;
+        }
+
+        SideTabComments.Visibility = Visibility.Visible;
+        SideTabRecommended.Visibility = Visibility.Collapsed;
+        CommentsScroll.Visibility = Visibility.Visible;
+        RecommendedScroll.Visibility = Visibility.Collapsed;
+
+        WebLeftPane.Visibility = Visibility.Collapsed;
+        WebLeftPane.Margin = new Thickness(0);
+        WebDockAnchor.Visibility = Visibility.Collapsed;
+        WebDockAnchor.Height = 0;
+        WebDockAnchor.Margin = new Thickness(18, 0, 18, 0);
+        WebMiniOverlay.Visibility = Visibility.Collapsed;
+        SideTabsRow.Translation = Vector3.Zero;
+        SideSwipeHost.Translation = Vector3.Zero;
+        StopWebMorphClock();
+        _webDockProgress = 0;
+        _webDockVelocity = 0;
+        _webDockTarget = 0;
+        _webAnchorLayoutGap = 0;
+        _webDocked = false;
+
+        ResetVideoStageToGridCell();
+        ApplyCompactControls(false);
+        SelectSideTab(_sideTab);
+        MoveSideTabIndicator(animate: false);
+    }
+
+    private void ResetVideoStageToGridCell()
+    {
+        StopWebMorphClock();
+        Grid.SetColumnSpan(VideoStageHost, 1);
+        Canvas.SetZIndex(VideoStageHost, 0);
+        _webVideoTransform.ScaleX = 1.0;
+        _webVideoTransform.ScaleY = 1.0;
+        _webVideoTransform.TranslateX = 0.0;
+        _webVideoTransform.TranslateY = 0.0;
+        VideoStageHost.RenderTransform = null;
+        VideoStageHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+        VideoStageHost.VerticalAlignment = VerticalAlignment.Stretch;
+        VideoStageHost.Width = double.NaN;
+        VideoStageHost.Height = double.NaN;
+        VideoStageHost.Margin = new Thickness(0);
+        VideoStageHost.CornerRadius = new CornerRadius(0);
+        VideoStage.CornerRadius = new CornerRadius(0);
+        _lastWebCornerRadius = -1;
+        WebMiniOverlay.Visibility = Visibility.Collapsed;
+        ControlBar.Opacity = _controlBarVisible ? 1.0 : 0.0;
+        ControlBar.IsHitTestVisible = _controlBarVisible;
+    }
+
+    private void OnWebMiniOverlayTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (IsInsideMiniControlsBar(e.OriginalSource as DependencyObject)) return;
+        // 触屏单击停靠小窗切换迷你控制条显隐；鼠标单击直接切换播放/暂停
+        if (e.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            _miniControlsVisible = !_miniControlsVisible;
+            UpdateMiniControlsVisibility();
+        }
+        else
+        {
+            _engine?.TogglePlayPause();
+        }
+        e.Handled = true;
+    }
+
+    private void OnWebMiniPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+        _pointerOverMiniOverlay = true;
+        _miniControlsVisible = true;
+        UpdateMiniControlsVisibility();
+    }
+
+    private void OnWebMiniPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+        _pointerOverMiniOverlay = false;
+        UpdateMiniControlsVisibility();
+    }
+
+    private void OnMiniMuteClick(object sender, RoutedEventArgs e)
+    {
+        if (_engine == null) return;
+        _engine.SetMuted(!_engine.IsMuted);
+        UpdateVolumeIconVisual();
+        ShowHud(_engine.IsMuted ? "已静音" : "取消静音", _engine.IsMuted ? "\uE74F" : "\uE767");
+    }
+
+    private void UpdateMiniControlsVisibility()
+    {
+        var playing = _engine?.State == PlaybackState.Playing;
+        var show = _miniControlsVisible || _pointerOverMiniOverlay || !playing;
+        WebMiniControls.Opacity = show ? 1.0 : 0.0;
+        WebMiniControls.IsHitTestVisible = show;
+    }
+
+    private void SyncMiniTimeAndProgress(double posSec, double maxSec)
+    {
+        var label = $"{FormatTime(TimeSpan.FromSeconds(Math.Max(0, posSec)))} / {FormatTime(TimeSpan.FromSeconds(Math.Max(0, maxSec)))}";
+        MiniTimeText.Text = label;
+        var frac = maxSec > 0.5 ? Math.Clamp(posSec / maxSec, 0.0, 1.0) : 0.0;
+        var totalW = WebMiniOverlay.Width > 10 ? WebMiniOverlay.Width : 364.0;
+        MiniProgressFill.Width = Math.Round(totalW * frac, 1);
+    }
+
+    private bool IsInsideMiniControlsBar(DependencyObject? d)
+    {
+        for (; d != null && !ReferenceEquals(d, WebMiniOverlay); d = VisualTreeHelper.GetParent(d))
+            if (ReferenceEquals(d, WebMiniControls)) return true;
+        return false;
+    }
+
+    private void OnWebLeftScrollViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    {
+        TryPrefetchComments(WebLeftScroll);
+        if (_mountedLayout != PlayerLayoutMode.Web) return;
+
+        var inlineH = _webCachedInlineH > 100 ? _webCachedInlineH : WebVideoPlaceholder.Height;
+        if (inlineH <= 100) { UpdateWebMeasurements(); return; }
+
+        var scrollY = WebLeftScroll.VerticalOffset;
+        var start = inlineH * 0.12;
+        var band = Math.Max(110.0, inlineH * 0.56);
+        var p = Math.Clamp((scrollY - start) / band, 0.0, 1.0);
+
+        // 顶部未进入缩放带时仅做 0 成本 GPU TranslateY 跟随评论上移，零重排零 SwapChain 改动
+        if (!_webTracking && !_webSettling && Math.Abs(p - _webDockProgress) < 0.001)
+        {
+            if (_webDockProgress <= 0.001)
+                ApplyWebVideoTransformOnly(0.0);
+            return;
+        }
+
+        if (!_webTracking && !_webSettling)
+            PrepareWebMorphBase();
+
+        _webSettling = false;
+        _webTracking = true;
+        _webDockTarget = p;
+        _webLastScrollMs = Environment.TickCount64;
+        EnsureWebMorphClock();
+    }
+
+    private void UpdateWebVideoGeometry() => UpdateWebMeasurements();
+
+    /// <summary>
+    /// 网页布局测量入口（仅在窗口尺寸变化 / 首次挂载 / 布局切换时更新一次基座尺寸）：
+    /// 铁律：大小窗切换全程 VideoStageHost 维持恒定 (leftW x inlineH) 物理基座，
+    /// 仅由 GPU CompositeTransform 驱动缩放到 (364 x 205)，SwapChainPanel 零 ResizeBuffers，彻底杜绝闪黑与掉帧！
+    /// </summary>
+    private void UpdateWebMeasurements(double? forceCommitProgress = null)
+    {
+        if (_mountedLayout != PlayerLayoutMode.Web || _disposed) return;
+        var bodyW = BodyGrid.ActualWidth;
+        var bodyH = BodyGrid.ActualHeight;
+        if (bodyW < 500 || bodyH < 240) return;
+
+        UpdateBodyClip();
+
+        var leftW = Math.Max(320, bodyW - 400);
+        var inlineH = Math.Round(Math.Clamp(leftW * 9.0 / 16.0, 260, Math.Max(300, bodyH - 88)));
+        _webCachedLeftW = leftW;
+        _webCachedInlineH = inlineH;
+        if (Math.Abs(WebVideoPlaceholder.Height - inlineH) > 0.5)
+            WebVideoPlaceholder.Height = inlineH;
+        WebLeftPane.Margin = new Thickness(0);
+
+        // 固定 VideoStageHost 尺寸为左栏 16:9 基准（仅窗口真实改变大小时才变动）
+        if (double.IsNaN(VideoStageHost.Width) || Math.Abs(VideoStageHost.Width - leftW) > 0.5)
+            VideoStageHost.Width = leftW;
+        if (double.IsNaN(VideoStageHost.Height) || Math.Abs(VideoStageHost.Height - inlineH) > 0.5)
+            VideoStageHost.Height = inlineH;
+        if (VideoStageHost.Margin != new Thickness(0))
+            VideoStageHost.Margin = new Thickness(0);
+        VideoStageHost.RenderTransformOrigin = new Windows.Foundation.Point(0, 0);
+        if (!ReferenceEquals(VideoStageHost.RenderTransform, _webVideoTransform))
+            VideoStageHost.RenderTransform = _webVideoTransform;
+
+        if (forceCommitProgress.HasValue)
+        {
+            var p = Math.Clamp(forceCommitProgress.Value, 0.0, 1.0);
+            _webDockProgress = p;
+            _webDockTarget = p;
+            _webDockVelocity = 0;
+            _webDocked = p >= 0.5;
+            if (p <= 0.001 || p >= 0.999)
+            {
+                CommitWebDockRestingLayout(p >= 0.999);
+            }
+            else
+            {
+                PrepareWebMorphBase();
+                ApplyWebMorphFrame(p);
+            }
+            return;
+        }
+
+        if (_webTracking || _webSettling)
+        {
+            StopWebMorphClock();
+            _webDockProgress = _webDockTarget >= 0.5 ? 1.0 : 0.0;
+            _webDockTarget = _webDockProgress;
+            _webDockVelocity = 0;
+        }
+        else
+        {
+            var scrollY = WebLeftScroll.VerticalOffset;
+            var shouldDock = _webDocked ? scrollY >= inlineH * 0.24 : scrollY >= inlineH * 0.36;
+            _webDockProgress = shouldDock ? 1.0 : 0.0;
+            _webDockTarget = _webDockProgress;
+        }
+        _webDocked = _webDockProgress >= 0.5;
+        CommitWebDockRestingLayout(_webDocked);
+    }
+
+    private double MeasureDockAnchorY()
+    {
+        try
+        {
+            var pt = WebDockAnchor.TransformToVisual(BodyGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (!double.IsNaN(pt.Y) && pt.Y > 36)
+            {
+                // WebDockAnchor 在停靠前 Margin.Top=0、停靠后 Margin.Top=12/scale，统一换算成停靠槽位真实顶部 Y
+                var topGap = WebDockAnchor.Margin.Top < 1.0 ? 12.0 : 0.0;
+                _webCachedDockY = pt.Y + topGap;
+            }
+        }
+        catch { }
+        return _webCachedDockY;
+    }
+
+    private void PrepareWebMorphBase()
+    {
+        // 记录手势开始前 WebDockAnchor 在布局中已经占用的高度（0 或 217/scale px），
+        // 动画全程绝不改写 WebDockAnchor.Height（零右栏 164 集重排卡顿！），仅用 GPU Translation.Y 丝滑推开下方列表。
+        _webAnchorLayoutGap = WebDockAnchor.Height > 1 ? (WebDockAnchor.Height + WebDockAnchor.Margin.Top) : 0.0;
+        MeasureDockAnchorY();
+
+        var leftW = _webCachedLeftW > 100 ? _webCachedLeftW : Math.Max(320, BodyGrid.ActualWidth - 400);
+        var inlineH = _webCachedInlineH > 100 ? _webCachedInlineH : Math.Round(leftW * 9.0 / 16.0);
+        if (double.IsNaN(VideoStageHost.Width) || Math.Abs(VideoStageHost.Width - leftW) > 0.5)
+            VideoStageHost.Width = leftW;
+        if (double.IsNaN(VideoStageHost.Height) || Math.Abs(VideoStageHost.Height - inlineH) > 0.5)
+            VideoStageHost.Height = inlineH;
+        VideoStageHost.Margin = new Thickness(0);
+        VideoStageHost.RenderTransformOrigin = new Windows.Foundation.Point(0, 0);
+        if (!ReferenceEquals(VideoStageHost.RenderTransform, _webVideoTransform))
+            VideoStageHost.RenderTransform = _webVideoTransform;
+    }
+
+    private void ApplyWebMorphFrame(double progress)
+    {
+        var p = Math.Clamp(progress, 0.0, 1.0);
+        const double dockW = 364.0;
+        var dockH = Math.Round(dockW * 9.0 / 16.0); // 205px
+        var sideScale = Math.Max(0.5, ActiveSideScaleFactor);
+
+        // 纯 GPU 位移推开右栏「简介 | 推荐」与下方列表（自动折算 SidePanelScaleHost 缩放倍率）：0 次重排，满帧 120Hz！
+        var desiredGap = ((dockH + 12.0) / sideScale) * p;
+        var shiftY = (float)(desiredGap - _webAnchorLayoutGap);
+        SideTabsRow.Translation = new Vector3(0, shiftY, 0);
+        SideSwipeHost.Translation = new Vector3(0, shiftY, 0);
+
+        ApplyWebVideoTransformOnly(p);
+        WebMiniOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyWebVideoTransformOnly(double progress)
+    {
+        var p = Math.Clamp(progress, 0.0, 1.0);
+        var leftW = _webCachedLeftW > 100 ? _webCachedLeftW : Math.Max(320, BodyGrid.ActualWidth - 400);
+        var inlineH = _webCachedInlineH > 100 ? _webCachedInlineH : Math.Round(leftW * 9.0 / 16.0);
+        const double dockW = 364.0;
+        var dockH = Math.Round(dockW * 9.0 / 16.0);
+        var dockY = _webCachedDockY > 40 ? _webCachedDockY : 188.0;
+
+        var scrollY = WebLeftScroll.VerticalOffset;
+        var startY = -Math.Min(scrollY, inlineH * 0.12);
+        var targetX = leftW + 18.0;
+        var curX = targetX * p;
+        var curY = startY + (dockY - startY) * p;
+        var curW = leftW + (dockW - leftW) * p;
+        var curH = inlineH + (dockH - inlineH) * p;
+
+        var sx = Math.Clamp(curW / Math.Max(1.0, leftW), 0.15, 2.0);
+        var sy = Math.Clamp(curH / Math.Max(1.0, inlineH), 0.15, 2.0);
+
+        _webVideoTransform.ScaleX = sx;
+        _webVideoTransform.ScaleY = sy;
+        _webVideoTransform.TranslateX = curX;
+        _webVideoTransform.TranslateY = curY;
+
+        // 仅在圆角发生明显变化时刷新单层宿主 CornerRadius，避免 120Hz 反复重建 SwapChainPanel 圆角裁切导致闪烁
+        var radius = p <= 0.02 ? 0.0 : Math.Round(12.0 * p / Math.Max(0.25, Math.Min(sx, sy)), 0);
+        if ((radius == 0 && _lastWebCornerRadius != 0) || Math.Abs(radius - _lastWebCornerRadius) >= 1.5)
+        {
+            _lastWebCornerRadius = radius;
+            VideoStageHost.CornerRadius = new CornerRadius(radius);
+        }
+
+        // 缩小过程中平滑淡出全幅底栏，防止底栏被 0.41x 压扁发糊；完全停靠后由原生 1:1 WebMiniOverlay 接管
+        if (p > 0.02)
+        {
+            var barAlpha = Math.Clamp(1.0 - p * 3.0, 0.0, 1.0);
+            ControlBar.Opacity = barAlpha;
+            ControlBar.IsHitTestVisible = barAlpha > 0.5;
+        }
+        else
+        {
+            ControlBar.Opacity = _controlBarVisible ? 1.0 : 0.0;
+            ControlBar.IsHitTestVisible = _controlBarVisible;
+        }
+    }
+
+    private void CommitWebDockRestingLayout(bool docked)
+    {
+        _webDocked = docked;
+        var leftW = _webCachedLeftW > 100 ? _webCachedLeftW : Math.Max(320, BodyGrid.ActualWidth - 400);
+        const double dockW = 364.0;
+        var dockH = Math.Round(dockW * 9.0 / 16.0); // 205px
+        var sideScale = Math.Max(0.5, ActiveSideScaleFactor);
+
+        // 仅在完全静止时一次性落位 WebDockAnchor 并原子归零 GPU Translation.Y（像素无缝重合，零跳动）
+        if (docked)
+        {
+            var anchorH = dockH / sideScale;
+            var anchorTop = 12.0 / sideScale;
+            WebDockAnchor.Height = anchorH;
+            WebDockAnchor.Margin = new Thickness(18 / sideScale, anchorTop, 18 / sideScale, 0);
+            _webAnchorLayoutGap = anchorH + anchorTop;
+        }
+        else
+        {
+            WebDockAnchor.Height = 0;
+            WebDockAnchor.Margin = new Thickness(18 / sideScale, 0, 18 / sideScale, 0);
+            _webAnchorLayoutGap = 0.0;
+        }
+        SideTabsRow.Translation = Vector3.Zero;
+        SideSwipeHost.Translation = Vector3.Zero;
+
+        // 刷新一次真实停靠 Y（仅在落位这一帧执行 1 次），绝不改动 VideoStageHost.Width/Height（零 SwapChain 闪黑！）
+        SidePanelHost.UpdateLayout();
+        var dockY = MeasureDockAnchorY();
+
+        ApplyWebVideoTransformOnly(docked ? 1.0 : 0.0);
+
+        if (docked)
+        {
+            WebMiniOverlay.Width = dockW;
+            WebMiniOverlay.Height = dockH;
+            WebMiniOverlay.Margin = new Thickness(leftW + 18, dockY, 0, 0);
+            WebMiniOverlay.Visibility = Visibility.Visible;
+            _miniControlsVisible = true;
+            UpdateMiniControlsVisibility();
+            SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
+        }
+        else
+        {
+            WebMiniOverlay.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void EnsureWebMorphClock()
+    {
+        if (_webFrameAttached) return;
+        _webFrameAttached = true;
+        _webLastFrameTicks = Stopwatch.GetTimestamp();
+        CompositionTarget.Rendering += OnWebMorphFrame;
+    }
+
+    private void StopWebMorphClock()
+    {
+        _webTracking = false;
+        _webSettling = false;
+        if (!_webFrameAttached) return;
+        _webFrameAttached = false;
+        CompositionTarget.Rendering -= OnWebMorphFrame;
+    }
+
+    private void OnWebMorphFrame(object? sender, object e)
+    {
+        if (_disposed || _mountedLayout != PlayerLayoutMode.Web)
+        {
+            StopWebMorphClock();
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        var dt = Math.Clamp(Stopwatch.GetElapsedTime(_webLastFrameTicks, now).TotalSeconds, 0.001, 0.05);
+        _webLastFrameTicks = now;
+
+        if (_webTracking)
+        {
+            var omega = Math.Abs(_webDockTarget - _webDockProgress) > 0.55 ? 20.0 : 34.0;
+            (_webDockProgress, _webDockVelocity) = SpringMotion.Advance(_webDockProgress, _webDockVelocity, _webDockTarget, dt, omega);
+            ApplyWebMorphFrame(_webDockProgress);
+
+            if (Environment.TickCount64 - _webLastScrollMs >= 140)
+            {
+                _webTracking = false;
+                _webSettling = true;
+                _webDockTarget = _webDockTarget >= 0.45 ? 1.0 : 0.0;
+            }
+            return;
+        }
+
+        if (_webSettling)
+        {
+            (_webDockProgress, _webDockVelocity) = SpringMotion.Advance(_webDockProgress, _webDockVelocity, _webDockTarget, dt, 22.0);
+            ApplyWebMorphFrame(_webDockProgress);
+
+            if (Math.Abs(_webDockProgress - _webDockTarget) < 0.002 && Math.Abs(_webDockVelocity) < 0.04)
+            {
+                _webDockProgress = _webDockTarget;
+                _webDockVelocity = 0;
+                StopWebMorphClock();
+                CommitWebDockRestingLayout(_webDockProgress >= 0.5);
+            }
+        }
+    }
+
+    // ---- 金标联盟「一镜到底」120Hz 全场景共享元素展开/重定向/逆向收拢（1:1 复刻 WPF 澎湃 OS 4 双层绽放） ----
+
+    /// <summary>
+    /// 1:1 复刻原版 WPF PlayerWindow.WebLayout.cs UpdateDetectedVideoSize：
+    /// 稿件元数据（已结合 dimension.rotate 校正）为权威真源，一旦写入则不再被底层解码器回调覆盖，
+    /// 彻底杜绝旋转竖屏视频在「横屏 ↔ 竖屏」之间来回重排！
+    /// </summary>
+    private void UpdateDetectedVideoSize(int width, int height, bool fromMetadata = false)
+    {
+        if (_disposed || width <= 0 || height <= 0) return;
+        if (!fromMetadata && _videoSizeFromMetadata && _detectedVideoWidth > 0 && _detectedVideoHeight > 0) return;
+
+        var changed = _detectedVideoWidth != width || _detectedVideoHeight != height || (fromMetadata && !_videoSizeFromMetadata);
+        _detectedVideoWidth = width;
+        _detectedVideoHeight = height;
+        if (fromMetadata) _videoSizeFromMetadata = true;
+        if (!changed) return;
+
+        ApplyLayoutMode();
+        RetargetSeamlessTargetIfNeeded();
+    }
+
+    private void OnEngineVideoSizeChanged(int width, int height) =>
+        UpdateDetectedVideoSize(width, height, fromMetadata: false);
+
+    private async void OnFirstFramePresented()
+    {
+        if (_disposed) return;
+        HideLoadingOverlay();
+        if (LoadingPosterImg.Visibility == Visibility.Visible)
+        {
+            LoadingPosterImg.Opacity = 0.0;
+            await Task.Delay(160);
+            if (!_disposed && LoadingPosterImg.Opacity <= 0.01)
+                LoadingPosterImg.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    public void RefreshScaleMetrics()
+    {
+        if (_disposed) return;
+        ApplyLayoutMode();
+        if (_engine != null && VideoSwapChainPanel.ActualWidth > 32 && VideoSwapChainPanel.ActualHeight > 32)
+        {
+            var dpi = CurrentMonitorDpiScale();
+            _engine.ResizeViewport(VideoSwapChainPanel.ActualWidth, VideoSwapChainPanel.ActualHeight, dpi, dpi);
+        }
+    }
+
+    /// <summary>逆向一镜到底关闭瞬间立刻静音暂停（<1ms），不阻塞主线程。</summary>
+    public void PauseForSeamlessClose()
+    {
+        try
+        {
+            _engine?.Pause();
+            _engine?.SetMuted(true);
+        }
+        catch { }
+    }
+
+    /// <summary>关闭播放器时在主窗口 GPU 合成层触发 120Hz 逆向一镜到底（容器壳体 + 等比封面同步收回源视频卡片 + 源卡回弹）。</summary>
+    public bool TriggerReturnMorphToMainWindow(Action? onReadyToHideSource = null, Action? onComplete = null)
+    {
+        if (_disposed || _isFullscreen) return false;
+        var mainWin = WinUiSeamlessTransition.MainWindow;
+        if (mainWin == null) return false;
+        if (mainWin.Content is not FrameworkElement mainContent) return false;
+        var hostPanel = mainContent is Panel p ? p : null;
+        if (hostPanel is ScaleLayoutHost slh && slh.Children.Count > 0 && slh.Children[0] is Panel inner)
+            hostPanel = inner;
+        if (hostPanel == null) return false;
+
+        var srcWin = _hostWindow ?? mainWin;
+        if (!WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, VideoStageHost, out var stageScreenRect))
+            return false;
+
+        Windows.Foundation.Rect? playerWinScreenRect = null;
+        if (WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, LayoutRoot, out var winRect))
+            playerWinScreenRect = winRect;
+
+        var startRadius = _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
+        var anchor = WinUiSeamlessTransition.CurrentAnchor;
+        var img = _currentCoverImage ?? anchor?.CoverImage;
+        var url = _currentCoverUrl ?? anchor?.CoverUrl;
+        return WinUiSeamlessTransition.PlayReturnMorph(
+            mainWin, hostPanel, stageScreenRect, startRadius, img, url, anchor, playerWinScreenRect,
+            onReadyToHideSource, onComplete);
+    }
+
+    private void ShowLoadingPoster(ImageSource? coverImage, string? coverUrl)
+    {
+        _currentCoverImage = coverImage;
+        if (!string.IsNullOrWhiteSpace(coverUrl)) _currentCoverUrl = coverUrl;
+        if (coverImage != null)
+        {
+            LoadingPosterImg.Source = coverImage;
+            LoadingPosterImg.Opacity = 1.0;
+            LoadingPosterImg.Visibility = Visibility.Visible;
+        }
+        else if (!string.IsNullOrWhiteSpace(coverUrl))
+        {
+            WinUiImageCache.SetDecodeWidth(LoadingPosterImg, 720);
+            WinUiImageCache.SetUrl(LoadingPosterImg, coverUrl);
+            LoadingPosterImg.Opacity = 1.0;
+            LoadingPosterImg.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void ArmSeamlessEntry(string bvid, WinUiSeamlessTransition.SeamlessAnchor previewAnchor)
+    {
+        StopSeamlessMorph(restoreUi: false);
+        _pendingSeamlessBvid = bvid;
+
+        // 尽早注入列表/封面携带的视频宽高，让「竖屏优化」在首帧起飞时即指向左侧竖屏列
+        if (previewAnchor.VideoWidth > 0 && previewAnchor.VideoHeight > 0)
+        {
+            _detectedVideoWidth = previewAnchor.VideoWidth;
+            _detectedVideoHeight = previewAnchor.VideoHeight;
+        }
+        else if (previewAnchor.CoverImage is Microsoft.UI.Xaml.Media.Imaging.BitmapSource bs &&
+                 bs.PixelWidth > 0 && bs.PixelHeight > bs.PixelWidth * 1.05)
+        {
+            _detectedVideoWidth = bs.PixelWidth;
+            _detectedVideoHeight = bs.PixelHeight;
+        }
+
+        // 首帧同步复用已解码封面到英雄卡片 + 视频舞台 LoadingPoster（动画落位后到首帧出画全程零黑闪！）
+        if (previewAnchor.CoverImage != null)
+            SeamlessHeroImg.Source = previewAnchor.CoverImage;
+        else if (!string.IsNullOrWhiteSpace(previewAnchor.CoverUrl))
+        {
+            WinUiImageCache.SetDecodeWidth(SeamlessHeroImg, 720);
+            WinUiImageCache.SetUrl(SeamlessHeroImg, previewAnchor.CoverUrl);
+        }
+        ShowLoadingPoster(previewAnchor.CoverImage, previewAnchor.CoverUrl);
+
+        _seamlessHasBackdropImg = previewAnchor.SourceWindowBackdrop != null;
+        SeamlessBackdropImg.Source = previewAnchor.SourceWindowBackdrop;
+        SeamlessBackdropImg.Opacity = _seamlessHasBackdropImg ? 1.0 : 0.0;
+
+        SeamlessMorphOverlay.Visibility = Visibility.Visible;
+        SeamlessMorphOverlay.Opacity = 1.0;
+        SeamlessHeroCard.Opacity = 0.0;
+        SeamlessPlayerShell.Visibility = Visibility.Collapsed;
+        SeamlessBackdrop.Opacity = 0.0;
+
+        if (IsLoaded && LayoutRoot.ActualWidth > 64 && XamlRoot != null)
+        {
+            TryStartPendingSeamlessEntry();
+        }
+    }
+
+    private void TryStartPendingSeamlessEntry()
+    {
+        var bvid = _pendingSeamlessBvid;
+        if (_disposed || string.IsNullOrWhiteSpace(bvid)) return;
+
+        if (LayoutRoot.ActualWidth < 64 || XamlRoot == null)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, TryStartPendingSeamlessEntry);
+            return;
+        }
+
+        _pendingSeamlessBvid = null;
+        if (!WinUiSeamlessTransition.TryConsume(bvid, _hostWindow, LayoutRoot, out var anchor, out var startRect))
+        {
+            StopSeamlessMorph(restoreUi: true);
+            return;
+        }
+
+        if (anchor.VideoWidth > 0 && anchor.VideoHeight > 0)
+        {
+            _detectedVideoWidth = anchor.VideoWidth;
+            _detectedVideoHeight = anchor.VideoHeight;
+        }
+        ApplyLayoutMode();
+        LayoutRoot.UpdateLayout();
+
+        var targetRect = ResolveVideoStageTargetRectInRoot();
+        if (targetRect.Width < 32 || targetRect.Height < 32)
+        {
+            StopSeamlessMorph(restoreUi: true);
+            return;
+        }
+
+        _seamlessStartRect = startRect;
+        _seamlessEndRect = targetRect;
+        _seamlessCurrentRect = startRect;
+        _seamlessShellStartRect = startRect;
+        _seamlessShellEndRect = new Windows.Foundation.Rect(0, 0, Math.Max(64, LayoutRoot.ActualWidth), Math.Max(64, LayoutRoot.ActualHeight));
+        _seamlessStartRadius = Math.Max(6.0, anchor.CornerRadius);
+        _seamlessEndRadius = _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
+        _seamlessLastHeroRadius = -1;
+        _seamlessProgress = 0.0;
+        _seamlessVelocity = 0.0;
+        _seamlessOmega = SpringMotion.HyperOmegaContainer;
+        _seamlessRunning = true;
+        _seamlessFadingOut = false;
+        _seamlessHoldFrames = _seamlessHasBackdropImg ? 2 : 0;
+        _seamlessStartedAtMs = Environment.TickCount64;
+
+        if (anchor.CoverImage != null)
+            SeamlessHeroImg.Source = anchor.CoverImage;
+        else if (!string.IsNullOrWhiteSpace(anchor.CoverUrl))
+        {
+            WinUiImageCache.SetDecodeWidth(SeamlessHeroImg, 720);
+            WinUiImageCache.SetUrl(SeamlessHeroImg, anchor.CoverUrl);
+        }
+        ShowLoadingPoster(anchor.CoverImage, anchor.CoverUrl);
+
+        _seamlessHasBackdropImg = anchor.SourceWindowBackdrop != null;
+        SeamlessBackdropImg.Source = anchor.SourceWindowBackdrop;
+
+        SeamlessMorphOverlay.Visibility = Visibility.Visible;
+        SeamlessMorphOverlay.Opacity = 1.0;
+        SeamlessHeroCard.Opacity = 1.0;
+        SeamlessPlayerShell.Visibility = _seamlessHasBackdropImg ? Visibility.Visible : Visibility.Collapsed;
+        ApplySeamlessMorphFrame(0.0);
+
+        if (!_seamlessFrameAttached)
+        {
+            _seamlessFrameAttached = true;
+            _seamlessLastFrameTicks = Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += OnSeamlessMorphFrame;
+        }
+    }
+
+    private void RetargetSeamlessTargetIfNeeded()
+    {
+        if (!_seamlessRunning || _seamlessFadingOut || _disposed) return;
+        LayoutRoot.UpdateLayout();
+        var nextEnd = ResolveVideoStageTargetRectInRoot();
+        if (nextEnd.Width < 32 || nextEnd.Height < 32) return;
+        if (Math.Abs(nextEnd.X - _seamlessEndRect.X) < 4 && Math.Abs(nextEnd.Y - _seamlessEndRect.Y) < 4 &&
+            Math.Abs(nextEnd.Width - _seamlessEndRect.Width) < 4 && Math.Abs(nextEnd.Height - _seamlessEndRect.Height) < 4)
+            return;
+
+        // 播放元数据中途抵达触发场景切换（如普通→竖屏优化）：保留当前位置与速度向量丝滑改道
+        _seamlessStartRect = _seamlessCurrentRect.Width >= 8 ? _seamlessCurrentRect : _seamlessStartRect;
+        _seamlessStartRadius = SpringMotion.InterpolateRadius(_seamlessStartRadius, _seamlessEndRadius, _seamlessProgress);
+        _seamlessEndRect = nextEnd;
+        _seamlessEndRadius = _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
+        _seamlessProgress = 0.0;
+        _seamlessVelocity = Math.Clamp(_seamlessVelocity * 0.5, 0, 3.0);
+        _seamlessOmega = SpringMotion.HyperOmegaInterrupt;
+    }
+
+    private Windows.Foundation.Rect ResolveVideoStageTargetRectInRoot()
+    {
+        var rootW = LayoutRoot.ActualWidth > 100 ? LayoutRoot.ActualWidth : 1280;
+        var rootH = LayoutRoot.ActualHeight > 100 ? LayoutRoot.ActualHeight : 760;
+        var topH = _isFullscreen ? 0.0 : TopBarRow.Height.Value;
+        var bodyH = Math.Max(200, rootH - topH);
+
+        if (_mountedLayout == PlayerLayoutMode.TabletPortrait)
+        {
+            var th = Math.Clamp(rootW * 9.0 / 16.0, 220, Math.Max(260, rootH * 0.52));
+            return new Windows.Foundation.Rect(0, topH, rootW, th);
+        }
+        var railW = (_isFullscreen || _isFillWindow) ? 0.0 : 400.0;
+        var leftW = Math.Max(320, rootW - railW);
+        if (_mountedLayout == PlayerLayoutMode.Portrait)
+        {
+            var aspect = _detectedVideoHeight > 0 ? (double)_detectedVideoWidth / _detectedVideoHeight : 9.0 / 16.0;
+            var portraitW = Math.Round(Math.Clamp(bodyH * aspect, 260, Math.Max(280, leftW * 0.56)));
+            return new Windows.Foundation.Rect(0, topH, portraitW, bodyH);
+        }
+        if (_mountedLayout == PlayerLayoutMode.Web)
+        {
+            var inlineH = Math.Round(Math.Clamp(leftW * 9.0 / 16.0, 260, Math.Max(300, bodyH - 88)));
+            return new Windows.Foundation.Rect(0, topH, leftW, inlineH);
+        }
+        try
+        {
+            if (VideoStageHost.ActualWidth >= 32 && VideoStageHost.ActualHeight >= 32)
+            {
+                var pt = VideoStageHost.TransformToVisual(LayoutRoot).TransformPoint(new Windows.Foundation.Point(0, 0));
+                return new Windows.Foundation.Rect(pt.X, pt.Y, VideoStageHost.ActualWidth, VideoStageHost.ActualHeight);
+            }
+        }
+        catch { }
+        return new Windows.Foundation.Rect(0, topH, leftW, bodyH);
+    }
+
+    private void ApplySeamlessMorphFrame(double progress)
+    {
+        var p = Math.Clamp(progress, 0.0, 1.0);
+        var rect = SpringMotion.InterpolateRect(_seamlessStartRect, _seamlessEndRect, p);
+        _seamlessCurrentRect = rect;
+
+        var baseW = Math.Max(16.0, Math.Max(_seamlessStartRect.Width, _seamlessEndRect.Width));
+        var baseH = Math.Max(16.0, Math.Max(_seamlessStartRect.Height, _seamlessEndRect.Height));
+        if (Math.Abs(SeamlessHeroCard.Width - baseW) > 0.5) SeamlessHeroCard.Width = baseW;
+        if (Math.Abs(SeamlessHeroCard.Height - baseH) > 0.5) SeamlessHeroCard.Height = baseH;
+
+        var sx = Math.Max(0.02, rect.Width / baseW);
+        var sy = Math.Max(0.02, rect.Height / baseH);
+        SeamlessHeroTransform.ScaleX = sx;
+        SeamlessHeroTransform.ScaleY = sy;
+        SeamlessHeroTransform.TranslateX = rect.X;
+        SeamlessHeroTransform.TranslateY = rect.Y;
+
+        // 等比 UniformToFill 补偿，确保 16:9 横卡 ↔ 9:16 竖屏优化舞台零拉伸变形
+        var (artSx, artSy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
+        SeamlessHeroArtScale.ScaleX = artSx;
+        SeamlessHeroArtScale.ScaleY = artSy;
+
+        var r = Math.Clamp(SpringMotion.InterpolateRadius(_seamlessStartRadius, _seamlessEndRadius, p) / Math.Max(0.2, Math.Min(sx, sy)), 0, 28);
+        if (Math.Abs(r - _seamlessLastHeroRadius) >= 1.2 || (r <= 0.1 && _seamlessLastHeroRadius != 0))
+        {
+            _seamlessLastHeroRadius = r;
+            SeamlessHeroCard.CornerRadius = new CornerRadius(r);
+        }
+
+        if (_seamlessHasBackdropImg)
+        {
+            // 跨窗新开场景：主窗口快照作为底景，澎湃 OS 4 容器壳体与封面同步从被点卡片绽放到全窗口
+            var shellW = Math.Max(64.0, _seamlessShellEndRect.Width);
+            var shellH = Math.Max(64.0, _seamlessShellEndRect.Height);
+            if (Math.Abs(SeamlessPlayerShell.Width - shellW) > 0.5) SeamlessPlayerShell.Width = shellW;
+            if (Math.Abs(SeamlessPlayerShell.Height - shellH) > 0.5) SeamlessPlayerShell.Height = shellH;
+
+            var shellP = SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.88));
+            var shellRect = SpringMotion.InterpolateRect(_seamlessShellStartRect, _seamlessShellEndRect, shellP);
+            SeamlessShellTransform.ScaleX = Math.Max(0.02, shellRect.Width / shellW);
+            SeamlessShellTransform.ScaleY = Math.Max(0.02, shellRect.Height / shellH);
+            SeamlessShellTransform.TranslateX = shellRect.X;
+            SeamlessShellTransform.TranslateY = shellRect.Y;
+            SeamlessPlayerShell.Visibility = Visibility.Visible;
+            SeamlessPlayerShell.Opacity = 0.52 + 0.48 * shellP;
+
+            var dim = SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.55));
+            SeamlessBackdrop.Opacity = dim * 0.28;
+            SeamlessBackdropImg.Opacity = 1.0 - SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.78, 1.0));
+
+            // 保持底层 TopBar / SidePanel 全程 Opacity=1（零整棵子树离屏重绘卡顿），由上层 SeamlessPlayerShell 统一绽放过渡
+            PlayerTopBar.Opacity = 1.0;
+            SidePanelHost.Opacity = 1.0;
+            SidePanelHost.Translation = Vector3.Zero;
+            VideoStageHost.Opacity = 1.0;
+        }
+        else
+        {
+            // 同窗/平板内嵌/右侧推荐连播场景：轻柔景深浮层 + 英雄封面原地飞跃，绝不整窗变黑
+            SeamlessPlayerShell.Visibility = Visibility.Collapsed;
+            SeamlessBackdropImg.Opacity = 0.0;
+            var lift = SpringMotion.SmoothStep(Math.Sin(p * Math.PI));
+            SeamlessBackdrop.Opacity = lift * 0.30;
+            var dissolve = SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.82, 1.0));
+            SeamlessHeroCard.Opacity = 1.0 - dissolve * 0.95;
+            PlayerTopBar.Opacity = 1.0;
+            SidePanelHost.Opacity = 1.0;
+            SidePanelHost.Translation = Vector3.Zero;
+            VideoStageHost.Opacity = 1.0;
+        }
+    }
+
+    private void OnSeamlessMorphFrame(object? sender, object e)
+    {
+        if (_disposed)
+        {
+            StopSeamlessMorph(restoreUi: false);
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        if (_seamlessHoldFrames > 0)
+        {
+            _seamlessHoldFrames--;
+            _seamlessLastFrameTicks = now;
+            ApplySeamlessMorphFrame(0.0);
+            return;
+        }
+
+        var rawDt = Stopwatch.GetElapsedTime(_seamlessLastFrameTicks, now).TotalSeconds;
+        var dt = _seamlessProgress < 0.0001 ? 0.008 : Math.Clamp(rawDt, 0.001, 0.033);
+        _seamlessLastFrameTicks = now;
+
+        if (_seamlessRunning && !_seamlessFadingOut)
+        {
+            (_seamlessProgress, _seamlessVelocity) = SpringMotion.Advance(
+                _seamlessProgress, _seamlessVelocity, 1.0, dt, _seamlessOmega);
+            ApplySeamlessMorphFrame(_seamlessProgress);
+
+            if (Math.Abs(1.0 - _seamlessProgress) < 0.0045 && Math.Abs(_seamlessVelocity) < 0.06)
+            {
+                _seamlessProgress = 1.0;
+                ApplySeamlessMorphFrame(1.0);
+                _seamlessFadingOut = true;
+                _seamlessFadeStartTicks = now;
+            }
+            return;
+        }
+
+        if (_seamlessFadingOut)
+        {
+            var elapsedMs = Stopwatch.GetElapsedTime(_seamlessFadeStartTicks, now).TotalMilliseconds;
+            var alpha = 1.0 - Math.Clamp(elapsedMs / 130.0, 0.0, 1.0);
+            SeamlessMorphOverlay.Opacity = alpha;
+            if (elapsedMs >= 130.0)
+                StopSeamlessMorph(restoreUi: true);
+        }
+    }
+
+    private void StopSeamlessMorph(bool restoreUi)
+    {
+        _pendingSeamlessBvid = null;
+        _seamlessRunning = false;
+        _seamlessFadingOut = false;
+        _seamlessHasBackdropImg = false;
+        _seamlessHoldFrames = 0;
+        _seamlessLastHeroRadius = -1;
+        if (_seamlessFrameAttached)
+        {
+            _seamlessFrameAttached = false;
+            CompositionTarget.Rendering -= OnSeamlessMorphFrame;
+        }
+        SeamlessMorphOverlay.Visibility = Visibility.Collapsed;
+        SeamlessMorphOverlay.Opacity = 1.0;
+        SeamlessPlayerShell.Visibility = Visibility.Collapsed;
+        SeamlessHeroCard.Opacity = 1.0;
+        SeamlessHeroArtScale.ScaleX = 1.0;
+        SeamlessHeroArtScale.ScaleY = 1.0;
+        SeamlessBackdropImg.Source = null;
+        SeamlessBackdropImg.Opacity = 0.0;
+        SeamlessBackdrop.Opacity = 0.0;
+        if (restoreUi)
+        {
+            PlayerTopBar.Opacity = 1.0;
+            SidePanelHost.Opacity = 1.0;
+            SidePanelHost.Translation = Vector3.Zero;
+            VideoStageHost.Opacity = 1.0;
+        }
+    }
+
+    private void UpdatePortraitVideoGeometry()
+    {
+        if (_mountedLayout != PlayerLayoutMode.Portrait) return;
+        var bodyW = BodyGrid.ActualWidth;
+        var bodyH = BodyGrid.ActualHeight;
+        if (bodyW < 500 || bodyH < 240) return;
+
+        var leftW = Math.Max(320, bodyW - 400);
+        var aspect = _detectedVideoHeight > 0 ? (double)_detectedVideoWidth / _detectedVideoHeight : 9.0 / 16.0;
+        var portraitW = Math.Round(Math.Clamp(bodyH * aspect, 260, Math.Max(280, leftW * 0.56)));
+
+        VideoStageHost.Width = portraitW;
+        VideoStageHost.Height = bodyH;
+        VideoStageHost.Margin = new Thickness(0);
+        VideoStageHost.CornerRadius = new CornerRadius(0);
+        VideoStage.CornerRadius = new CornerRadius(0);
+        WebLeftPane.Margin = new Thickness(portraitW, 0, 0, 0);
+
+        UpdateControlBarCompactness(portraitW, bodyH);
+        WebMiniOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyCompactControls(bool compact)
+    {
+        if (compact)
+        {
+            UpdateControlBarCompactness(360, 480);
+            return;
+        }
+        var w = VideoStageHost.ActualWidth > 32 ? VideoStageHost.ActualWidth : 900;
+        var h = VideoStageHost.ActualHeight > 32 ? VideoStageHost.ActualHeight : 540;
+        UpdateControlBarCompactness(w, h);
+    }
+
+    /// <summary>
+    /// 响应任意小窗/窄屏/竖屏三列/分屏赏图 34% 视频舞台尺寸，逐级折叠非核心按钮与弹幕输入框，
+    /// 确保播控栏在小窗状态下始终居中对齐、零裁剪、零重叠！
+    /// </summary>
+    private void UpdateControlBarCompactness(double stageW, double stageH)
+    {
+        if (stageW <= 0) return;
+        var hideDanmakuInput = stageW < 760;
+        var hideSecondaryBtns = stageW < 540;
+        var ultraCompact = stageW < 430;
+        var shortStage = stageH > 0 && stageH < 250;
+
+        DanmakuInputBoxHost.Visibility = hideDanmakuInput ? Visibility.Collapsed : Visibility.Visible;
+        BtnSubtitle.Visibility = hideSecondaryBtns ? Visibility.Collapsed : Visibility.Visible;
+        BtnDanmakuSettings.Visibility = hideSecondaryBtns ? Visibility.Collapsed : Visibility.Visible;
+        BtnRate.Visibility = ultraCompact ? Visibility.Collapsed : Visibility.Visible;
+        UpdateEnhancementButtonVisual();
+
+        ControlBar.Padding = shortStage
+            ? new Thickness(10, 4, 10, 4)
+            : (hideSecondaryBtns ? new Thickness(10, 6, 10, 6) : new Thickness(14, 8, 14, 8));
+        TimeText.FontSize = ultraCompact ? 11 : 12;
+        var btnDim = ultraCompact ? 32.0 : 36.0;
+        BtnPlayPause.Width = ultraCompact ? 34.0 : 38.0;
+        BtnPlayPause.Height = ultraCompact ? 34.0 : 38.0;
+        BtnVolume.Width = BtnVolume.Height = btnDim;
+        BtnDanmakuToggle.Width = BtnDanmakuToggle.Height = btnDim;
+        BtnFullscreen.Width = BtnFullscreen.Height = btnDim;
+    }
+
+    private void OnWebBackToVideoClick(object sender, RoutedEventArgs e)
+    {
+        WebLeftScroll.ChangeView(null, 0, null);
+    }
+
+    // ---- 引擎回调与控制 ----
+
+    private float CurrentMonitorDpiScale()
+    {
+        // 仅平板内嵌模式位于 MainWindow.UiScaleHost 内；桌面独立播放器视频区始终保持原生 1:1 清晰度，不受右侧栏软件缩放影响
+        var uiFactor = _embeddedMode ? WinUiScale.Factor : 1.0;
+        if (_hostWindow != null)
+            return (float)Math.Clamp(WindowChromeHelper.GetDpiScale(_hostWindow) * uiFactor, 0.5, 4.0);
+        if (XamlRoot != null && XamlRoot.RasterizationScale > 0)
+            return (float)Math.Clamp(XamlRoot.RasterizationScale * uiFactor, 0.5, 4.0);
+        return MathF.Max(1f, VideoSwapChainPanel.CompositionScaleX);
+    }
+
+    private void OnSwapChainSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var dpi = CurrentMonitorDpiScale();
+        _engine?.ResizeViewport(e.NewSize.Width, e.NewSize.Height, dpi, dpi);
+    }
+
+    private void OnSwapChainScaleChanged(SwapChainPanel sender, object args)
+    {
+        // 关键修复：网页布局大小窗 GPU 缩放会连续触发 CompositionScaleChanged！
+        // 若此时调用 ResizeViewport 会每帧触发 DXGI SwapChain.ResizeBuffers，正是严重卡顿与闪黑的直接元凶！
+        if (_mountedLayout == PlayerLayoutMode.Web) return;
+        var dpi = CurrentMonitorDpiScale();
+        _engine?.ResizeViewport(sender.ActualWidth, sender.ActualHeight, dpi, dpi);
+    }
+
+    private void OnPositionChanged(TimeSpan pos)
+    {
+        if (_seekingByDrag || _ptpVideoActive || _touchSession?.Action == PlayerTouchAction.Seek) return;
+        _updatingSlider = true;
+        SeekSlider.Value = Math.Clamp(pos.TotalSeconds, SeekSlider.Minimum, SeekSlider.Maximum);
+        TimeText.Text = $"{FormatTime(pos)} / {FormatTime(TimeSpan.FromSeconds(SeekSlider.Maximum))}";
+        SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
+        _updatingSlider = false;
+    }
+
+    private void OnDurationChanged(TimeSpan dur)
+    {
+        _updatingSlider = true;
+        SeekSlider.Maximum = Math.Max(1, dur.TotalSeconds);
+        TimeText.Text = $"{FormatTime(TimeSpan.FromSeconds(SeekSlider.Value))} / {FormatTime(dur)}";
+        SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
+        _updatingSlider = false;
+        RenderSponsorMarks();
+    }
+
+    private void OnStateChanged(PlaybackState state)
+    {
+        var playing = state == PlaybackState.Playing;
+        PlayPauseIcon.IsPause = playing;
+        PlayPauseIcon.Refresh();
+        MiniPlayPauseIcon.IsPause = playing;
+        MiniPlayPauseIcon.Refresh();
+        UpdateMiniControlsVisibility();
+
+        if (state is PlaybackState.Opening or PlaybackState.Buffering)
+            ShowLoadingOverlay("正在缓冲…");
+        else
+            HideLoadingOverlay();
+
+        if (playing)
+        {
+            EndOverlay.Visibility = Visibility.Collapsed;
+            ResetControlAutoHide();
+        }
+        else
+        {
+            SetControlBarVisible(true);
+        }
+    }
+
+    private void ShowLoadingOverlay(string text)
+    {
+        // 首帧封面承接期间绝不用 #CC000000 重黑遮罩盖住封面（消除一镜到底落位瞬间的暗闪），仅叠加轻盈半透明提示
+        var posterHolding = LoadingPosterImg.Visibility == Visibility.Visible && LoadingPosterImg.Opacity > 0.1;
+        LoadingOverlay.Background = new SolidColorBrush(posterHolding
+            ? Color.FromArgb(0x28, 0, 0, 0)
+            : Color.FromArgb(0xB8, 0, 0, 0));
+        LoadingText.Text = text;
+        VideoBufferingRing.IsActive = true;
+        LoadingOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void HideLoadingOverlay()
+    {
+        VideoBufferingRing.IsActive = false;
+        LoadingOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnErrorOccurred(string msg) => ShowHud(msg, "\uE783");
+
+    private void OnEndReached()
+    {
+        if (_detail != null && _detail.Pages.Count > 1)
+        {
+            var idx = _detail.Pages.FindIndex(p => p.Cid == _activeCid);
+            if (idx >= 0 && idx + 1 < _detail.Pages.Count)
+            {
+                var next = _detail.Pages[idx + 1];
+                _activeCid = next.Cid;
+                TopPartText.Text = $"· P{next.Page} {next.Part}";
+                _ = OpenStreamAsync(_detail.Bvid, next.Cid, _activeQn, 0);
+                _ = LoadDanmakuAsync(_detail.Bvid, next.Cid, next.DurationSec);
+                return;
+            }
+        }
+        EndOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void OnReplayClick(object sender, RoutedEventArgs e)
+    {
+        EndOverlay.Visibility = Visibility.Collapsed;
+        _engine?.Seek(TimeSpan.Zero);
+        _engine?.Danmaku.ResetClock(0);
+        _engine?.Play();
+    }
+
+    private void OnPlayPauseClick(object sender, RoutedEventArgs e) => _engine?.TogglePlayPause();
+    private void OnNextEpisodeClick(object sender, RoutedEventArgs e) => OnEndReached();
+
+    private void OnSeekSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_updatingSlider) return;
+        _seekingByDrag = true;
+        TimeText.Text = $"{FormatTime(TimeSpan.FromSeconds(e.NewValue))} / {FormatTime(TimeSpan.FromSeconds(SeekSlider.Maximum))}";
+    }
+
+    private void OnSeekCommit(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_seekingByDrag) return;
+        _seekingByDrag = false;
+        _engine?.Seek(TimeSpan.FromSeconds(SeekSlider.Value));
+        _engine?.Danmaku.ResetClock(SeekSlider.Value);
+    }
+
+    // ---- 弹幕开关与完整弹幕设置 ----
+
+    private void OnToggleDanmakuClick(object sender, RoutedEventArgs e)
+    {
+        var next = !CoreSvc.Settings.DanmakuEnabled;
+        CoreSvc.Settings.DanmakuEnabled = next;
+        CoreSvc.Settings.Save();
+        _engine?.Danmaku.SetEnabled(next);
+        UpdateDanmakuIconVisual();
+        ShowHud(next ? "弹幕已开启" : "弹幕已关闭", "\uE90A");
+    }
+
+    private void UpdateDanmakuIconVisual()
+    {
+        var on = CoreSvc.Settings.DanmakuEnabled;
+        DanmakuGlyphPath.Fill = on
+            ? Application.Current.Resources["BiliAccentBrush"] as Brush
+            : new SolidColorBrush(Color.FromArgb(0xB3, 255, 255, 255));
+        DanmakuOffSlash.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void UpdateVolumeIconVisual()
+    {
+        var muted = (_engine?.IsMuted ?? false) || (_engine?.Volume ?? 80) == 0;
+        var glyph = muted ? "\uE74F" : "\uE767";
+        VolumeIcon.Text = glyph;
+        VolumeSkinGlyph.IsMuted = muted;
+        MiniVolumeGlyph.Text = glyph;
+        MiniVolumeSkinGlyph.IsMuted = muted;
+    }
+
+    private void OnDanmakuSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var s = CoreSvc.Settings;
+        var sp = new StackPanel { Spacing = 10, Width = 300 };
+        sp.Children.Add(new TextBlock { Text = "Win2D 硬件弹幕设置", FontSize = 14, FontWeight = FontWeights.Bold });
+
+        var op = new Slider { Header = $"不透明度 ({s.DanmakuOpacityPercent}%)", Minimum = 20, Maximum = 100, Value = s.DanmakuOpacityPercent };
+        op.ValueChanged += (_, args) => { s.DanmakuOpacityPercent = (int)args.NewValue; op.Header = $"不透明度 ({s.DanmakuOpacityPercent}%)"; ApplyLiveDmSettings(); };
+
+        var area = new Slider { Header = $"显示区域 ({s.DanmakuAreaPercent}%)", Minimum = 25, Maximum = 100, Value = s.DanmakuAreaPercent };
+        area.ValueChanged += (_, args) => { s.DanmakuAreaPercent = (int)args.NewValue; area.Header = $"显示区域 ({s.DanmakuAreaPercent}%)"; ApplyLiveDmSettings(); };
+
+        var font = new Slider { Header = $"字号缩放 ({s.DanmakuFontScalePercent}%)", Minimum = 50, Maximum = 200, Value = s.DanmakuFontScalePercent };
+        font.ValueChanged += (_, args) => { s.DanmakuFontScalePercent = (int)args.NewValue; font.Header = $"字号缩放 ({s.DanmakuFontScalePercent}%)"; ApplyLiveDmSettings(); };
+
+        var spd = new Slider { Header = $"滚动速度 ({s.DanmakuSpeedLevel})", Minimum = 0, Maximum = 4, StepFrequency = 1, Value = s.DanmakuSpeedLevel };
+        spd.ValueChanged += (_, args) => { s.DanmakuSpeedLevel = (int)args.NewValue; spd.Header = $"滚动速度 ({s.DanmakuSpeedLevel})"; ApplyLiveDmSettings(); };
+
+        var typesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var cbScroll = new CheckBox { Content = "滚动", IsChecked = s.DanmakuFilterScroll, MinWidth = 0 };
+        var cbFixed = new CheckBox { Content = "顶部/底部", IsChecked = s.DanmakuFilterFixed, MinWidth = 0 };
+        var cbColor = new CheckBox { Content = "彩色", IsChecked = s.DanmakuFilterColorful, MinWidth = 0 };
+        var cbAdv = new CheckBox { Content = "高级", IsChecked = s.DanmakuFilterAdvanced, MinWidth = 0 };
+        cbScroll.Click += (_, _) => { s.DanmakuFilterScroll = cbScroll.IsChecked == true; ApplyLiveDmSettings(); };
+        cbFixed.Click += (_, _) => { s.DanmakuFilterFixed = cbFixed.IsChecked == true; ApplyLiveDmSettings(); };
+        cbColor.Click += (_, _) => { s.DanmakuFilterColorful = cbColor.IsChecked == true; ApplyLiveDmSettings(); };
+        cbAdv.Click += (_, _) => { s.DanmakuFilterAdvanced = cbAdv.IsChecked == true; ApplyLiveDmSettings(); };
+        typesRow.Children.Add(cbScroll);
+        typesRow.Children.Add(cbFixed);
+        typesRow.Children.Add(cbColor);
+        typesRow.Children.Add(cbAdv);
+
+        var outline = new ToggleSwitch { Header = "深色描边", IsOn = s.DanmakuOutline };
+        outline.Toggled += (_, _) => { s.DanmakuOutline = outline.IsOn; ApplyLiveDmSettings(); };
+
+        var kwBox = new TextBox { Header = "屏蔽关键词（逗号或换行分隔）", Text = s.DanmakuBlockKeywords, PlaceholderText = "剧透, 前方高能" };
+        kwBox.LostFocus += (_, _) => { s.DanmakuBlockKeywords = kwBox.Text; ApplyLiveDmSettings(); };
+
+        sp.Children.Add(op);
+        sp.Children.Add(area);
+        sp.Children.Add(font);
+        sp.Children.Add(spd);
+        sp.Children.Add(typesRow);
+        sp.Children.Add(outline);
+        sp.Children.Add(kwBox);
+
+        new Flyout { Content = sp }.ShowAt(BtnDanmakuSettings);
+    }
+
+    private void ApplyLiveDmSettings()
+    {
+        CoreSvc.Settings.Save();
+        _engine?.Danmaku.ApplySettings(CoreSvc.Settings);
+    }
+
+    private void OnDanmakuInputKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter) { e.Handled = true; _ = SendDanmakuAsync(); }
+    }
+
+    private void OnSendDanmakuClick(object sender, RoutedEventArgs e) => _ = SendDanmakuAsync();
+
+    private async Task SendDanmakuAsync()
+    {
+        var txt = DanmakuInput.Text.Trim();
+        if (string.IsNullOrEmpty(txt)) return;
+        DanmakuInput.Text = "";
+        _engine?.Danmaku.EmitComment(txt, 0xFB7299, mode: 1, isSelf: true);
+
+        if (CoreSvc.Session.HasLogin && !string.IsNullOrEmpty(_activeBvid) && _activeCid > 0)
+        {
+            var ms = (long)((_engine?.Position.TotalMilliseconds) ?? 0);
+            var res = await CoreSvc.Api.SendDanmakuAsync(_activeCid, _activeBvid, txt, ms);
+            if (!res.ok) ShowHud($"云端弹幕发送失败：{res.err}");
+        }
+    }
+
+    private void OnQualityMenuClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        var list = _availableQualities.Count > 0
+            ? _availableQualities
+            : [(120, "4K 超清"), (116, "1080P 60帧"), (112, "1080P+"), (80, "1080P"), (64, "720P"), (32, "480P")];
+        foreach (var (qn, desc) in list)
+        {
+            var q = qn;
+            var mi = new ToggleMenuFlyoutItem { Text = desc, IsChecked = q == _activeQn };
+            mi.Click += async (_, _) =>
+            {
+                if (string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0) return;
+                var pos = _engine?.Position.TotalSeconds ?? 0;
+                await OpenStreamAsync(_activeBvid, _activeCid, q, pos);
+                ShowHud($"已切换画质：{desc}");
+            };
+            menu.Items.Add(mi);
+        }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var enhSub = new MenuFlyoutSubItem { Text = $"画质增强（{(_engine?.IsEnhancementActive == true ? "已开" : "已关")}）" };
+        (VideoEnhancementPreset p, string label)[] presets =
+        [
+            (VideoEnhancementPreset.None, "关闭画质增强"),
+            (VideoEnhancementPreset.HighQuality, "EWA 超分 + CAS 锐化 + 去色带"),
+            (VideoEnhancementPreset.AnimeCrisp, "二次元清晰 (强锐化)"),
+            (VideoEnhancementPreset.HdrToneMap, "HDR 色调映射 + EWA/CAS")
+        ];
+        foreach (var (p, label) in presets)
+        {
+            var preset = p;
+            var mi = new ToggleMenuFlyoutItem
+            {
+                Text = label,
+                IsChecked = (_engine?.ActiveEnhancementPreset ?? VideoEnhancementPreset.None) == preset
+            };
+            mi.Click += (_, _) =>
+            {
+                _engine?.SetEnhancementPreset(preset);
+                UpdateEnhancementButtonVisual();
+                ShowHud($"画质增强：{label}", "\uE790");
+            };
+            enhSub.Items.Add(mi);
+        }
+        menu.Items.Add(enhSub);
+        menu.ShowAt(BtnQuality);
+    }
+
+    private void OnSubtitleMenuClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        var off = new MenuFlyoutItem { Text = "关闭字幕" };
+        off.Click += (_, _) => { _activeSubCues = Array.Empty<SubtitleCue>(); _engine?.Danmaku.SetSubtitleText(""); ShowHud("字幕已关闭"); };
+        menu.Items.Add(off);
+
+        foreach (var tr in _subtitleTracks)
+        {
+            var track = tr;
+            var mi = new MenuFlyoutItem { Text = track.DisplayLabel };
+            mi.Click += async (_, _) =>
+            {
+                _activeSubCues = await CoreSvc.Api.DownloadSubtitleCuesAsync(track.SubtitleUrl);
+                ShowHud($"已加载字幕：{track.DisplayLabel} ({_activeSubCues.Count} 条)");
+            };
+            menu.Items.Add(mi);
+        }
+        menu.ShowAt(BtnSubtitle);
+    }
+
+    private void OnRateMenuClick(object sender, RoutedEventArgs e)
+    {
+        var sp = new StackPanel { Spacing = 6, Width = 180 };
+        var flyout = new Flyout { Content = sp };
+
+        foreach (var r in new[] { 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0 })
+        {
+            var rate = r;
+            var active = Math.Abs((_engine?.PlaybackRate ?? 1.0) - rate) < 0.01;
+            var btn = new Button
+            {
+                Content = $"{rate:0.##}x",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Style = Application.Current.Resources[active ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
+                Padding = new Thickness(8, 5, 8, 5)
+            };
+            btn.Click += (_, _) =>
+            {
+                _engine?.SetRate(rate);
+                RateText.Text = $"{rate:0.##}x";
+                flyout.Hide();
+            };
+            sp.Children.Add(btn);
+        }
+
+        sp.Children.Add(new Border { Height = 1, Background = Application.Current.Resources["BiliDividerBrush"] as Brush, Margin = new Thickness(0, 2, 0, 2) });
+        var customRow = new Grid { ColumnSpacing = 4 };
+        customRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        customRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tb = new TextBox { PlaceholderText = "自定义 0.25-4", FontSize = 12 };
+        var apply = new Button { Content = "应用", Style = Application.Current.Resources["BiliAccentButtonStyle"] as Style, Padding = new Thickness(8, 4, 8, 4), FontSize = 12 };
+        void ApplyCustom()
+        {
+            var raw = tb.Text.Trim().TrimEnd('x', 'X');
+            if (double.TryParse(raw, out var val) && val is >= 0.25 and <= 4.0)
+            {
+                _engine?.SetRate(val);
+                RateText.Text = $"{val:0.##}x";
+                flyout.Hide();
+            }
+        }
+        apply.Click += (_, _) => ApplyCustom();
+        tb.KeyDown += (_, ke) => { if (ke.Key == VirtualKey.Enter) ApplyCustom(); };
+        Grid.SetColumn(apply, 1);
+        customRow.Children.Add(tb);
+        customRow.Children.Add(apply);
+        sp.Children.Add(customRow);
+
+        flyout.ShowAt(BtnRate);
+    }
+
+    private void OnVolumeBtnClick(object sender, RoutedEventArgs e)
+    {
+        var sp = new StackPanel { Spacing = 8, Width = 220 };
+        var flyout = new Flyout { Content = sp };
+
+        var curVol = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
+        var slider = new Slider { Minimum = 0, Maximum = 100, Value = curVol, Header = $"音量 {curVol}%" };
+        slider.ValueChanged += (_, args) =>
+        {
+            var v = (int)args.NewValue;
+            slider.Header = $"音量 {v}%";
+            _engine?.SetVolume(v);
+            if (v > 0 && _engine?.IsMuted == true) _engine.SetMuted(false);
+            CoreSvc.Settings.PlayerVolume = v;
+            CoreSvc.Settings.Save();
+            UpdateVolumeIconVisual();
+        };
+        var muteBtn = new Button { Content = (_engine?.IsMuted ?? false) ? "取消静音" : "静音", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, HorizontalAlignment = HorizontalAlignment.Stretch };
+        muteBtn.Click += (_, _) =>
+        {
+            if (_engine == null) return;
+            _engine.SetMuted(!_engine.IsMuted);
+            muteBtn.Content = _engine.IsMuted ? "取消静音" : "静音";
+            UpdateVolumeIconVisual();
+        };
+        sp.Children.Add(slider);
+        sp.Children.Add(muteBtn);
+
+        // 1:1 复刻原版 WPF 音量面板内嵌音质详情与音轨切换（标准 / 高品质 / Hi-Res / 杜比全景声）
+        if (_availableAudioTracks.Count > 0)
+        {
+            sp.Children.Add(new Border { Height = 1, Background = Application.Current.Resources["BiliDividerBrush"] as Brush, Margin = new Thickness(0, 2, 0, 2) });
+            var curAudioCodec = _engine?.GetStats().AudioCodec ?? "";
+            var audioHeader = string.IsNullOrWhiteSpace(curAudioCodec)
+                ? "音质轨道"
+                : $"音质轨道（{curAudioCodec.ToUpperInvariant()}）";
+            sp.Children.Add(new TextBlock { Text = audioHeader, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush });
+
+            var seenQualities = new HashSet<AudioQuality>();
+            foreach (var tr in _availableAudioTracks)
+            {
+                if (!seenQualities.Add(tr.Quality)) continue;
+                var track = tr;
+                var active = track.Quality == _actualAudioQuality;
+                var kbps = track.Bandwidth > 0 ? $" · {track.Bandwidth / 1000}kbps" : "";
+                var btn = new Button
+                {
+                    Content = $"{track.Label}{kbps}",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Style = Application.Current.Resources[active ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
+                    Padding = new Thickness(10, 6, 10, 6),
+                    FontSize = 12
+                };
+                btn.Click += async (_, _) =>
+                {
+                    flyout.Hide();
+                    CoreSvc.Settings.PreferredAudioQuality = track.Quality;
+                    CoreSvc.Settings.Save();
+                    if (!string.IsNullOrWhiteSpace(_activeBvid) && _activeCid > 0)
+                    {
+                        var pos = _engine?.Position.TotalSeconds ?? 0;
+                        await OpenStreamAsync(_activeBvid, _activeCid, _activeQn, pos);
+                        ShowHud($"已切换音质：{track.Label}", "\uE767");
+                    }
+                };
+                sp.Children.Add(btn);
+            }
+        }
+
+        flyout.ShowAt(BtnVolume);
+    }
+
+    // ---- 侧栏 Tab、三连长按、互动与评论 ----
+
+    private void OnSideTabChecked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton rb && int.TryParse(rb.Tag?.ToString(), out var idx)) SelectSideTab(idx);
+    }
+
+    private RadioButton SecondaryTabButton =>
+        _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait ? SideTabRecommended : SideTabComments;
+
+    public void SelectSideTab(int idx)
+    {
+        _sideTab = Math.Clamp(idx, 0, 1);
+        RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
+        if (tabs[_sideTab].IsChecked != true) tabs[_sideTab].IsChecked = true;
+
+        var detached = _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait;
+        IntroScroll.Visibility = _sideTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SecondaryPaneHost.Visibility = _sideTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+        _sideSwipe?.SyncSelectedIndex(_sideTab);
+        CommentsScroll.Visibility = detached ? Visibility.Collapsed : Visibility.Visible;
+        RecommendedScroll.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
+        if (!detached && _sideTab == 0)
+            CloseCommentDetail(restoreScroll: false);
+        UpdateCommentFloatingChromeVisibility();
+        MoveSideTabIndicator(animate: true);
+
+        if (!detached && _sideTab == 1 && !_commentsLoaded) _ = LoadCommentsAsync(reset: true);
+    }
+
+    private void MoveSideTabIndicator(bool animate)
+    {
+        RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
+        var target = tabs[Math.Clamp(_sideTab, 0, tabs.Length - 1)];
+        target.UpdateLayout();
+        WinUiTabIndicator.MoveToTab(SideTabIndicator, target, SideTabsRow, animate);
+    }
+
+    private void OnSideTabSwipeProgress(int fromIdx, int toIdx, double fraction)
+    {
+        RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
+        if (fromIdx < 0 || fromIdx >= tabs.Length || toIdx < 0 || toIdx >= tabs.Length) return;
+        WinUiTabIndicator.TrackSwipe(SideTabIndicator, tabs[fromIdx], tabs[toIdx], SideTabsRow, fraction);
+    }
+
+    private long _tripleRingStartTick;
+    private long _favRingStartTick;
+    private bool _ringAnimActive;
+
+    private void StartPressRingClock()
+    {
+        if (_ringAnimActive) return;
+        _ringAnimActive = true;
+        CompositionTarget.Rendering += OnPressRingTick;
+    }
+
+    private void StopPressRingClockIfIdle()
+    {
+        if (_tripleRingStartTick == 0 && _favRingStartTick == 0 && _ringAnimActive)
+        {
+            _ringAnimActive = false;
+            CompositionTarget.Rendering -= OnPressRingTick;
+        }
+    }
+
+    private void ResetTripleRings()
+    {
+        _tripleRingStartTick = 0;
+        LikePressRing.Progress = 0;
+        CoinPressRing.Progress = 0;
+        FavPressRing.Progress = 0;
+        StopPressRingClockIfIdle();
+    }
+
+    private void ResetFavRing()
+    {
+        _favRingStartTick = 0;
+        FavPressRing.Progress = 0;
+        StopPressRingClockIfIdle();
+    }
+
+    private void OnPressRingTick(object? sender, object e)
+    {
+        var now = Environment.TickCount64;
+        if (_tripleRingStartTick > 0)
+        {
+            var p = Math.Clamp((now - _tripleRingStartTick) / 1200.0, 0, 1);
+            LikePressRing.Progress = p;
+            CoinPressRing.Progress = p;
+            FavPressRing.Progress = p;
+        }
+        if (_favRingStartTick > 0)
+        {
+            FavPressRing.Progress = Math.Clamp((now - _favRingStartTick) / 500.0, 0, 1);
+        }
+    }
+
+    private void OnLikePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(BtnLike).Properties.IsRightButtonPressed) return;
+        _tripleTriggered = false;
+        _tripleRingStartTick = Environment.TickCount64;
+        StartPressRingClock();
+        _tripleHoldTimer ??= CreateTripleHoldTimer();
+        _tripleHoldTimer.Stop();
+        _tripleHoldTimer.Start();
+    }
+
+    private void OnLikePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        _tripleHoldTimer?.Stop();
+        ResetTripleRings();
+    }
+
+    private DispatcherTimer CreateTripleHoldTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        t.Tick += async (_, _) =>
+        {
+            t.Stop();
+            ResetTripleRings();
+            _tripleTriggered = true;
+            TripleBadge.Visibility = Visibility.Visible;
+            await RunTripleAsync();
+            await Task.Delay(1200);
+            TripleBadge.Visibility = Visibility.Collapsed;
+        };
+        return t;
+    }
+
+    private async void OnLikeClick(object sender, RoutedEventArgs e)
+    {
+        if (_tripleTriggered) { _tripleTriggered = false; return; }
+        if (string.IsNullOrEmpty(_activeBvid)) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+        var next = !_isLiked;
+        var res = await CoreSvc.Api.LikeVideoAsync(_activeBvid, next);
+        if (res.ok)
+        {
+            _isLiked = next;
+            if (next) WinUiThemeAudio.PlayLike();
+            UpdateInteractionButtons();
+            ShowHud(next ? "点赞成功" : "已取消点赞");
+        }
+        else ShowHud($"点赞失败：{res.err}");
+    }
+
+    private void OnTripleRightTapped(object sender, RightTappedRoutedEventArgs e) => _ = RunTripleAsync();
+
+    private async Task RunTripleAsync()
+    {
+        if (string.IsNullOrEmpty(_activeBvid)) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+        var res = await CoreSvc.Api.TripleLikeAsync(_activeBvid);
+        if (res.Ok)
+        {
+            _isLiked = true;
+            _coinCount = Math.Max(1, _coinCount);
+            _isFav = true;
+            WinUiThemeAudio.PlayLike();
+            UpdateInteractionButtons();
+            ShowHud("一键三连成功！");
+        }
+        else ShowHud($"三连失败：{res.Error}");
+    }
+
+    private void OnCoinClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeAid <= 0) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+        var sp = new StackPanel { Spacing = 8, Width = 190 };
+        var flyout = new Flyout { Content = sp };
+        sp.Children.Add(new TextBlock { Text = "给 UP 主投币", FontWeight = FontWeights.Bold });
+        var b1 = new Button { Content = "投 1 个硬币", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var b2 = new Button { Content = "投 2 个硬币", Style = Application.Current.Resources["BiliAccentButtonStyle"] as Style, HorizontalAlignment = HorizontalAlignment.Stretch };
+        b1.Click += async (_, _) => { flyout.Hide(); var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 1, _activeBvid, true); if (r.ok) { _coinCount = Math.Min(2, _coinCount + 1); UpdateInteractionButtons(); ShowHud("投币 1 个成功！"); } else ShowHud(r.err ?? "投币失败"); };
+        b2.Click += async (_, _) => { flyout.Hide(); var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 2, _activeBvid, true); if (r.ok) { _coinCount = 2; UpdateInteractionButtons(); ShowHud("投币 2 个成功！"); } else ShowHud(r.err ?? "投币失败"); };
+        sp.Children.Add(b1);
+        sp.Children.Add(b2);
+        flyout.ShowAt(BtnCoin);
+    }
+
+    private void OnFavPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.GetCurrentPoint(BtnFav).Properties.IsRightButtonPressed) return;
+        _favHeld = false;
+        _favRingStartTick = Environment.TickCount64;
+        StartPressRingClock();
+        _favHoldTimer ??= CreateFavHoldTimer();
+        _favHoldTimer.Stop();
+        _favHoldTimer.Start();
+    }
+
+    private void OnFavPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        _favHoldTimer?.Stop();
+        ResetFavRing();
+    }
+
+    private void OnFavRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        _favHoldTimer?.Stop();
+        ResetFavRing();
+        _favHeld = false;
+        _ = OpenFavFolderPickerAsync();
+    }
+
+    private DispatcherTimer CreateFavHoldTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            ResetFavRing();
+            _favHeld = true;
+            _ = OpenFavFolderPickerAsync();
+        };
+        return t;
+    }
+
+    /// <summary>
+    /// 1:1 复刻原版 WPF 收藏交互：短按直接一键收藏/取消收藏到「默认收藏夹」（零弹窗）；
+    /// 长按 500ms 或右键弹出收藏夹选择器。
+    /// </summary>
+    private async void OnFavClick(object sender, RoutedEventArgs e)
+    {
+        _favHoldTimer?.Stop();
+        if (_favHeld)
+        {
+            _favHeld = false;
+            return;
+        }
+        if (_activeAid <= 0 || _favBusy) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+
+        _favBusy = true;
+        var aid = _activeAid;
+        var bvid = _activeBvid;
+        try
+        {
+            var (ok, err, folders) = await CoreSvc.Api.GetVideoFavFoldersAsync(aid);
+            if (_disposed || _activeAid != aid) return;
+            if (!ok || folders == null) { ShowHud(err ?? "获取收藏夹失败"); return; }
+
+            var target = folders.FirstOrDefault(f => f.IsDefault) ?? folders.OrderBy(f => f.Id).FirstOrDefault();
+            if (target == null) { ShowHud("请先去 B 站创建默认收藏夹"); return; }
+
+            var existing = folders.Where(f => f.HasVideo).Select(f => f.Id).ToArray();
+            var remove = existing.Length > 0;
+            var res = await CoreSvc.Api.DealFavoriteAsync(
+                aid,
+                addIds: remove ? null : new[] { target.Id },
+                delIds: remove ? existing : null);
+            if (_disposed || _activeAid != aid) return;
+            if (!res.ok) { ShowHud($"收藏失败：{res.err}"); return; }
+
+            _isFav = !remove;
+            if (_detail != null)
+            {
+                _detail.FavoriteCount = Math.Max(0, _detail.FavoriteCount + (remove ? -1 : 1));
+                FavActionText.Text = _detail.FavoriteCount > 0 ? VideoItem.FormatCount(_detail.FavoriteCount) : "收藏";
+            }
+            UpdateInteractionButtons();
+            CoreSvc.UserState.PublishFavorite(aid, bvid, _isFav);
+            ShowHud(remove ? "已取消收藏" : $"已收藏到「{target.Title}」", "\uE734");
+        }
+        finally
+        {
+            _favBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// 长按 / 右键打开的收藏夹即时切换面板：可滚动列表 + 点击即刻提交生效（彻底取消藏在底部的二级确认按钮）。
+    /// </summary>
+    private async Task OpenFavFolderPickerAsync()
+    {
+        if (_activeAid <= 0 || _favBusy) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+
+        _favBusy = true;
+        var aid = _activeAid;
+        var bvid = _activeBvid;
+        try
+        {
+            var (ok, err, folders) = await CoreSvc.Api.GetVideoFavFoldersAsync(aid);
+            if (_disposed || _activeAid != aid) return;
+            if (!ok || folders == null) { ShowHud(err ?? "获取收藏夹失败"); return; }
+            if (folders.Count == 0) { ShowHud("账号下还没有收藏夹"); return; }
+
+            var root = new StackPanel { Spacing = 8, Width = 264 };
+            var headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.Children.Add(new TextBlock
+            {
+                Text = "选择收藏夹",
+                FontSize = 14,
+                FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var statusHint = new TextBlock
+            {
+                Text = "点击即刻生效",
+                FontSize = 11.5,
+                Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(statusHint, 1);
+            headerGrid.Children.Add(statusHint);
+            root.Children.Add(headerGrid);
+
+            var listPanel = new StackPanel { Spacing = 4 };
+            var stateMap = folders.ToDictionary(f => f.Id, f => f.HasVideo);
+            var activeRowBg = new SolidColorBrush(Color.FromArgb(0x1E, FavBlue.R, FavBlue.G, FavBlue.B));
+            var activeRowBorder = new SolidColorBrush(Color.FromArgb(0x4D, FavBlue.R, FavBlue.G, FavBlue.B));
+            var normalRowBg = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+            var transparentBorder = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            var favBlueBrush = new SolidColorBrush(FavBlue);
+            var secondaryBrush = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
+            var primaryBrush = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
+            var tertiaryBrush = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush;
+
+            foreach (var folder in folders)
+            {
+                var f = folder;
+                var rowGrid = new Grid { ColumnSpacing = 10 };
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var checkBoxBorder = new Border
+                {
+                    Width = 18,
+                    Height = 18,
+                    CornerRadius = new CornerRadius(5),
+                    BorderThickness = new Thickness(1.5),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var checkGlyph = new TextBlock
+                {
+                    Text = "\uE73E",
+                    FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                checkBoxBorder.Child = checkGlyph;
+
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                var titleTb = new TextBlock
+                {
+                    Text = f.Title,
+                    FontSize = 13,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                titleRow.Children.Add(titleTb);
+                if (f.IsDefault)
+                {
+                    titleRow.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Background = Application.Current.Resources["BiliAccentSoftFillBrush"] as Brush,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock
+                        {
+                            Text = "默认",
+                            FontSize = 10,
+                            FontWeight = FontWeights.SemiBold,
+                            Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush
+                        }
+                    });
+                }
+
+                var countTb = new TextBlock
+                {
+                    Text = $"{f.MediaCount}",
+                    FontSize = 11.5,
+                    Foreground = tertiaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+
+                Grid.SetColumn(checkBoxBorder, 0);
+                Grid.SetColumn(titleRow, 1);
+                Grid.SetColumn(countTb, 2);
+                rowGrid.Children.Add(checkBoxBorder);
+                rowGrid.Children.Add(titleRow);
+                rowGrid.Children.Add(countTb);
+
+                var rowBtn = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style,
+                    Padding = new Thickness(10, 9, 10, 9),
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    Content = rowGrid
+                };
+
+                void ApplyRowVisual(bool isChecked, int count)
+                {
+                    rowBtn.Background = isChecked ? activeRowBg : normalRowBg;
+                    rowBtn.BorderBrush = isChecked ? activeRowBorder : transparentBorder;
+                    checkBoxBorder.Background = isChecked ? favBlueBrush : transparentBorder;
+                    checkBoxBorder.BorderBrush = isChecked ? favBlueBrush : secondaryBrush;
+                    checkGlyph.Visibility = isChecked ? Visibility.Visible : Visibility.Collapsed;
+                    titleTb.FontWeight = isChecked ? FontWeights.SemiBold : FontWeights.Normal;
+                    titleTb.Foreground = isChecked ? favBlueBrush : primaryBrush;
+                    countTb.Text = $"{count}";
+                }
+
+                var curCount = f.MediaCount;
+                ApplyRowVisual(f.HasVideo, curCount);
+
+                var rowBusy = false;
+                rowBtn.Click += async (_, _) =>
+                {
+                    if (rowBusy || _disposed || _activeAid != aid) return;
+                    rowBusy = true;
+                    var prevChecked = stateMap[f.Id];
+                    var nextChecked = !prevChecked;
+                    var prevCount = curCount;
+                    var wasAnyFav = stateMap.Values.Any(v => v);
+
+                    // 乐观即时切换，零等待零二级确认
+                    stateMap[f.Id] = nextChecked;
+                    curCount = Math.Max(0, curCount + (nextChecked ? 1 : -1));
+                    ApplyRowVisual(nextChecked, curCount);
+                    statusHint.Text = nextChecked ? $"正在加入「{f.Title}」…" : $"正在移出「{f.Title}」…";
+
+                    var res = await CoreSvc.Api.DealFavoriteAsync(
+                        aid,
+                        addIds: nextChecked ? new[] { f.Id } : null,
+                        delIds: nextChecked ? null : new[] { f.Id });
+                    rowBusy = false;
+
+                    if (!res.ok)
+                    {
+                        stateMap[f.Id] = prevChecked;
+                        curCount = prevCount;
+                        ApplyRowVisual(prevChecked, curCount);
+                        statusHint.Text = res.err ?? "操作失败";
+                        return;
+                    }
+
+                    f.HasVideo = nextChecked;
+                    f.MediaCount = curCount;
+                    var nowAnyFav = stateMap.Values.Any(v => v);
+                    _isFav = nowAnyFav;
+                    if (_detail != null && nowAnyFav != wasAnyFav)
+                    {
+                        _detail.FavoriteCount = Math.Max(0, _detail.FavoriteCount + (nowAnyFav ? 1 : -1));
+                        FavActionText.Text = _detail.FavoriteCount > 0 ? VideoItem.FormatCount(_detail.FavoriteCount) : "收藏";
+                    }
+                    UpdateInteractionButtons();
+                    CoreSvc.UserState.PublishFavorite(aid, bvid, _isFav);
+                    statusHint.Text = nextChecked ? $"已加入「{f.Title}」" : $"已移出「{f.Title}」";
+                };
+
+                listPanel.Children.Add(rowBtn);
+            }
+
+            var scroll = new ScrollViewer
+            {
+                MaxHeight = 320,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = listPanel
+            };
+            root.Children.Add(scroll);
+
+            var flyout = new Flyout { Content = root };
+            flyout.ShowAt(BtnFav);
+        }
+        finally
+        {
+            _favBusy = false;
+        }
+    }
+
+    private async void OnWatchLaterClick(object sender, RoutedEventArgs e)
+    {
+        if (_activeAid <= 0) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+        var res = _isWatchLater
+            ? await CoreSvc.Api.RemoveWatchLaterAsync(_activeAid)
+            : await CoreSvc.Api.AddWatchLaterAsync(_activeAid);
+        if (res.ok)
+        {
+            _isWatchLater = !_isWatchLater;
+            UpdateInteractionButtons();
+            ShowHud(_isWatchLater ? "已加入稍后再看" : "已移出稍后再看");
+        }
+        else ShowHud(res.err ?? "操作失败");
+    }
+
+    private void OnCopyLinkClick(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_activeBvid)) return;
+        var dp = new DataPackage();
+        dp.SetText($"https://www.bilibili.com/video/{_activeBvid}");
+        Clipboard.SetContent(dp);
+        ShowHud("已复制视频链接");
+    }
+
+    private void OnCacheVideoClick(object sender, RoutedEventArgs e)
+    {
+        if (_detail == null || _activeCid <= 0) return;
+        CoreOfflineDownloadService.Instance.Enqueue(_detail.Bvid, _activeCid, _detail.Title, _detail.Owner, _detail.Pic, _activeQn);
+        ShowHud("已加入离线缓存队列");
+    }
+
+    private async void OnFollowUpClick(object sender, RoutedEventArgs e)
+    {
+        if (_detail == null || _detail.OwnerMid <= 0) return;
+        if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+        var next = !_isFollowing;
+        var res = await CoreSvc.Api.FollowUpAsync(_detail.OwnerMid, next);
+        if (res.ok) { _isFollowing = next; UpdateInteractionButtons(); ShowHud(next ? "已关注 UP 主" : "已取消关注"); }
+    }
+
+    private void OnAuthorTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_detail != null && _detail.OwnerMid > 0) AppShell.OpenUserSpace(_detail.OwnerMid, _detail.Owner);
+    }
+
+    private void OnToggleDescExpand(object sender, RoutedEventArgs e)
+    {
+        _descExpanded = !_descExpanded;
+        DetailDescText.MaxHeight = _descExpanded ? double.PositiveInfinity : 108;
+        DescFoldLabel.Text = _descExpanded ? "⌃ 收起简介" : "⌄ 展开简介";
+    }
+
+    private void OnTogglePagesClick(object sender, RoutedEventArgs e)
+    {
+        _pagesExpanded = !_pagesExpanded;
+        PagesStack.Visibility = _pagesExpanded ? Visibility.Visible : Visibility.Collapsed;
+        BtnTogglePages.Content = _pagesExpanded ? "收起" : "展开";
+    }
+
+    private void OnToggleSeasonClick(object sender, RoutedEventArgs e)
+    {
+        _seasonExpanded = !_seasonExpanded;
+        SeasonStack.Visibility = _seasonExpanded ? Visibility.Visible : Visibility.Collapsed;
+        BtnToggleSeason.Content = _seasonExpanded ? "收起" : "展开";
+    }
+
+    private void UpdateCommentSortButtons()
+    {
+        var hotOn = _commentSort == 3;
+        SortHotBtn.Background = Application.Current.Resources[hotOn ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
+        SortHotBtn.Foreground = Application.Current.Resources[hotOn ? "BiliAccentTextStrongBrush" : "BiliTextSecondaryBrush"] as Brush;
+        SortHotBtn.FontWeight = hotOn ? FontWeights.Bold : FontWeights.Normal;
+
+        SortTimeBtn.Background = Application.Current.Resources[!hotOn ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
+        SortTimeBtn.Foreground = Application.Current.Resources[!hotOn ? "BiliAccentTextStrongBrush" : "BiliTextSecondaryBrush"] as Brush;
+        SortTimeBtn.FontWeight = !hotOn ? FontWeights.Bold : FontWeights.Normal;
+    }
+
+    private void OnCommentsHotClick(object sender, RoutedEventArgs e)
+    {
+        _commentSort = 3;
+        UpdateCommentSortButtons();
+        if (IsCommentDetailOpen && _detailThreadRoot != null)
+        {
+            SortRepliesInPlace(_detailThreadRoot);
+            RebuildDetailRepliesUi(_detailThreadRoot);
+        }
+        _ = LoadCommentsAsync(true);
+    }
+
+    private void OnCommentsTimeClick(object sender, RoutedEventArgs e)
+    {
+        _commentSort = 2;
+        UpdateCommentSortButtons();
+        if (IsCommentDetailOpen && _detailThreadRoot != null)
+        {
+            SortRepliesInPlace(_detailThreadRoot);
+            RebuildDetailRepliesUi(_detailThreadRoot);
+        }
+        _ = LoadCommentsAsync(true);
+    }
+
+    private void OnLoadMoreCommentsClick(object sender, RoutedEventArgs e) => _ = LoadCommentsAsync(false);
+
+    // ---- 顶栏按钮与播控栏自动隐藏 ----
+
+    private void OnEmbeddedBackClick(object sender, RoutedEventArgs e) => EmbeddedBackRequested?.Invoke();
+    private void OnFullscreenClick(object sender, RoutedEventArgs e) => FullscreenToggleRequested?.Invoke(!_isFullscreen);
+    private void OnToggleLayoutClick(object sender, RoutedEventArgs e)
+    {
+        var next = !CoreSvc.Settings.UseWebPlayerLayout;
+        CoreSvc.Settings.SetWebPlayerLayout(next);
+        ApplyLayoutMode();
+        ShowHud(next ? "已切换为网页布局" : "已切换为并排布局");
+    }
+
+    private void OnFillWindowClick(object sender, RoutedEventArgs e) => ToggleFillWindow();
+
+    private void ToggleFillWindow()
+    {
+        _isFillWindow = !_isFillWindow;
+        if (_isFillWindow) CloseCommentPicture();
+        FillWindowGlyph.Text = _isFillWindow ? "\uE73F" : "\uE9A6";
+        ApplyLayoutMode();
+    }
+
+    private void OnListenModeClick(object sender, RoutedEventArgs e)
+    {
+        _listenMode = !_listenMode;
+        ListenOverlay.Visibility = _listenMode ? Visibility.Visible : Visibility.Collapsed;
+        if (_listenMode)
+        {
+            _listenStartedAt = DateTime.Now;
+            ListenBtnLabel.Text = "正在聆听 0:00";
+            BtnListenMode.Background = Application.Current.Resources["BiliAccentBrush"] as Brush;
+            BtnListenMode.Foreground = Application.Current.Resources["BiliTextOnAccentBrush"] as Brush;
+            SetControlBarVisible(true);
+        }
+        else
+        {
+            ListenBtnLabel.Text = "听视频";
+            BtnListenMode.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+            BtnListenMode.Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
+        }
+    }
+
+    private void OnPinTopClick(object sender, RoutedEventArgs e)
+    {
+        _isPinnedTop = !_isPinnedTop;
+        PinTopToggleRequested?.Invoke(_isPinnedTop);
+        BtnPinTop.Background = Application.Current.Resources[_isPinnedTop ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
+        PinTopGlyph.Foreground = Application.Current.Resources[_isPinnedTop ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush;
+        ShowHud(_isPinnedTop ? "已置顶窗口" : "已取消置顶");
+    }
+
+    private long _lastTouchInputTick;
+    private Windows.Foundation.Point _lastMouseMovePt;
+
+    private void OnControlBarPointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        _pointerOverControlBar = true;
+        SetControlBarVisible(true);
+    }
+
+    private void OnControlBarPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        _pointerOverControlBar = false;
+        if (_controlBarVisible) StartControlAutoHideCountdown();
+    }
+
+    private void SetControlBarVisible(bool visible)
+    {
+        _controlBarVisible = visible;
+        ControlBar.Opacity = visible ? 1.0 : 0.0;
+        ControlBar.IsHitTestVisible = visible;
+        if (!visible) _controlAutoHideTimer?.Stop();
+    }
+
+    private void StartControlAutoHideCountdown()
+    {
+        if (_controlAutoHideTimer == null) return;
+        _controlAutoHideTimer.Stop();
+        if (_engine?.State == PlaybackState.Playing && !_listenMode && !_pointerOverControlBar)
+            _controlAutoHideTimer.Start();
+    }
+
+    private void ResetControlAutoHide()
+    {
+        SetControlBarVisible(true);
+        StartControlAutoHideCountdown();
+    }
+
+    // ---- 1:1 完整触屏 / 精密触控板 / 鼠标 / 键盘手势引擎（严格对齐 WPF 历史迭代） ----
+
+    private bool IsInsideControlBar(DependencyObject? source)
+    {
+        for (var d = source; d != null && !ReferenceEquals(d, VideoStage); d = VisualTreeHelper.GetParent(d))
+            if (ReferenceEquals(d, ControlBar) || ReferenceEquals(d, SkipNoticeBorder) || ReferenceEquals(d, EndOverlay)
+                || ReferenceEquals(d, BtnWebBackToVideo) || d is ButtonBase or Slider or TextBox)
+                return true;
+        return false;
+    }
+
+    private double CurrentPinchDistance()
+    {
+        if (_activeTouches.Count < 2) return 0;
+        Windows.Foundation.Point? first = null;
+        foreach (var p in _activeTouches.Values)
+        {
+            if (first == null) first = p;
+            else
+            {
+                var dx = p.X - first.Value.X;
+                var dy = p.Y - first.Value.Y;
+                return Math.Sqrt(dx * dx + dy * dy);
+            }
+        }
+        return 0;
+    }
+
+    private void CheckPinchGesture()
+    {
+        if (!_pinchActive || _pinchTriggered || _pinchStartDist <= 24) return;
+        var scale = CurrentPinchDistance() / _pinchStartDist;
+        if (scale >= 1.6)
+        {
+            _pinchTriggered = true;
+            if (!_isFullscreen)
+            {
+                FullscreenToggleRequested?.Invoke(true);
+                ShowHud("双指张开 · 全屏", "\uE740");
+            }
+        }
+        else if (scale <= 0.6)
+        {
+            _pinchTriggered = true;
+            if (_isFullscreen)
+            {
+                FullscreenToggleRequested?.Invoke(false);
+                ShowHud("双指捏合 · 退出全屏", "\uE73F");
+            }
+        }
+    }
+
+    private void CancelSingleTouchGesture()
+    {
+        _touchHoldTimer?.Stop();
+        _touchTapTimer?.Stop();
+        _touchLastTapTick = 0;
+        if (_holdSpeedActive) EndHoldSpeed();
+        if (_touchSession != null)
+        {
+            _touchSession.Cancel();
+            _touchSession = null;
+        }
+    }
+
+    private void OnStagePointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
+        Focus(FocusState.Programmatic);
+
+        var pt = e.GetCurrentPoint(VideoStage);
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            // 按 WPF 历史规范（commit f2fef02）：右键不做快进，更绝不自动收起侧边栏！
+            if (!pt.Properties.IsLeftButtonPressed) return;
+
+            var now = Environment.TickCount64;
+            var dx = pt.Position.X - _mouseLastClickPt.X;
+            var dy = pt.Position.Y - _mouseLastClickPt.Y;
+            if (_mouseLastClickTick > 0 && now - _mouseLastClickTick <= 260 && (dx * dx + dy * dy) <= 64)
+            {
+                // 鼠标左键双击 = 全屏切换（先取消待触发单击，避免既暂停又全屏）
+                _mouseSingleClickTimer?.Stop();
+                _mouseLastClickTick = 0;
+                _mouseDoubleHandled = true;
+                _mouseLeftDown = false;
+                FullscreenToggleRequested?.Invoke(!_isFullscreen);
+                return;
+            }
+
+            _mouseDoubleHandled = false;
+            _mouseLeftDown = true;
+            _mouseLastClickTick = now;
+            _mouseLastClickPt = pt.Position;
+            StartHoldSpeedTimer();
+            return;
+        }
+
+        // ---- 触屏 / 触控笔：双指捏合全屏 + 单指四向手势 + 双击播放暂停（已移除首次弹窗干扰） ----
+        _lastTouchInputTick = Environment.TickCount64;
+        _controlAutoHideTimer?.Stop();
+        _activeTouches[e.Pointer.PointerId] = pt.Position;
+        if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 1)
+            _capturedTouchPointer = e.Pointer;
+
+        if (_activeTouches.Count >= 2)
+        {
+            // 第二根手指落下：立刻锁死本轮手势为双指捏合，彻底禁止单指音量/亮度误触发直到所有手指抬起
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            _wheelAccum = 0;
+            CancelSingleTouchGesture();
+            if (_activeTouches.Count == 2)
+            {
+                _pinchStartDist = CurrentPinchDistance();
+                _pinchActive = _pinchStartDist > 24;
+                _pinchTriggered = false;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var nowTick = Environment.TickCount64;
+        var tdx = pt.Position.X - _touchLastTapPt.X;
+        var tdy = pt.Position.Y - _touchLastTapPt.Y;
+        _touchIsDoubleTap = _touchLastTapTick > 0 && nowTick - _touchLastTapTick <= 300 && (tdx * tdx + tdy * tdy) <= 1024;
+        _touchTapTimer?.Stop();
+        _touchLastTapTick = 0;
+
+        _touchPointerId = e.Pointer.PointerId;
+        _touchSession = new PlayerTouchSession(pt.Position.X, pt.Position.Y, VideoStage.ActualWidth, VideoStage.ActualHeight);
+        _touchStartPosMs = (long)(_engine?.Position.TotalMilliseconds ?? 0);
+        _touchStartVolume = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
+        _touchStartBrightness = _touchBrightness;
+        StartHoldSpeedTimer();
+        e.Handled = true;
+    }
+
+    private void OnStagePointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            // 过滤触摸抬手后 Windows 合成的尾随鼠标移动事件，防止把刚单击收起的控制栏瞬间重新唤出！
+            if (Environment.TickCount64 - _lastTouchInputTick < 550) return;
+            var mpt = e.GetCurrentPoint(VideoStage).Position;
+            if (Math.Abs(mpt.X - _lastMouseMovePt.X) < 2.0 && Math.Abs(mpt.Y - _lastMouseMovePt.Y) < 2.0) return;
+            _lastMouseMovePt = mpt;
+            ResetControlAutoHide();
+            return;
+        }
+
+        _lastTouchInputTick = Environment.TickCount64;
+        if (!_activeTouches.ContainsKey(e.Pointer.PointerId)) return;
+        var pt = e.GetCurrentPoint(VideoStage).Position;
+        _activeTouches[e.Pointer.PointerId] = pt;
+
+        if (_activeTouches.Count >= 2)
+        {
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            CheckPinchGesture();
+            e.Handled = true;
+            return;
+        }
+
+        if (_pinchSessionLocked || _pinchActive)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (_touchSession == null || e.Pointer.PointerId != _touchPointerId) return;
+        var prevAction = _touchSession.Action;
+        _touchSession.Move(pt.X, pt.Y);
+
+        if (_touchSession.Action != PlayerTouchAction.Pending && prevAction == PlayerTouchAction.Pending)
+            _touchHoldTimer?.Stop();
+
+        switch (_touchSession.Action)
+        {
+            case PlayerTouchAction.Seek:
+                var durMs = (long)Math.Max(1000, SeekSlider.Maximum * 1000);
+                var targetMs = _touchSession.SeekTarget(_touchStartPosMs, durMs);
+                var deltaSec = (targetMs - _touchStartPosMs) / 1000.0;
+                var sign = deltaSec >= 0 ? "+" : "";
+                _updatingSlider = true;
+                SeekSlider.Value = targetMs / 1000.0;
+                TimeText.Text = $"{FormatTime(TimeSpan.FromMilliseconds(targetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))}";
+                _updatingSlider = false;
+                ShowHud($"{FormatTime(TimeSpan.FromMilliseconds(targetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))} ({sign}{deltaSec:F0}秒) · 松手跳转", deltaSec >= 0 ? "\uEB9D" : "\uEB9E");
+                SetControlBarVisible(true);
+                e.Handled = true;
+                break;
+
+            case PlayerTouchAction.Volume:
+                var vol = _touchSession.VolumeTarget(_touchStartVolume);
+                _engine?.SetVolume(vol);
+                CoreSvc.Settings.PlayerVolume = vol;
+                UpdateVolumeIconVisual();
+                ShowHud($"音量 {vol}%", vol == 0 ? "\uE74F" : "\uE767");
+                e.Handled = true;
+                break;
+
+            case PlayerTouchAction.Brightness:
+                _touchBrightness = _touchSession.BrightnessTarget(_touchStartBrightness);
+                TouchDimmer.Opacity = Math.Clamp(1.0 - _touchBrightness, 0.0, 0.8);
+                ShowHud($"画面亮度 {(int)Math.Round(_touchBrightness * 100)}%", "\uE706");
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnStagePointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        _touchHoldTimer?.Stop();
+
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            if (!_mouseLeftDown) return;
+            _mouseLeftDown = false;
+            if (_holdSpeedActive)
+            {
+                EndHoldSpeed();
+                _mouseLastClickTick = 0;
+                return;
+            }
+            if (_mouseDoubleHandled)
+            {
+                _mouseDoubleHandled = false;
+                return;
+            }
+            // 鼠标左键单击：延迟 220ms 执行播放/暂停，给双击留足判定窗口
+            _mouseSingleClickTimer ??= CreateMouseSingleClickTimer();
+            _mouseSingleClickTimer.Stop();
+            _mouseSingleClickTimer.Start();
+            return;
+        }
+
+        _lastTouchInputTick = Environment.TickCount64;
+        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        try { VideoStage.ReleasePointerCapture(e.Pointer); } catch { }
+        if (_activeTouches.Count < 2) _pinchActive = false;
+        if (_pinchSessionLocked)
+        {
+            // 双指捏合期间抬起手指：绝不触发单指音量/进度/双击；所有手指抬起后再给 400ms 尾包静默窗口
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 400;
+            _wheelAccum = 0;
+            if (_activeTouches.Count == 0)
+            {
+                _pinchSessionLocked = false;
+                _pinchTriggered = false;
+            }
+            CancelSingleTouchGesture();
+            e.Handled = true;
+            return;
+        }
+
+        if (_holdSpeedActive)
+        {
+            EndHoldSpeed();
+            _touchSession = null;
+            return;
+        }
+
+        if (_touchSession != null && e.Pointer.PointerId == _touchPointerId)
+        {
+            var action = _touchSession.Action;
+            if (action == PlayerTouchAction.Seek)
+            {
+                var durMs = (long)Math.Max(1000, SeekSlider.Maximum * 1000);
+                var targetSec = _touchSession.SeekTarget(_touchStartPosMs, durMs) / 1000.0;
+                _engine?.Seek(TimeSpan.FromSeconds(targetSec));
+                _engine?.Danmaku.ResetClock(targetSec);
+            }
+            else if (action is PlayerTouchAction.Volume or PlayerTouchAction.Brightness)
+            {
+                CoreSvc.Settings.Save();
+            }
+            else if (action == PlayerTouchAction.Pending && _activeTouches.Count == 0)
+            {
+                if (_touchIsDoubleTap)
+                {
+                    // 1:1 对齐原版 commit a4a79a0：触屏双击 = 播放 / 暂停（绝不切全屏、绝不误跳 ±10s）
+                    _touchIsDoubleTap = false;
+                    _touchLastTapTick = 0;
+                    _touchTapTimer?.Stop();
+                    SetControlBarVisible(true);
+                    _engine?.TogglePlayPause();
+                }
+                else
+                {
+                    _touchLastTapTick = Environment.TickCount64;
+                    _touchLastTapPt = e.GetCurrentPoint(VideoStage).Position;
+                    _touchTapTimer ??= CreateTouchSingleTapTimer();
+                    _touchTapTimer.Stop();
+                    _touchTapTimer.Start();
+                }
+            }
+            _touchSession = null;
+            if (action != PlayerTouchAction.Pending) ResetControlAutoHide();
+        }
+        e.Handled = true;
+    }
+
+    private void OnStagePointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        _activeTouches.Remove(e.Pointer.PointerId);
+        if (_activeTouches.Count < 2) _pinchActive = false;
+        if (_activeTouches.Count == 0) { _pinchSessionLocked = false; _pinchTriggered = false; }
+        _mouseLeftDown = false;
+        CancelSingleTouchGesture();
+    }
+
+    private void OnStagePointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_capturedTouchPointer != null && e.Pointer.PointerId == _capturedTouchPointer.PointerId)
+            _capturedTouchPointer = null;
+        if (_activeTouches.Remove(e.Pointer.PointerId) && _activeTouches.Count == 0)
+        {
+            _pinchActive = false;
+            _pinchSessionLocked = false;
+            _pinchTriggered = false;
+            CancelSingleTouchGesture();
+        }
+    }
+
+    private void OnStagePointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        // 关键修复：触摸指针抬手瞬间 WinUI 3 会立即派发 PointerExited；若在这里调 ResetControlAutoHide() 会强行把控制栏弹出来，
+        // 紧接着 260ms 后 _touchTapTimer 判定“控制栏当前可见”又把它立刻收起（“点一下出来马上收回”的真根因）！
+        // 仅允许真实鼠标移出视频区时维持自动隐藏倒计时，绝不在 PointerExited 强行呼出已隐藏的控制栏。
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        if (Environment.TickCount64 - _lastTouchInputTick < 550) return;
+        if (_touchSession == null && !_holdSpeedActive && _controlBarVisible)
+            StartControlAutoHideCountdown();
+    }
+
+    private DispatcherTimer CreateMouseSingleClickTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (!_disposed && !_mouseDoubleHandled)
+                _engine?.TogglePlayPause();
+        };
+        return t;
+    }
+
+    private DispatcherTimer CreateTouchSingleTapTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            _touchLastTapTick = 0;
+            if (_disposed) return;
+            if (_controlBarVisible) SetControlBarVisible(false);
+            else ResetControlAutoHide();
+        };
+        return t;
+    }
+
+    private void OnStagePointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
+        var props = e.GetCurrentPoint(VideoStage).Properties;
+        if (props.IsHorizontalMouseWheel) return;
+        var delta = props.MouseWheelDelta;
+        if (delta == 0) return;
+
+        // 1. 触控板捏合（Windows 以 Ctrl+Wheel 投递）→ 进入 / 退出全屏（并静默 500ms 尾包防止松手误调音量）
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl)
+        {
+            HandleTrackpadPinchWheel(delta);
+            e.Handled = true;
+            return;
+        }
+
+        if (_pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil)
+        {
+            _wheelAccum = 0;
+            e.Handled = true;
+            return;
+        }
+
+        // 2. 网页布局下视频处于左栏大屏状态时：滚轮向上/下平滑滚动左侧评论页（触发视频平滑停靠右栏）
+        if (_mountedLayout == PlayerLayoutMode.Web && _webDockProgress < 0.55)
+        {
+            var nextOffset = Math.Clamp(WebLeftScroll.VerticalOffset - delta * 0.75, 0, WebLeftScroll.ScrollableHeight);
+            WebLeftScroll.ChangeView(null, nextOffset, null, disableAnimation: false);
+            e.Handled = true;
+            return;
+        }
+
+        // 3. 标准累加 ±120 格调音量 ±5%（杜绝触控板小包导致音量乱跳！）
+        if (Math.Sign(delta) != Math.Sign(_wheelAccum)) _wheelAccum = 0;
+        _wheelAccum += delta;
+        var notches = _wheelAccum / 120;
+        if (notches != 0)
+        {
+            _wheelAccum -= notches * 120;
+            var curVol = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
+            var v = Math.Clamp(curVol + notches * 5, 0, 100);
+            _engine?.SetVolume(v);
+            CoreSvc.Settings.PlayerVolume = v;
+            CoreSvc.Settings.Save();
+            UpdateVolumeIconVisual();
+            ShowHud($"音量 {v}%", v == 0 ? "\uE74F" : "\uE767");
+        }
+        e.Handled = true;
+    }
+
+    private void HandleTrackpadPinchWheel(int delta)
+    {
+        _wheelAccum = 0;
+        _pinchVolumeSuppressUntil = Environment.TickCount64 + 520;
+        if (_pinchWheelIdle == null)
+        {
+            _pinchWheelIdle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+            _pinchWheelIdle.Tick += (_, _) =>
+            {
+                _pinchWheelIdle.Stop();
+                _pinchWheelConsumed = false;
+                _pinchWheelAccum = 0;
+            };
+        }
+        _pinchWheelIdle.Stop();
+        _pinchWheelIdle.Start();
+        if (_pinchWheelConsumed) return;
+        if (Math.Sign(delta) != Math.Sign(_pinchWheelAccum)) _pinchWheelAccum = 0;
+        _pinchWheelAccum += delta;
+        if (Math.Abs(_pinchWheelAccum) < 120) return;
+
+        var enter = _pinchWheelAccum > 0;
+        _pinchWheelConsumed = true;
+        _pinchWheelAccum = 0;
+        if (_isFullscreen != enter)
+        {
+            FullscreenToggleRequested?.Invoke(enter);
+            ShowHud(enter ? "捏合张开 · 全屏" : "捏合收拢 · 退出全屏", enter ? "\uE740" : "\uE73F");
+        }
+    }
+
+    // ---- 统一横向触控板 / 横向滚轮路由（PlayerWindow / MainWindow 嵌入式播放器共用） ----
+
+    public WinUiPrecisionTouchpadInput.Target? ResolvePrecisionTouchpadTarget(Window window, Windows.Foundation.Point screenPoint) => null;
+
+    public bool HandleLegacyHorizontalWheel(Window window, int delta, Windows.Foundation.Point screenPoint)
+    {
+        if (_disposed || delta == 0 || _activeTouches.Count > 0) return false;
+        // 网页停靠时视频叠在右侧栏上方，先测视频区域再测右侧栏
+        if (_legacyHWheelRegion == 1 || (_legacyHWheelRegion == 0 && WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, VideoStage, screenPoint)))
+        {
+            if (_legacyHWheelRegion == 0)
+            {
+                _legacyHWheelRegion = 1;
+                BeginPrecisionVideoSeek();
+            }
+            _legacyHWheelAccum += delta;
+            if (_legacyHWheelIdle == null)
+            {
+                _legacyHWheelIdle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+                _legacyHWheelIdle.Tick += (_, _) => FinishLegacyHorizontalWheel(commit: true);
+            }
+            _legacyHWheelIdle.Stop();
+            _legacyHWheelIdle.Start();
+            PreviewPrecisionVideoSeek(Math.Clamp(_legacyHWheelAccum / 420.0, -1.0, 1.0));
+            return true;
+        }
+
+        // 2. 右侧面板（并排：简介↔评论；网页/竖屏：简介↔推荐）优先直通横滑翻页器
+        if (SidePanelHost.Visibility == Visibility.Visible && _sideSwipe != null &&
+            WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, SidePanelHost, screenPoint))
+        {
+            return _sideSwipe.HandleExternalHorizontalWheel(delta);
+        }
+
+        // 3. 网页/竖屏左列独立评论区（非横滑竖向长列）：兜底为竖滑
+        if (WebLeftPane.Visibility == Visibility.Visible &&
+            WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, WebLeftPane, screenPoint))
+        {
+            return WinUiHorizontalSwipe.TryScrollVerticalFallback(window, WebLeftPane, delta, screenPoint);
+        }
+
+        return false;
+    }
+
+    private void ResetLegacyHorizontalWheel()
+    {
+        _legacyHWheelIdle?.Stop();
+        _legacyHWheelAccum = 0;
+        _legacyHWheelRegion = 0;
+    }
+
+    private void FinishLegacyHorizontalWheel(bool commit)
+    {
+        var region = _legacyHWheelRegion;
+        ResetLegacyHorizontalWheel();
+        if (region == 1) EndPrecisionVideoSeek(commit);
+    }
+
+    private void BeginPrecisionVideoSeek()
+    {
+        _ptpVideoActive = true;
+        _ptpVideoProgress = 0;
+        _ptpVideoStartMs = _ptpVideoTargetMs = (long)Math.Max(0, _engine?.Position.TotalMilliseconds ?? 0);
+    }
+
+    private void PreviewPrecisionVideoSeek(double progress)
+    {
+        if (_disposed || _engine == null) return;
+        var durMs = (long)Math.Max(0, SeekSlider.Maximum * 1000);
+        if (durMs <= 1000) return;
+        _ptpVideoProgress = progress;
+        var range = Math.Clamp(durMs * 0.1, 30_000, 120_000);
+        _ptpVideoTargetMs = (long)Math.Clamp(_ptpVideoStartMs - progress * range, 0, Math.Max(0, durMs - 250));
+
+        _updatingSlider = true;
+        SeekSlider.Value = _ptpVideoTargetMs / 1000.0;
+        TimeText.Text = $"{FormatTime(TimeSpan.FromMilliseconds(_ptpVideoTargetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))}";
+        _updatingSlider = false;
+        ShowHud($"{FormatTime(TimeSpan.FromMilliseconds(_ptpVideoTargetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))} · 松手跳转", progress <= 0 ? "\uEB9D" : "\uEB9E");
+    }
+
+    private void EndPrecisionVideoSeek(bool commit)
+    {
+        if (!_ptpVideoActive) return;
+        _ptpVideoActive = false;
+        if (commit && Math.Abs(_ptpVideoProgress) > 0.0001 && SeekSlider.Maximum > 1)
+        {
+            var sec = _ptpVideoTargetMs / 1000.0;
+            _engine?.Seek(TimeSpan.FromSeconds(sec));
+            _engine?.Danmaku.ResetClock(sec);
+        }
+    }
+
+    private void StartHoldSpeedTimer()
+    {
+        _touchHoldTimer ??= CreateTouchHoldTimer();
+        _touchHoldTimer.Stop();
+        _touchHoldTimer.Start();
+    }
+
+    private DispatcherTimer CreateTouchHoldTimer()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            if (_touchSession != null && !_touchSession.TryHold()) return;
+            if (_engine == null || _holdSpeedActive || _engine.State != PlaybackState.Playing) return;
+            StartFastForwardHold();
+        };
+        return t;
+    }
+
+    private void StartFastForwardHold()
+    {
+        if (_engine == null || _holdSpeedActive) return;
+        _preHoldRate = _engine.PlaybackRate;
+        _holdSpeedActive = true;
+        _engine.SetRate(2.0);
+        SpeedOsdText.Text = "2.0x 快进中 · 松手恢复";
+        SpeedOsd.Visibility = Visibility.Visible;
+    }
+
+    private void EndHoldSpeed()
+    {
+        if (!_holdSpeedActive) return;
+        _holdSpeedActive = false;
+        _engine?.SetRate(_preHoldRate);
+        SpeedOsd.Visibility = Visibility.Collapsed;
+        ShowHud($"已恢复 {_preHoldRate:0.##}x", "\uE7C1");
+    }
+
+    // ---- 键盘快捷键（1:1 复刻右方向键长按 2.0x 倍速 + 短按 +5s + Shift +30s） ----
+
+    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (FocusManager.GetFocusedElement(XamlRoot) is TextBox) return;
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        switch (e.Key)
+        {
+            case VirtualKey.Space:
+                _engine?.TogglePlayPause();
+                e.Handled = true;
+                break;
+            case VirtualKey.Right:
+                if (shift)
+                {
+                    _engine?.SeekRelative(30);
+                    ShowHud("快进 +30s", "\uEB9D");
+                    e.Handled = true;
+                    break;
+                }
+                if (!_rightKeyDown)
+                {
+                    _rightKeyDown = true;
+                    _rightKeyFastForward = false;
+                    if (_rightKeyHoldTimer == null)
+                    {
+                        _rightKeyHoldTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+                        _rightKeyHoldTimer.Tick += (_, _) =>
+                        {
+                            _rightKeyHoldTimer.Stop();
+                            if (_rightKeyDown && _engine?.State == PlaybackState.Playing)
+                            {
+                                _rightKeyFastForward = true;
+                                StartFastForwardHold();
+                            }
+                        };
+                    }
+                    _rightKeyHoldTimer.Stop();
+                    _rightKeyHoldTimer.Start();
+                }
+                e.Handled = true;
+                break;
+            case VirtualKey.Left:
+                var step = shift ? -30 : -5;
+                _engine?.SeekRelative(step);
+                ShowHud($"快退 {step}s", "\uEB9E");
+                e.Handled = true;
+                break;
+            case VirtualKey.Up:
+                var upV = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) + 5, 0, 100);
+                _engine?.SetVolume(upV);
+                CoreSvc.Settings.PlayerVolume = upV;
+                CoreSvc.Settings.Save();
+                UpdateVolumeIconVisual();
+                ShowHud($"音量 {upV}%", "\uE767");
+                e.Handled = true;
+                break;
+            case VirtualKey.Down:
+                var dnV = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) - 5, 0, 100);
+                _engine?.SetVolume(dnV);
+                CoreSvc.Settings.PlayerVolume = dnV;
+                CoreSvc.Settings.Save();
+                UpdateVolumeIconVisual();
+                ShowHud($"音量 {dnV}%", dnV == 0 ? "\uE74F" : "\uE767");
+                e.Handled = true;
+                break;
+            case VirtualKey.F:
+                FullscreenToggleRequested?.Invoke(!_isFullscreen);
+                e.Handled = true;
+                break;
+            case VirtualKey.D:
+                OnToggleDanmakuClick(this, new RoutedEventArgs());
+                e.Handled = true;
+                break;
+            case VirtualKey.I:
+                StatsBadge.Visibility = StatsBadge.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                e.Handled = true;
+                break;
+            case VirtualKey.M:
+                if (_engine != null)
+                {
+                    _engine.SetMuted(!_engine.IsMuted);
+                    UpdateVolumeIconVisual();
+                    ShowHud(_engine.IsMuted ? "已静音" : "取消静音", _engine.IsMuted ? "\uE74F" : "\uE767");
+                }
+                e.Handled = true;
+                break;
+            case VirtualKey.Escape:
+                if (_commentGallery != null) CloseCommentPicture();
+                else if (IsCommentDetailOpen) CloseCommentDetail(restoreScroll: true);
+                else if (_isFullscreen) FullscreenToggleRequested?.Invoke(false);
+                else if (_isFillWindow) ToggleFillWindow();
+                else if (_embeddedMode) EmbeddedBackRequested?.Invoke();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnRootKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Right || !_rightKeyDown) return;
+        _rightKeyHoldTimer?.Stop();
+        var wasFf = _rightKeyFastForward;
+        _rightKeyDown = false;
+        _rightKeyFastForward = false;
+        if (wasFf)
+        {
+            EndHoldSpeed();
+        }
+        else
+        {
+            _engine?.SeekRelative(5);
+            ShowHud("快进 +5s", "\uEB9D");
+        }
+        e.Handled = true;
+    }
+
+    private void ShowHud(string text, string? glyph = null)
+    {
+        GestureHudText.Text = text;
+        if (!string.IsNullOrEmpty(glyph))
+        {
+            GestureHudGlyph.Text = glyph;
+            GestureHudGlyph.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            GestureHudGlyph.Visibility = Visibility.Collapsed;
+        }
+
+        GestureHud.Visibility = Visibility.Visible;
+        if (_hudTimer == null)
+        {
+            _hudTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+            _hudTimer.Tick += (_, _) => { _hudTimer.Stop(); GestureHud.Visibility = Visibility.Collapsed; };
+        }
+        _hudTimer.Stop();
+        _hudTimer.Start();
+    }
+
+    private static string QualityLabel(int qn) => qn switch
+    {
+        >= 120 => "4K",
+        >= 116 => "1080P60",
+        >= 112 => "1080P+",
+        >= 80 => "1080P",
+        >= 64 => "720P",
+        >= 32 => "480P",
+        _ => "360P"
+    };
+
+    private static string FormatTime(TimeSpan ts) =>
+        ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"mm\:ss");
+
+    /// <summary>配合 DWMWA_CLOAK 后台预渲染：提前填充标题与精确对齐的封面，保持零位移稳固衔接。</summary>
+    public void PrepareSeamlessRevealEntrance(string? title)
+    {
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            TopTitleText.Text = title;
+            DetailTitleText.Text = title;
+            ListenOverlayTitle.Text = title;
+        }
+        TopPartText.Text = "";
+        HideLoadingOverlay();
+        try
+        {
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(SidePanelContentRoot, true);
+            var vis = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(SidePanelContentRoot);
+            vis.Opacity = 0.88f;
+            vis.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        catch { }
+    }
+
+    /// <summary>播放器窗口解除隐身瞬间的 120ms 纯透明度柔滑衔接（0px 竖向位移，绝不造成右栏跳动重排错觉）。</summary>
+    public void PlaySeamlessRevealSideGlide()
+    {
+        try
+        {
+            var vis = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(SidePanelContentRoot);
+            var comp = vis.Compositor;
+            var ease = comp.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f));
+            var dur = TimeSpan.FromMilliseconds(120);
+
+            var opAnim = comp.CreateScalarKeyFrameAnimation();
+            opAnim.Duration = dur;
+            opAnim.InsertKeyFrame(0f, 0.88f);
+            opAnim.InsertKeyFrame(1f, 1f, ease);
+            vis.StartAnimation("Opacity", opAnim);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 桌面独立播放器热复用重置：关闭后不销毁 XAML 视觉树与 HWND，后台释放 libmpv 并清空当前稿件状态，
+    /// 让下次点开任意视频跳过 180ms 冷启动构造，实现毫秒级零卡顿「一镜到底」。
+    /// </summary>
+    public void ResetForReuse()
+    {
+        if (_disposed) return;
+        ReportCurrentHistory();
+        CloseCommentPicture();
+        CloseCommentDetail(restoreScroll: false);
+        SetComposerOpen(false);
+        ClearReplyTarget();
+        StopWebMorphClock();
+        StopSeamlessMorph(restoreUi: false);
+        _uiTimer?.Stop();
+        _historyTimer?.Stop();
+        _hudTimer?.Stop();
+        _controlAutoHideTimer?.Stop();
+        _touchHoldTimer?.Stop();
+        _touchTapTimer?.Stop();
+        _mouseSingleClickTimer?.Stop();
+        _rightKeyHoldTimer?.Stop();
+        _pinchWheelIdle?.Stop();
+        _legacyHWheelIdle?.Stop();
+        _tripleHoldTimer?.Stop();
+        _favHoldTimer?.Stop();
+        _skipNoticeTimer?.Stop();
+
+        var eng = _engine;
+        _engine = null;
+        if (eng != null) eng.DisposeInBackground();
+
+        _detail = null;
+        _activeBvid = "";
+        _activeAid = 0;
+        _activeCid = 0;
+        _detectedVideoWidth = 0;
+        _detectedVideoHeight = 0;
+        _videoSizeFromMetadata = false;
+        _preboundDetailBvid = "";
+        _commentsLoaded = false;
+        _commentCursor = null;
+        _commentRpids.Clear();
+        CommentsStack.Children.Clear();
+        RelatedStack.Children.Clear();
+        PagesStack.Children.Clear();
+        SeasonStack.Children.Clear();
+        PagesSection.Visibility = Visibility.Collapsed;
+        SeasonSection.Visibility = Visibility.Collapsed;
+        EndOverlay.Visibility = Visibility.Collapsed;
+        ListenOverlay.Visibility = Visibility.Collapsed;
+        _listenMode = false;
+        _isFillWindow = false;
+        FillWindowGlyph.Text = "\uE9A6";
+        LoadingPosterImg.Source = null;
+        LoadingPosterImg.Visibility = Visibility.Collapsed;
+        _currentCoverImage = null;
+        _currentCoverUrl = null;
+        GestureHud.Visibility = Visibility.Collapsed;
+        SpeedOsd.Visibility = Visibility.Collapsed;
+        SkipNoticeBorder.Visibility = Visibility.Collapsed;
+        SetControlBarVisible(true);
+        SelectSideTab(0);
+        ApplyLayoutMode();
+    }
+
+    public void DisposeInBackground()
+    {
+        if (_disposed) return;
+        DisposeCore(backgroundEngine: true);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        DisposeCore(backgroundEngine: false);
+    }
+
+    private void DisposeCore(bool backgroundEngine)
+    {
+        if (_disposed) return;
+        _disposed = true;
+        WinUiScale.Unregister(SidePanelScaleHost);
+        WinUiScale.Unregister(WebCommentsScaleHost);
+        StopWebMorphClock();
+        StopSeamlessMorph(restoreUi: false);
+        ResetTripleRings();
+        ResetFavRing();
+        CoreSvc.Settings.LayoutChanged -= OnLayoutSettingChanged;
+        CoreSvc.Settings.VideoEnhancementChanged -= OnVideoEnhancementSettingChanged;
+        WinUiThemeManager.SkinChanged -= RefreshSkinSurfaces;
+        WinUiThemeManager.ThemeChanged -= RefreshSkinSurfaces;
+        ReportCurrentHistory();
+        _uiTimer?.Stop();
+        _historyTimer?.Stop();
+        _hudTimer?.Stop();
+        _controlAutoHideTimer?.Stop();
+        _touchHoldTimer?.Stop();
+        _touchTapTimer?.Stop();
+        _mouseSingleClickTimer?.Stop();
+        _rightKeyHoldTimer?.Stop();
+        _pinchWheelIdle?.Stop();
+        _legacyHWheelIdle?.Stop();
+        _tripleHoldTimer?.Stop();
+        _favHoldTimer?.Stop();
+        _skipNoticeTimer?.Stop();
+        var eng = _engine;
+        _engine = null;
+        if (eng != null)
+        {
+            if (backgroundEngine) eng.DisposeInBackground();
+            else eng.Dispose();
+        }
+    }
+}

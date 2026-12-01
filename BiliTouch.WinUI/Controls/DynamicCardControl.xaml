@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="BiliTouch.WinUI.Controls.DynamicCardControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:BiliTouch.WinUI.Controls">
+
+    <Border x:Name="CardRoot"
+            Margin="0,0,0,12"
+            Padding="18,16"
+            CornerRadius="12"
+            Background="{StaticResource BiliCardBackgroundBrush}"
+            BorderBrush="{StaticResource BiliCardBorderBrush}"
+            BorderThickness="1"
+            PointerEntered="OnCardPointerEntered"
+            PointerExited="OnCardPointerExited"
+            PointerPressed="OnCardPointerPressed"
+            PointerReleased="OnCardPointerReleased"
+            PointerCanceled="OnCardPointerReleased"
+            Holding="OnCardHolding"
+            RightTapped="OnCardRightTapped">
+        <Border.ScaleTransition>
+            <Vector3Transition Duration="0:0:0.14" />
+        </Border.ScaleTransition>
+
+        <StackPanel Spacing="10">
+            <!-- 作者头部 -->
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border Width="42" Height="42" CornerRadius="21"
+                        Background="{StaticResource BiliPlaceholderBrush}"
+                        Tapped="OnAuthorTapped">
+                    <Grid>
+                        <FontIcon Glyph="&#xE77B;" FontSize="17" Foreground="{StaticResource BiliTextTertiaryBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Image x:Name="AvatarImg" Stretch="UniformToFill" />
+                    </Grid>
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                    <TextBlock x:Name="AuthorNameText"
+                               FontSize="14.5" FontWeight="Bold"
+                               Foreground="{StaticResource BiliTextPrimaryBrush}"
+                               Tapped="OnAuthorTapped" />
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock x:Name="TimeText" FontSize="12" Foreground="{StaticResource BiliTextTertiaryBrush}" />
+                        <TextBlock x:Name="ActionText" FontSize="12" Foreground="{StaticResource BiliTextTertiaryBrush}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Button Grid.Column="2"
+                        Style="{StaticResource BiliBareIconButtonStyle}"
+                        Width="36" Height="36"
+                        Click="OnMoreMenuClick"
+                        ToolTipService.ToolTip="更多操作">
+                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                </Button>
+            </Grid>
+
+            <!-- 标题（若有） -->
+            <TextBlock x:Name="ContentTitleText"
+                       Visibility="Collapsed"
+                       FontSize="15.5" FontWeight="Bold"
+                       TextWrapping="Wrap"
+                       Foreground="{StaticResource BiliTextPrimaryBrush}"
+                       Tapped="OnBodyTapped" />
+
+            <!-- 正文（1:1 复刻 DynamicRichText：支持内联表情图 + 可点击 #话题#/@提及/链接） -->
+            <local:WinUiCommentText x:Name="BodyText"
+                                    Visibility="Collapsed"
+                                    TextFontSize="14"
+                                    TextLineHeight="22"
+                                    Tapped="OnBodyTapped" />
+
+            <!-- 视频附带卡 -->
+            <Border x:Name="VideoCardPanel"
+                    Visibility="Collapsed"
+                    CornerRadius="10"
+                    Background="{StaticResource BiliControlFillDefaultBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}"
+                    BorderThickness="1"
+                    Tapped="OnVideoTapped">
+                <Grid ColumnSpacing="14" Padding="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="216" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid Height="122" CornerRadius="8" Background="{StaticResource BiliPlaceholderBrush}">
+                        <Image x:Name="VideoCoverImg" Stretch="UniformToFill" />
+                        <Border x:Name="VideoDurBadge" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="6" Padding="6,2" CornerRadius="4"
+                                Background="{StaticResource BiliDurationBadgeBrush}">
+                            <TextBlock x:Name="VideoDurText" FontSize="11" Foreground="White" />
+                        </Border>
+                    </Grid>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
+                        <TextBlock x:Name="VideoTitleText" FontSize="14.5" FontWeight="Bold" MaxLines="2"
+                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                                   Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                        <TextBlock x:Name="VideoStatText" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 图片九宫格 -->
+            <Grid x:Name="PicturesPanel" Visibility="Collapsed" />
+
+            <!-- 专栏卡 -->
+            <Border x:Name="ArticlePanel"
+                    Visibility="Collapsed"
+                    CornerRadius="10"
+                    Padding="14,12"
+                    Background="{StaticResource BiliControlFillDefaultBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}"
+                    BorderThickness="1"
+                    Tapped="OnArticleTapped">
+                <StackPanel Spacing="6">
+                    <Border HorizontalAlignment="Left" CornerRadius="4" Padding="6,2" Background="{StaticResource BiliAccentSoftFillBrush}">
+                        <TextBlock Text="专栏文章" FontSize="11" Foreground="{StaticResource BiliAccentTextBrush}" FontWeight="Bold" />
+                    </Border>
+                    <TextBlock x:Name="ArticleTitleText" FontSize="15" FontWeight="Bold" TextWrapping="Wrap" Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                    <Border x:Name="ArticleCoverWrap" CornerRadius="8" MaxHeight="220" Visibility="Collapsed">
+                        <Image x:Name="ArticleCoverImg" Stretch="UniformToFill" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 直播间卡 -->
+            <Border x:Name="LivePanel"
+                    Visibility="Collapsed"
+                    CornerRadius="10"
+                    Padding="12,10"
+                    Background="{StaticResource BiliControlFillDefaultBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}"
+                    BorderThickness="1"
+                    Tapped="OnLiveTapped">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Border CornerRadius="4" Padding="7,2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center">
+                        <TextBlock Text="直播中" FontSize="11" Foreground="White" FontWeight="Bold" />
+                    </Border>
+                    <TextBlock x:Name="LiveTitleText" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                </StackPanel>
+            </Border>
+
+            <!-- 转发的原动态引用框 -->
+            <Border x:Name="ForwardPanel"
+                    Visibility="Collapsed"
+                    CornerRadius="10"
+                    Padding="14,12"
+                    Background="{StaticResource BiliControlFillDefaultBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}"
+                    BorderThickness="1">
+                <StackPanel Spacing="6">
+                    <TextBlock x:Name="ForwardAuthorText" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource BiliAccentTextBrush}" Tapped="OnForwardAuthorTapped" />
+                    <local:WinUiCommentText x:Name="ForwardBodyText"
+                                            TextFontSize="13.5"
+                                            TextLineHeight="20" />
+                    <Border x:Name="ForwardVideoPanel" Visibility="Collapsed" CornerRadius="8"
+                            Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1"
+                            Padding="8" Tapped="OnForwardVideoTapped">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="136" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Height="76" CornerRadius="6" Background="{StaticResource BiliPlaceholderBrush}">
+                                <Image x:Name="ForwardVideoCover" Stretch="UniformToFill" />
+                            </Border>
+                            <TextBlock x:Name="ForwardVideoTitle" Grid.Column="1" VerticalAlignment="Center"
+                                       MaxLines="2" TextWrapping="Wrap" FontSize="13" FontWeight="Bold"
+                                       Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 互动栏（点赞 / 评论 / 分享，触控友好 36px 高度） -->
+            <StackPanel Orientation="Horizontal" Spacing="18" Margin="0,4,0,0">
+                <Button x:Name="LikeBtn" Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="36" Padding="10,0" Click="OnLikeClick">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <local:SkinActionIconControl x:Name="LikeIcon" Kind="Like" Width="16" Height="16"
+                                                     Fill="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="LikeCountText" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="36" Padding="10,0" Click="OnOpenDetailClick">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE90A;" FontSize="14" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                        <TextBlock x:Name="CommentCountText" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    </StackPanel>
+                </Button>
+
+                <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="36" Padding="10,0" Click="OnCopyLinkClick" ToolTipService.ToolTip="复制动态链接">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Viewbox Width="15" Height="15" VerticalAlignment="Center">
+                            <Path x:Name="ShareIconPath" Width="24" Height="24" Stretch="Uniform"
+                                  Fill="{StaticResource BiliTextSecondaryBrush}" />
+                        </Viewbox>
+                        <TextBlock x:Name="ForwardCountText" FontSize="12.5" VerticalAlignment="Center"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

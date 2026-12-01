@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="BiliTouch.WinUI.Pages.RegionPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Background="Transparent">
+    <Grid>
+        <controls:VideoWallControl x:Name="Wall" />
+    </Grid>
+</Page>

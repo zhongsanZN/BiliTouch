@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="BiliTouch.WinUI.Controls.VideoCardControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    VerticalAlignment="Top">
+
+    <StackPanel x:Name="RootPanel"
+                Margin="8,10"
+                Background="Transparent"
+                PointerEntered="OnCardPointerEntered"
+                PointerExited="OnCardPointerExited"
+                PointerPressed="OnCardPointerPressed"
+                PointerReleased="OnCardPointerReleased"
+                PointerCanceled="OnCardPointerReleased"
+                Holding="OnCardHolding"
+                RightTapped="OnRightTapped">
+        <StackPanel.ScaleTransition>
+            <Vector3Transition Duration="0:0:0.14" />
+        </StackPanel.ScaleTransition>
+        <!-- 1:1 复刻 WPF VideoCard 封面容器（圆角 8，无底部黑渐变遮罩，悬停 GPU 缩放 + 角标淡出） -->
+        <Grid x:Name="CoverHost"
+              Height="132"
+              CornerRadius="8"
+              Background="{StaticResource BiliPlaceholderBrush}"
+              Tapped="OnCardTapped"
+              SizeChanged="OnCoverSizeChanged">
+            <Image x:Name="CoverImg"
+                   Stretch="UniformToFill"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   CenterPoint="118,66,0">
+                <Image.ScaleTransition>
+                    <Vector3Transition Duration="0:0:0.22" />
+                </Image.ScaleTransition>
+            </Image>
+
+            <!-- 右上角「⋯」更多操作按钮（1:1 复刻 SubtleButtonStyle 44x44，常态透明无黑底） -->
+            <Button x:Name="MoreBtn"
+                    Content="⋯"
+                    Width="44" Height="44"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Margin="4"
+                    Padding="0"
+                    Style="{StaticResource BiliSubtleButtonStyle}"
+                    Click="OnMoreClick"
+                    Tapped="OnMoreTapped"
+                    ToolTipService.ToolTip="更多操作" />
+
+            <!-- 左下：播放量/人气 + 弹幕数（悬停时淡出，匹配 VideoCardBadgeFadeStyle） -->
+            <StackPanel x:Name="StatsBadge"
+                        Orientation="Horizontal"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Bottom"
+                        Margin="8,0,0,8"
+                        IsHitTestVisible="False">
+                <StackPanel.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.15" />
+                </StackPanel.OpacityTransition>
+
+                <Border x:Name="ViewBadge"
+                        Visibility="Collapsed"
+                        CornerRadius="4"
+                        Padding="6,2"
+                        Background="{StaticResource BiliDurationBadgeBrush}">
+                    <StackPanel Orientation="Horizontal">
+                        <controls:SkinActionIconControl x:Name="PlayIcon"
+                                                        Kind="Play"
+                                                        Width="10" Height="10"
+                                                        Fill="#F2FFFFFF"
+                                                        VerticalAlignment="Center" />
+                        <TextBlock x:Name="ViewText"
+                                   FontSize="11"
+                                   Foreground="#F2FFFFFF"
+                                   Margin="3,0,0,0"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="DmBadge"
+                        Visibility="Collapsed"
+                        CornerRadius="4"
+                        Padding="6,2"
+                        Margin="4,0,0,0"
+                        Background="{StaticResource BiliDurationBadgeBrush}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE90A;"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   FontSize="10"
+                                   Foreground="#F2FFFFFF"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="DmText"
+                                   FontSize="11"
+                                   Foreground="#F2FFFFFF"
+                                   Margin="3,0,0,0"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 右下：时长胶囊（悬停时淡出） -->
+            <Border x:Name="DurationBadge"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,8,8"
+                    CornerRadius="4"
+                    Padding="6,2"
+                    Background="{StaticResource BiliDurationBadgeBrush}"
+                    IsHitTestVisible="False">
+                <Border.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.15" />
+                </Border.OpacityTransition>
+                <TextBlock x:Name="DurationText" Foreground="White" FontSize="11" />
+            </Border>
+
+            <!-- 编辑模式左上角选中圆标 -->
+            <Border x:Name="SelectBubble"
+                    Width="22" Height="22"
+                    CornerRadius="11"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Margin="8,8,0,0"
+                    BorderBrush="White"
+                    BorderThickness="1.5"
+                    Background="#66000000"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="SelectCheck"
+                           Text="&#xE73E;"
+                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                           FontSize="12"
+                           Foreground="{StaticResource BiliTextOnAccentBrush}"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+            </Border>
+        </Grid>
+
+        <!-- 封面下方文字区（1:1 复刻 WPF 无底轻盈排版：13px Bold 标题 max 2 行 + 11px UP主 · 12px 日期） -->
+        <StackPanel Margin="2,8,2,0">
+            <TextBlock x:Name="TitleText"
+                       FontSize="13"
+                       FontWeight="Bold"
+                       LineHeight="19"
+                       MaxHeight="40"
+                       MaxLines="2"
+                       TextTrimming="CharacterEllipsis"
+                       TextWrapping="Wrap"
+                       Foreground="{StaticResource BiliTextPrimaryBrush}"
+                       Tapped="OnCardTapped"
+                       PointerEntered="OnTitlePointerEntered"
+                       PointerExited="OnTitlePointerExited" />
+
+            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                <TextBlock x:Name="AuthorText"
+                           FontSize="11"
+                           Foreground="{StaticResource BiliTextSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           MaxWidth="100"
+                           TextTrimming="CharacterEllipsis"
+                           Tapped="OnAuthorTapped"
+                           PointerEntered="OnAuthorPointerEntered"
+                           PointerExited="OnAuthorPointerExited" />
+                <TextBlock x:Name="DotText"
+                           Text="·"
+                           Style="{StaticResource BiliMetaTextStyle}"
+                           Margin="4,0"
+                           VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+                <TextBlock x:Name="DateText"
+                           Style="{StaticResource BiliMetaTextStyle}"
+                           VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+            </StackPanel>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

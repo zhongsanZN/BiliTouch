@@ -101,6 +101,12 @@ internal static class RateLimitTests
         if (services == null) return true;
         var root = System.IO.Path.GetDirectoryName(services)!;
         var xaml = System.IO.Path.Combine(root, "Views", "Pages", "FollowPage.xaml");
+        if (!System.IO.File.Exists(xaml))
+        {
+            var repoRoot = System.IO.Path.GetDirectoryName(root);
+            if (repoRoot != null)
+                xaml = System.IO.Path.Combine(repoRoot, "BiliTouch", "Views", "Pages", "FollowPage.xaml");
+        }
         if (!System.IO.File.Exists(xaml)) return true;
         return System.IO.File.ReadAllText(xaml).Contains("OnLoadMoreFeed", StringComparison.Ordinal);
     }
@@ -120,6 +126,9 @@ internal static class RateLimitTests
         {
             var direct = System.IO.Path.Combine(dir.FullName, "Services");
             if (System.IO.File.Exists(System.IO.Path.Combine(direct, "ApiClient.cs"))) return direct;
+
+            var core = System.IO.Path.Combine(dir.FullName, "BiliTouch.Core", "Services");
+            if (System.IO.File.Exists(System.IO.Path.Combine(core, "ApiClient.cs"))) return core;
 
             var nested = System.IO.Path.Combine(dir.FullName, "BiliTouch", "Services");
             if (System.IO.File.Exists(System.IO.Path.Combine(nested, "ApiClient.cs"))) return nested;

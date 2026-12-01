@@ -1,29 +1,27 @@
-﻿# BiliTouch 双架构发布脚本（x64 + ARM64）
+﻿# BiliTouch v0.4.0+ (WinUI 3 + libmpv D3D11 + Win2D) 双架构发布脚本（x64 + ARM64）
 #
 # 默认同时构建 Windows x64（Intel/AMD）与 Windows ARM64（ARM 版 Surface 等设备）：
-#   1) 便携版(zip): 自包含 + 单文件压缩 —— 用户机器**不用装 .NET**, 解压即用;
+#   1) 便携版(zip): 自包含 .NET 10 + Windows App SDK + 对应架构 libmpv —— 零依赖解压即用：
 #      · Publish\BiliTouch-<ver>-portable.zip         (x64)
 #      · Publish\BiliTouch-<ver>-portable-arm64.zip   (ARM64)
-#   2) 安装器(setup.exe): 框架依赖(只含 app + 对应架构 LibVLC) —— 配 Publish\installer.iss 打 Inno 安装包,
-#      .NET 10+ 桌面运行时由安装器按对应架构检测并引导下载。
+#   2) 安装器(setup.exe): 框架依赖 .NET 10 + 自包含 Windows App SDK + 对应架构 libmpv
+#      配 Publish\installer-v04.iss 打 Inno 安装包（保留相同 AppId，支持 v0.3.x 无缝直升与回退）：
 #      · Publish\BiliTouch-<ver>-setup.exe            (x64)
 #      · Publish\BiliTouch-<ver>-setup-arm64.exe      (ARM64)
 #
 # 用法(在仓库根目录):
-#   powershell -ExecutionPolicy Bypass -File 发布.ps1 [-Version 0.3.5] [-Arch all|x64|arm64]
-#
-# 注意: 默认版本号自动从 BiliTouch\BiliTouch.csproj 的 <Version> 读取（单一真理源），
-# 也可通过 -Version 显式覆盖。
+#   powershell -ExecutionPolicy Bypass -File 发布.ps1 [-Version 0.4.0] [-Arch all|x64|arm64]
 param(
     [string]$Version = "",
     [string]$Configuration = "Release",
     [ValidateSet("all", "x64", "arm64")][string]$Arch = "all",
-    [switch]$KeepStaging
+    [switch]$KeepStaging,
+    [switch]$SkipPortable
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$CsprojPath = Join-Path $Root "BiliTouch\BiliTouch.csproj"
+$CsprojPath = Join-Path $Root "BiliTouch.WinUI\BiliTouch.WinUI.csproj"
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = ([xml](Get-Content $CsprojPath -Raw)).Project.PropertyGroup |
                ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1
@@ -32,29 +30,22 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     }
     $Version = $Version.Trim()
 }
-# 优先使用本项目配套 SDK 与离线 NuGet 缓存，避免 PATH 里只有桌面运行时而无法构建。
+
+# 优先使用项目配套 .NET 10 SDK，并清空 NUGET_PACKAGES 以使用含 WinAppSDK/Win2D 的默认缓存
 $bundledDotnetRoot = [IO.Path]::GetFullPath((Join-Path $Root '..\.tools\dotnet'))
 if (Test-Path -LiteralPath (Join-Path $bundledDotnetRoot 'sdk')) {
     $env:DOTNET_ROOT = $bundledDotnetRoot
     $env:PATH = $bundledDotnetRoot + [IO.Path]::PathSeparator + $env:PATH
 }
-$bundledNuget = [IO.Path]::GetFullPath((Join-Path $Root '..\.tools\nuget'))
-if (Test-Path -LiteralPath $bundledNuget) {
-    $env:NUGET_PACKAGES = $bundledNuget
-}
+Remove-Item Env:\NUGET_PACKAGES -ErrorAction SilentlyContinue
+
 $sdkList = & dotnet --list-sdks
 if ($LASTEXITCODE -ne 0 -or !($sdkList -match '^10\.')) {
     throw '构建需要 .NET 10 SDK；仅安装桌面运行时无法构建。'
 }
 
 $Out = Join-Path $Root "Publish"
-# Publish 根目录只建不清理: 里面还放着 installer.iss, 任何 Remove-Item Publish\* 都会连带删掉它。
 if (-not (Test-Path $Out)) { New-Item -ItemType Directory -Path $Out -Force | Out-Null }
-
-$tfm = ([xml](Get-Content $CsprojPath -Raw)).Project.PropertyGroup |
-       ForEach-Object { $_.TargetFramework } | Where-Object { $_ } | Select-Object -First 1
-if (-not ($tfm -match '^net(\d+)\..*$')) { throw "无法从 csproj 读出 TargetFramework: $tfm" }
-$expectedMajor = [int]$Matches[1]
 
 # Setup is a required deliverable, not a manual follow-up.
 $isccCandidates = @((Join-Path $Root '..\.tools\inno612\app\ISCC.exe'), "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
@@ -77,6 +68,12 @@ function Get-PeMachine([string]$filePath) {
     }
 }
 
+function Trim-UnusedLocales([string]$dir) {
+    Get-ChildItem $dir -Directory | Where-Object {
+        $_.Name -match '^[a-z]{2}(-[A-Za-z]{2,4})?$' -and $_.Name -notin @('zh-CN','zh-Hans','zh-TW','en-US','en')
+    } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $targetArchs = if ($Arch -eq "all") { @("x64", "arm64") } else { @($Arch) }
 $fileVersion = ($Version -replace '-.*$', '') + '.0'
 $deliverables = @()
@@ -84,18 +81,18 @@ $deliverables = @()
 foreach ($currentArch in $targetArchs) {
     $rid = "win-$currentArch"
     $otherRid = if ($currentArch -eq "arm64") { "win-x64" } else { "win-arm64" }
+    $platformProp = if ($currentArch -eq "arm64") { "ARM64" } else { "x64" }
     $expectedMachine = if ($currentArch -eq "arm64") { 0xAA64 } else { 0x8664 }
     $archSuffix = if ($currentArch -eq "arm64") { "-arm64" } else { "" }
 
-    $PortableDirName = "BiliTouch-便携版$archSuffix"
-    $InstallerDirName = "BiliTouch-安装器-files$archSuffix"
+    $PortableDirName = "BiliTouch-v04-便携版$archSuffix"
+    $InstallerDirName = "BiliTouch-v04-files$archSuffix"
     $PortableDir = Join-Path $Out $PortableDirName
     $InstallerDir = Join-Path $Out $InstallerDirName
 
     Write-Host ""
-    Write-Host "================ 构建目标: $rid (v$Version) ================"
+    Write-Host "================ 构建目标: $rid (WinUI 3 v$Version) ================"
 
-    # 两个产物目录必须先清空，防止旧 .NET 或旧架构原生库残留
     foreach ($dir in @($PortableDir, $InstallerDir)) {
         $resolved = [IO.Path]::GetFullPath($dir)
         $publishRoot = [IO.Path]::GetFullPath($Out)
@@ -106,46 +103,51 @@ foreach ($currentArch in $targetArchs) {
         if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
     }
 
-    Write-Host "== 1/5 [$rid] 便携版(自包含 + 压缩) =="
-    dotnet publish $CsprojPath -c $Configuration -p:Optimize=true -p:Version=$Version -r $rid `
-        --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
-        -o $PortableDir
-    if ($LASTEXITCODE -ne 0) { throw "[$rid] 便携版发布失败" }
+    if (-not $SkipPortable) {
+        Write-Host "== 1/5 [$rid] 便携版(自包含 .NET 10 + WinAppSDK + libmpv) =="
+        dotnet publish $CsprojPath -c $Configuration -p:Platform=$platformProp -p:Optimize=true -p:Version=$Version `
+            -r $rid --self-contained true -p:PublishSingleFile=false -o $PortableDir
+        if ($LASTEXITCODE -ne 0) { throw "[$rid] 便携版发布失败" }
+        Trim-UnusedLocales $PortableDir
+    }
 
-    Write-Host "== 2/5 [$rid] 安装器载荷(依赖 .NET 10+ 桌面运行时) =="
-    dotnet publish $CsprojPath -c $Configuration -p:Optimize=true -p:Version=$Version -r $rid `
-        --self-contained false -p:PublishSingleFile=false `
-        -o $InstallerDir
+    Write-Host "== 2/5 [$rid] 安装器载荷(框架依赖 .NET 10 + 自包含 WinAppSDK + libmpv) =="
+    dotnet publish $CsprojPath -c $Configuration -p:Platform=$platformProp -p:Optimize=true -p:Version=$Version `
+        -r $rid --self-contained false -p:PublishSingleFile=false -o $InstallerDir
     if ($LASTEXITCODE -ne 0) { throw "[$rid] 安装器载荷发布失败" }
+    Trim-UnusedLocales $InstallerDir
 
-    Write-Host "== 3/5 [$rid] 校验原生播放依赖、PE 架构头与 WPF 原生库版本 =="
-    foreach ($payload in @($PortableDir, $InstallerDir)) {
-        foreach ($required in @('libvlc.dll','libvlccore.dll','plugins\demux\libmp4_plugin.dll','plugins\codec\libavcodec_plugin.dll')) {
-            if (!(Test-Path -LiteralPath (Join-Path $payload "libvlc\$rid\$required"))) {
-                throw "发布包缺少原生播放依赖: $payload / libvlc\$rid\$required"
+    Write-Host "== 3/5 [$rid] 校验 libmpv 原生库、WinAppSDK 自包含载荷与 PE 架构头 =="
+    $payloadsToCheck = if ($SkipPortable) { @($InstallerDir) } else { @($PortableDir, $InstallerDir) }
+    foreach ($payload in $payloadsToCheck) {
+        $mpvPath = Join-Path $payload "libmpv\$rid\libmpv-2.dll"
+        if (!(Test-Path -LiteralPath $mpvPath)) {
+            throw "发布包缺少原生播放引擎: $mpvPath"
+        }
+        if (Test-Path -LiteralPath (Join-Path $payload "libmpv\$otherRid")) {
+            throw "发布包混入了跨架构 libmpv 目录: $payload / libmpv\$otherRid"
+        }
+        $winuiDll = Join-Path $payload "Microsoft.ui.xaml.dll"
+        if (!(Test-Path -LiteralPath $winuiDll)) {
+            throw "发布包缺少自包含 Windows App SDK 核心库: $winuiDll"
+        }
+        foreach ($requiredAsset in @(
+            'Assets\app.ico',
+            'Assets\Skins\StarParty\head_bg.png',
+            'Assets\Skins\PhantomBladeZero\HomeLogo.xaml',
+            'Assets\Skins\HonkaiStarRail\head_bg.jpg',
+            'Assets\Audio\PhantomBladeZero\like.wav'
+        )) {
+            if (!(Test-Path -LiteralPath (Join-Path $payload $requiredAsset))) {
+                throw "发布包缺少必需资源文件: $payload / $requiredAsset"
             }
         }
-        if (Test-Path -LiteralPath (Join-Path $payload "libvlc\$otherRid")) {
-            throw "发布包混入了跨架构 LibVLC 目录: $payload / libvlc\$otherRid"
-        }
-        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), (Join-Path $payload "libvlc\$rid\libvlc.dll"))) {
+        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), $mpvPath, $winuiDll)) {
             $machine = Get-PeMachine $bin
             if ($machine -ne $expectedMachine) {
                 throw ("PE 架构不匹配: $bin 期望 0x{0:X4}，实际 0x{1:X4}" -f $expectedMachine, $machine)
             }
         }
-    }
-
-    $wpfNative = @("wpfgfx_cor3.dll", "PresentationNative_cor3.dll", "PenImc_cor3.dll")
-    foreach ($dll in Get-ChildItem (Join-Path $PortableDir "*_cor3.dll") | Where-Object { $_.Name -in $wpfNative }) {
-        $major = 0
-        if ($dll.VersionInfo.FileVersion -match '^\s*(\d+)') { $major = [int]$Matches[1] }
-        if ($major -ne $expectedMajor) {
-            $msg = "[$rid] 便携版里 $($dll.Name) 是 $($dll.VersionInfo.FileVersion), 与 $tfm 不符 —— " +
-                   "输出目录混进了旧 .NET 的残留, 这种包发出去会启动即报 EntryPointNotFoundException。"
-            throw $msg
-        }
-        Write-Host ("  [{0}] {1,-28} {2}" -f $rid, $dll.Name, $dll.VersionInfo.FileVersion)
     }
 
     Write-Host "== 4/5 [$rid] 提回 Medium 完整性 =="
@@ -155,13 +157,15 @@ foreach ($currentArch in $targetArchs) {
     $zipName = "BiliTouch-$Version-portable$archSuffix.zip"
     $setupName = "BiliTouch-$Version-setup$archSuffix.exe"
     $zip = Join-Path $Out $zipName
-    if (Test-Path $zip) { Remove-Item $zip }
-    Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $zip
+    if (-not $SkipPortable) {
+        if (Test-Path $zip) { Remove-Item $zip }
+        Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $zip
+    }
 
     $setupStage = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('BiliTouch-build\' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $setupStage -Force | Out-Null
     try {
-        & $iscc ("/DMySourceDir=" + $InstallerDir) ("/DMyAppVersion=" + $Version) ("/DMyFileVersion=" + $fileVersion) ("/DMyArch=" + $currentArch) ("/O" + $setupStage) (Join-Path $Root 'Publish\installer.iss')
+        & $iscc ("/DMySourceDir=" + $InstallerDir) ("/DMyAppVersion=" + $Version) ("/DMyFileVersion=" + $fileVersion) ("/DMyArch=" + $currentArch) ("/DMyAppExeName=BiliTouch.exe") ("/O" + $setupStage) (Join-Path $Root 'Publish\installer-v04.iss')
         if ($LASTEXITCODE -ne 0) { throw "[$rid] $setupName 编译失败" }
         Copy-Item -LiteralPath (Join-Path $setupStage $setupName) -Destination $Out -Force
     } finally {
@@ -169,19 +173,20 @@ foreach ($currentArch in $targetArchs) {
         if (Test-Path -LiteralPath $stagedSetup) { Remove-Item -LiteralPath $stagedSetup -Force }
         if (!(Get-ChildItem -LiteralPath $setupStage -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $setupStage }
     }
+
     if (-not $KeepStaging) {
         foreach ($stageDir in @($PortableDir, $InstallerDir)) {
             if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
         }
     }
-    $deliverables += [PSCustomObject]@{ Arch = $currentArch; Setup = (Join-Path $Out $setupName); Zip = $zip }
+    $deliverables += [PSCustomObject]@{ Arch = $currentArch; Setup = (Join-Path $Out $setupName); Zip = $(if ($SkipPortable) { "(跳过)" } else { $zip }) }
 }
 
 Write-Host ""
-Write-Host "完成（双架构产物清单）:"
+Write-Host "完成（v$Version 双架构产物清单）:"
 foreach ($item in $deliverables) {
-    Write-Host "  [$($item.Arch)] 安装器     : $($item.Setup)"
-    Write-Host "  [$($item.Arch)] 便携版 zip : $($item.Zip)"
+    $setupInfo = Get-Item $item.Setup
+    $sha = (Get-FileHash $item.Setup -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host ("  [{0}] 安装器     : {1} ({2:F1} MB, sha256={3})" -f $item.Arch, $item.Setup, ($setupInfo.Length / 1MB), $sha.Substring(0, 16))
+    Write-Host ("  [{0}] 便携版 zip : {1}" -f $item.Arch, $item.Zip)
 }
-
-# GitHub Release 同步上传 x64 与 ARM64 两份 setup.exe；便携包留作本机构建产物。参见 Publish/RELEASE_POLICY.md。

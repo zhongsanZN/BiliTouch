@@ -19,6 +19,9 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--setup", type=Path, required=True, help="Path to BiliTouch-<version>-setup.exe (x64)")
     parser.add_argument("--setup-arm64", type=Path, default=None, help="Path to BiliTouch-<version>-setup-arm64.exe (ARM64); defaults to sibling of --setup")
+    parser.add_argument("--include-portable", action="store_true", help="Also upload x64 and ARM64 portable zip builds")
+    parser.add_argument("--portable", type=Path, default=None, help="Path to BiliTouch-<version>-portable.zip (x64)")
+    parser.add_argument("--portable-arm64", type=Path, default=None, help="Path to BiliTouch-<version>-portable-arm64.zip (ARM64)")
     parser.add_argument("--notes", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?", args.version):
@@ -35,6 +38,17 @@ def main():
         (expected_x64, args.setup),
         (expected_arm64, setup_arm64),
     ]
+    if args.include_portable or args.portable or args.portable_arm64:
+        expected_port_x64 = f"BiliTouch-{args.version}-portable.zip"
+        expected_port_arm64 = f"BiliTouch-{args.version}-portable-arm64.zip"
+        port_x64 = args.portable or args.setup.with_name(expected_port_x64)
+        port_arm64 = args.portable_arm64 or args.setup.with_name(expected_port_arm64)
+        if port_x64.name != expected_port_x64 or not port_x64.is_file():
+            parser.error(f"x64 portable zip must be named {expected_port_x64} and exist at {port_x64}")
+        if port_arm64.name != expected_port_arm64 or not port_arm64.is_file():
+            parser.error(f"ARM64 portable zip must be named {expected_port_arm64} and exist at {port_arm64}")
+        upload_plan.append((expected_port_x64, port_x64))
+        upload_plan.append((expected_port_arm64, port_arm64))
     notes = args.notes.read_text(encoding="utf-8-sig").strip()
     is_recommended = "推荐更新" in notes
     release_title = f"BiliTouch {args.version} · 推荐更新" if is_recommended else f"BiliTouch {args.version}"
@@ -44,8 +58,12 @@ def main():
         raise RuntimeError("Refusing to publish to an unexpected repository")
     tag = "v" + args.version
     subprocess.run(["git", "rev-parse", "--verify", "refs/tags/" + tag], cwd=root, check=True, capture_output=True)
-    has_source = subprocess.run(["git", "cat-file", "-e", f"{tag}:BiliTouch/BiliTouch.csproj"],
-                                cwd=root, capture_output=True).returncode == 0
+    has_source = (
+        subprocess.run(["git", "cat-file", "-e", f"{tag}:BiliTouch.WinUI/BiliTouch.WinUI.csproj"],
+                       cwd=root, capture_output=True).returncode == 0
+        or subprocess.run(["git", "cat-file", "-e", f"{tag}:BiliTouch/BiliTouch.csproj"],
+                          cwd=root, capture_output=True).returncode == 0
+    )
     credential = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", cwd=root,
                                 text=True, capture_output=True, check=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"})
     fields = dict(line.split("=", 1) for line in credential.stdout.splitlines() if "=" in line)
@@ -114,8 +132,9 @@ def main():
     release = request(release["url"], {"name": release_title, "body": body, "draft": False, "prerelease": False,
                                       "make_latest": "true" if has_source else "false"}, "PATCH")
     remaining = request(release["assets_url"])
-    if sorted(asset["name"] for asset in remaining) != sorted([expected_x64, expected_arm64]):
-        raise RuntimeError("Release must contain exactly the x64 and ARM64 uploaded installers")
+    expected_names = [name for name, _ in upload_plan]
+    if sorted(asset["name"] for asset in remaining) != sorted(expected_names):
+        raise RuntimeError(f"Release assets mismatch: expected {expected_names}")
     print(release["html_url"])
 
 

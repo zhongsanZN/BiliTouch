@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="BiliTouch.WinUI.Pages.UserSpacePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Background="Transparent">
+
+    <Grid SizeChanged="OnRootSizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="44" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- UP 信息头卡 -->
+        <Border Grid.Row="0" Margin="24,4,24,10" Padding="20,16" CornerRadius="14"
+                Background="{StaticResource BiliCardBackgroundBrush}"
+                BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+            <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="68" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border Width="68" Height="68" CornerRadius="34" Background="{StaticResource BiliPlaceholderBrush}">
+                    <Grid>
+                        <FontIcon Glyph="&#xE77B;" FontSize="26" Foreground="{StaticResource BiliTextTertiaryBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Image x:Name="AvatarImg" Stretch="UniformToFill" />
+                    </Grid>
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock x:Name="NameText" FontSize="20" FontWeight="Bold" />
+                        <Border x:Name="LevelBadge" Visibility="Collapsed" CornerRadius="4" Padding="6,2"
+                                Background="{StaticResource BiliLevelBadgeBrush}" VerticalAlignment="Center">
+                            <TextBlock x:Name="LevelText" FontSize="11" FontWeight="Bold" Foreground="White" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock x:Name="SignText" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                    <StackPanel Orientation="Horizontal" Spacing="18" Margin="0,2,0,0">
+                        <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="Auto" Padding="0" Click="OnFollowingClick">
+                            <TextBlock x:Name="FollowingText" FontSize="13" FontWeight="Bold" />
+                        </Button>
+                        <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="Auto" Padding="0" Click="OnFollowersClick">
+                            <TextBlock x:Name="FollowerText" FontSize="13" FontWeight="Bold" />
+                        </Button>
+                    </StackPanel>
+                </StackPanel>
+                <Button x:Name="FollowBtn" Grid.Column="2" Content="+ 关注" Style="{StaticResource BiliAccentButtonStyle}" VerticalAlignment="Center" Click="OnToggleFollowClick" />
+            </Grid>
+        </Border>
+
+        <!-- 投稿 / 动态 下划线标签 + 全站统一 20x3 弹簧粉条 -->
+        <Grid x:Name="TabBarHost" Grid.Row="1" Margin="24,0,24,0" HorizontalAlignment="Left">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+                <RadioButton x:Name="TabVideos" Content="投稿视频" Tag="0" GroupName="SpaceTabs" Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabDynamics" Content="动态" Tag="1" GroupName="SpaceTabs" Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+            </StackPanel>
+            <Border x:Name="TabIndicator" Width="20" Height="3" CornerRadius="1.5"
+                    Background="{StaticResource BiliAccentBrush}"
+                    HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,5" IsHitTestVisible="False" />
+        </Grid>
+
+        <!-- 双视图触控跟手横滑宿主 -->
+        <Grid x:Name="PanesHost" Grid.Row="2">
+            <controls:VideoWallControl x:Name="VideosWall" />
+            <ScrollViewer x:Name="DynamicsScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="780" Padding="24,8,24,96">
+                    <ItemsRepeater x:Name="DynamicsRepeater">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Orientation="Vertical" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate>
+                                <controls:DynamicCardControl />
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Page>

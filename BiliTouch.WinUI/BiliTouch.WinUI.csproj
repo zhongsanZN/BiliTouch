@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <RootNamespace>BiliTouch.WinUI</RootNamespace>
+    <AssemblyName>BiliTouch</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\BiliTouch\Assets\app.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TieredCompilation>true</TieredCompilation>
+    <TieredPGO>true</TieredPGO>
+    <RollForward>Major</RollForward>
+    <Version>0.4.0</Version>
+    <Product>BiliTouch</Product>
+    <Authors>中三</Authors>
+    <IsArm64Target>false</IsArm64Target>
+    <IsArm64Target Condition="'$(RuntimeIdentifier)' == 'win-arm64' OR '$(Platform)' == 'ARM64'">true</IsArm64Target>
+    <PlatformTarget Condition="'$(IsArm64Target)' != 'true'">x64</PlatformTarget>
+    <PlatformTarget Condition="'$(IsArm64Target)' == 'true'">ARM64</PlatformTarget>
+    <_MpvRid Condition="'$(IsArm64Target)' != 'true'">win-x64</_MpvRid>
+    <_MpvRid Condition="'$(IsArm64Target)' == 'true'">win-arm64</_MpvRid>
+    <_MpvNativeDll>..\..\.tools\libmpv\$(_MpvRid)\libmpv-2.dll</_MpvNativeDll>
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BiliTouch.Core\BiliTouch.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\BiliTouch\Assets\app.png" Link="Assets\app.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\app.ico" Link="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\**\*.png" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\**\*.jpg" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\PhantomBladeZero\HomeLogo.xaml" Link="Assets\Skins\PhantomBladeZero\HomeLogo.xaml" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Audio\**\*.wav" Link="Assets\Audio\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(_MpvNativeDll)" Condition="Exists('$(_MpvNativeDll)')" Link="libmpv\$(_MpvRid)\libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 发布裁剪：移除未使用的 WindowsAppSDK AI/ML 巨型库（onnxruntime 20MB / DirectML 18MB / AI 投影）与非中英语言目录，体积立减 ~42MB -->
+  <Target Name="TrimUnusedWinAppSdkOnPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_UnusedAiFiles Include="$(PublishDir)onnxruntime*.dll" />
+      <_UnusedAiFiles Include="$(PublishDir)DirectML.dll" />
+      <_UnusedAiFiles Include="$(PublishDir)Microsoft.Windows.AI*.dll" />
+      <_UnusedAiFiles Include="$(PublishDir)Microsoft.Windows.AI*.winmd" />
+      <_UnusedAiFiles Include="$(PublishDir)Microsoft.Windows.Widgets*.dll" />
+      <_UnusedAiFiles Include="$(PublishDir)Microsoft.Windows.AppNotifications*.dll" />
+      <_UnusedAiFiles Include="$(PublishDir)Microsoft.Windows.PushNotifications*.dll" />
+    </ItemGroup>
+    <Delete Files="@(_UnusedAiFiles)" ContinueOnError="true" />
+  </Target>
+
+</Project>

@@ -1,0 +1,1058 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+using BiliTouch.Models;
+using BiliTouch.Services;
+using BiliTouch.Utils;
+using BiliTouch.WinUI.Controls;
+using BiliTouch.WinUI.Helpers;
+using BiliTouch.WinUI.Helpers.Touch;
+using BiliTouch.WinUI.Services;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+
+namespace BiliTouch.WinUI.Pages;
+
+/// <summary>
+/// 1:1 复刻原版 WPF Views/Pages/HomePage.xaml/.cs：
+/// 68+44=112px 顶栏、分时段问候语、居中可展开双框搜索卡（搜索建议/两列热搜/WrapPanel 历史）、
+/// 5 下划线标签 + 20x3 滑动下划线、右上方双皮肤图标按钮、影之刃零书法 Logo、4 视频墙 + 3:4 追番海报墙。
+/// </summary>
+public sealed partial class HomePage : Page
+{
+    private const double SearchBoxW = 440;
+    private const double SearchCardW = 520;
+    private const double BackToTopThreshold = 400;
+    private const int HistoryCollapsedLimit = 8;
+    private const double BangumiTextAreaHeight = 52;
+    private const double CardVerticalMargin = 20;
+
+    private static readonly Random GreetRand = new();
+
+    private int _activeTab;
+    private readonly bool[] _tabLoaded = new bool[5];
+    private int _popularPage = 1;
+    private bool _popularHasMore = true;
+    private int _livePage = 1;
+    private int _bangumiPage = 1;
+    private bool _bangumiLoadingMore;
+    private bool _bangumiHasMore = true;
+
+    private bool _searchOpen;
+    private bool _searchFocused;
+    private bool _hotLoaded;
+    private bool _hotLoading;
+    private bool _historyExpanded;
+    private List<HotSearchItem> _hotItems = new();
+    private CancellationTokenSource? _suggestCts;
+
+    private int _bangumiCols;
+    private double _bangumiCoverHeight = 280;
+    private readonly HashSet<BangumiCardControl> _realizedBangumiCards = new();
+
+    private readonly ObservableCollection<BangumiItem> _myBangumi = new();
+    private readonly ObservableCollection<BangumiItem> _bangumiRecommend = new();
+    private WinUiHorizontalSwipe? _tabSwipe;
+    private WinUiModuleGestures? _moduleGestures;
+
+    public event Action<FrameworkElement?>? PartitionToggleRequested;
+    public WinUiHorizontalSwipe? SwipeHostController => _tabSwipe;
+    public FrameworkElement SearchInputElement => SearchInputHost;
+    public FrameworkElement PartitionButtonElement => HomePartitionButton;
+    public VideoItem? FirstRecommendVideo => RecommendWall.VisibleItems.FirstOrDefault();
+    public System.Collections.Generic.IReadOnlyList<VideoItem> RecommendSnapshot => RecommendWall.VisibleItems.ToList();
+
+    public HomePage()
+    {
+        InitializeComponent();
+
+        MyBangumiRepeater.ItemsSource = _myBangumi;
+        BangumiRecommendRepeater.ItemsSource = _bangumiRecommend;
+        MyBangumiRepeater.ElementPrepared += OnBangumiElementPrepared;
+        MyBangumiRepeater.ElementClearing += OnBangumiElementClearing;
+        BangumiRecommendRepeater.ElementPrepared += OnBangumiElementPrepared;
+        BangumiRecommendRepeater.ElementClearing += OnBangumiElementClearing;
+
+        RecommendWall.LoadMoreRequested += () => _ = LoadRecommendAsync(reset: false);
+        RecommendWall.RetryRequested += () => _ = LoadRecommendAsync(reset: true);
+        RecommendWall.ScrollOffsetChanged += offset => { if (_activeTab == 0) UpdateBackToTop(offset); };
+
+        PopularWall.LoadMoreRequested += () => _ = LoadPopularAsync(reset: false);
+        PopularWall.RetryRequested += () => _ = LoadPopularAsync(reset: true);
+        PopularWall.ScrollOffsetChanged += offset => { if (_activeTab == 1) UpdateBackToTop(offset); };
+
+        RankingWall.RetryRequested += () => _ = LoadRankingAsync();
+        RankingWall.ScrollOffsetChanged += offset => { if (_activeTab == 2) UpdateBackToTop(offset); };
+
+        LiveWall.LoadMoreRequested += () => _ = LoadLiveAsync(reset: false);
+        LiveWall.RetryRequested += () => _ = LoadLiveAsync(reset: true);
+        LiveWall.ScrollOffsetChanged += offset => { if (_activeTab == 3) UpdateBackToTop(offset); };
+
+        BtnTop.Translation = new Vector3(0, 0, 12);
+
+        // 全站触控手势核心：5 标签页跟手横滑 + 精密触控板双指切页 + 顶部下拉刷新
+        _tabSwipe = WinUiHorizontalSwipe.Install(
+            TabHost,
+            new UIElement[] { RecommendWall, PopularWall, RankingWall, LiveWall, BangumiScroll },
+            () => _activeTab,
+            SelectTab,
+            TabsRow,
+            OnTabSwipeProgress);
+
+        _moduleGestures = WinUiModuleGestures.Install(
+            this,
+            TabHost,
+            ActiveScrollViewer,
+            RefreshAndScrollTopAsync);
+
+        RefreshGreeting();
+        RecommendTab.IsChecked = true;
+
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        SizeChanged += OnHomeSizeChanged;
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        WinUiThemeManager.SkinChanged -= UpdateSkinVisuals;
+        WinUiThemeManager.SkinChanged += UpdateSkinVisuals;
+        WinUiThemeManager.ThemeChanged -= UpdateSkinVisuals;
+        WinUiThemeManager.ThemeChanged += UpdateSkinVisuals;
+        WinUiResponsive.PostureChanged -= OnPostureChanged;
+        WinUiResponsive.PostureChanged += OnPostureChanged;
+        CoreSvc.SearchHistory.Changed -= OnSearchHistoryChanged;
+        CoreSvc.SearchHistory.Changed += OnSearchHistoryChanged;
+        CoreSvc.Settings.LayoutChanged -= OnLayoutSettingsChanged;
+        CoreSvc.Settings.LayoutChanged += OnLayoutSettingsChanged;
+
+        RefreshGreeting();
+        UpdateSkinVisuals();
+        RelayoutSearchCard();
+        RebuildSearchHistoryChips();
+        MoveTabIndicator(animate: false);
+
+        if (!_tabLoaded[0])
+        {
+            _tabLoaded[0] = true;
+            await LoadRecommendAsync(reset: true);
+        }
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        WinUiThemeManager.SkinChanged -= UpdateSkinVisuals;
+        WinUiThemeManager.ThemeChanged -= UpdateSkinVisuals;
+        WinUiResponsive.PostureChanged -= OnPostureChanged;
+        CoreSvc.SearchHistory.Changed -= OnSearchHistoryChanged;
+        CoreSvc.Settings.LayoutChanged -= OnLayoutSettingsChanged;
+    }
+
+    private void OnHomeSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        RelayoutSearchCard();
+        MoveTabIndicator(animate: false);
+    }
+
+    private void OnPostureChanged() =>
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            RelayoutSearchCard();
+            RefreshMetrics();
+        });
+
+    private void OnLayoutSettingsChanged() =>
+        DispatcherQueue.TryEnqueue(RefreshMetrics);
+
+    private void OnSearchHistoryChanged() =>
+        DispatcherQueue.TryEnqueue(RebuildSearchHistoryChips);
+
+    public void RefreshMetrics()
+    {
+        RecommendWall.RefreshLayoutMetrics();
+        PopularWall.RefreshLayoutMetrics();
+        RankingWall.RefreshLayoutMetrics();
+        LiveWall.RefreshLayoutMetrics();
+        UpdateBangumiGridColumns(BangumiScroll.ActualWidth);
+        RelayoutSearchCard();
+        MoveTabIndicator(animate: false);
+    }
+
+    private void UpdateSkinVisuals()
+    {
+        PhantomHomeLogo.UpdateVisibilityAndInvalidate();
+
+        // 1:1 复刻 WPF HomePartitionButton 触发器：
+        // 开启皮肤时按钮背景变透明；星引擎派对下图标放大到 42x42，默认/影之刃零为 20x20
+        var skinOn = WinUiThemeManager.IsSkinEnabled;
+        HomePartitionButton.Background = skinOn
+            ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            : Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+
+        var puzzleSize = WinUiThemeManager.IsStarParty ? 42.0 : 20.0;
+        PartitionIcon.Width = puzzleSize;
+        PartitionIcon.Height = puzzleSize;
+        PartitionIcon.Refresh();
+        RefreshSkinGlyph.Refresh();
+    }
+
+    // ---- 分时段问候语（1:1 复刻 HomeViewModel.RefreshGreeting） ----
+
+    private void RefreshGreeting()
+    {
+        var hour = DateTime.Now.Hour;
+        string text;
+        string[] faces;
+        if (hour is >= 5 and < 11)
+        {
+            text = "早上好";
+            faces = ["(｡･ω･｡)", "(＾▽＾)", "(・ω・)"];
+        }
+        else if (hour is >= 11 and < 13)
+        {
+            text = "中午好";
+            faces = ["(￣▽￣)", "(＾ω＾)", "(・ω・)"];
+        }
+        else if (hour is >= 13 and < 18)
+        {
+            text = "下午好";
+            faces = ["(´・ω・`)", "(・ω・)ノ", "(￣ω￣)"];
+        }
+        else if (hour is >= 18 and < 23)
+        {
+            text = "晚上好";
+            faces = ["(￣▽￣)ノ", "(・ω・)ﾉ", "(＾▽＾)"];
+        }
+        else
+        {
+            text = "夜深了";
+            faces = ["(。-ω-)zzz", "(-ω-)zZ", "(´-ω-`)"];
+        }
+
+        GreetingText.Text = text;
+        GreetingFaceText.Text = faces[GreetRand.Next(faces.Length)];
+    }
+
+    // ---- 标签切换与 20x3 滑动下划线 ----
+
+    private void OnTabChecked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton rb && int.TryParse(rb.Tag?.ToString(), out var idx))
+            SelectTab(idx);
+    }
+
+    public void SelectTab(int index)
+    {
+        _activeTab = Math.Clamp(index, 0, 4);
+        CloseSearchOverlay();
+
+        RadioButton[] tabs = [RecommendTab, PopularTab, RankingTab, LiveTab, BangumiTab];
+        if (tabs[_activeTab].IsChecked != true)
+            tabs[_activeTab].IsChecked = true;
+
+        RecommendWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PopularWall.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+        RankingWall.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
+        LiveWall.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
+        BangumiScroll.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
+        _tabSwipe?.SyncSelectedIndex(_activeTab);
+
+        MoveTabIndicator(animate: true);
+        UpdateBackToTop(ActiveScrollOffset());
+
+        if (_activeTab == 4)
+            UpdateBangumiGridColumns(BangumiScroll.ActualWidth);
+
+        if (!_tabLoaded[_activeTab])
+        {
+            _tabLoaded[_activeTab] = true;
+            _ = RefreshActiveTabAsync();
+        }
+    }
+
+    public async Task EnsureTabLoadedForAuditAsync(int tabIndex)
+    {
+        if (tabIndex is < 0 or > 4 || _tabLoaded[tabIndex]) return;
+        _tabLoaded[tabIndex] = true;
+        var prev = _activeTab;
+        _activeTab = tabIndex;
+        try { await RefreshActiveTabAsync(); }
+        finally { _activeTab = prev; }
+    }
+
+    public void PreviewTabSwipeForAudit(double pagePosition) => _tabSwipe?.PreviewOffsetForAudit(pagePosition);
+    public void ResetTabSwipeForAudit() => _tabSwipe?.SyncSelectedIndex(_activeTab, animate: false);
+
+    private void MoveTabIndicator(bool animate)
+    {
+        RadioButton[] tabs = [RecommendTab, PopularTab, RankingTab, LiveTab, BangumiTab];
+        var target = tabs[Math.Clamp(_activeTab, 0, tabs.Length - 1)];
+        target.UpdateLayout();
+        WinUiTabIndicator.MoveToTab(TabIndicator, target, TabsRow, animate);
+    }
+
+    private void OnTabSwipeProgress(int fromIdx, int toIdx, double fraction)
+    {
+        if (fraction > 0.08 && toIdx is >= 0 and <= 4 && !_tabLoaded[toIdx])
+        {
+            _tabLoaded[toIdx] = true;
+            _ = toIdx switch
+            {
+                0 => LoadRecommendAsync(reset: true),
+                1 => LoadPopularAsync(reset: true),
+                2 => LoadRankingAsync(),
+                3 => LoadLiveAsync(reset: true),
+                _ => LoadBangumiAsync(reset: true)
+            };
+        }
+        RadioButton[] tabs = [RecommendTab, PopularTab, RankingTab, LiveTab, BangumiTab];
+        if (fromIdx < 0 || fromIdx >= tabs.Length || toIdx < 0 || toIdx >= tabs.Length) return;
+        WinUiTabIndicator.TrackSwipe(TabIndicator, tabs[fromIdx], tabs[toIdx], TabsRow, fraction);
+    }
+
+    private ScrollViewer? ActiveScrollViewer() => _activeTab switch
+    {
+        0 => RecommendWall.InnerScrollViewer,
+        1 => PopularWall.InnerScrollViewer,
+        2 => RankingWall.InnerScrollViewer,
+        3 => LiveWall.InnerScrollViewer,
+        _ => BangumiScroll
+    };
+
+    public void ScrollToTopOrRefresh()
+    {
+        if (ActiveScrollOffset() > 8) OnBackToTopClick(this, new RoutedEventArgs());
+        else _ = RefreshAndScrollTopAsync();
+    }
+
+    private double ActiveScrollOffset() => _activeTab switch
+    {
+        0 => RecommendWall.VerticalOffset,
+        1 => PopularWall.VerticalOffset,
+        2 => RankingWall.VerticalOffset,
+        3 => LiveWall.VerticalOffset,
+        _ => BangumiScroll.VerticalOffset
+    };
+
+    private void UpdateBackToTop(double offset)
+    {
+        var show = offset > BackToTopThreshold;
+        BtnTop.Opacity = show ? 1.0 : 0.0;
+        BtnTop.IsHitTestVisible = show;
+    }
+
+    private void OnBackToTopClick(object sender, RoutedEventArgs e)
+    {
+        switch (_activeTab)
+        {
+            case 0: RecommendWall.ScrollToTop(); break;
+            case 1: PopularWall.ScrollToTop(); break;
+            case 2: RankingWall.ScrollToTop(); break;
+            case 3: LiveWall.ScrollToTop(); break;
+            default: BangumiScroll.ChangeView(null, 0, null); break;
+        }
+    }
+
+    private void OnRefreshClick(object sender, RoutedEventArgs e) => _ = RefreshAndScrollTopAsync();
+    private void OnPartitionClick(object sender, RoutedEventArgs e) => PartitionToggleRequested?.Invoke(HomePartitionButton);
+
+    private async Task RefreshAndScrollTopAsync()
+    {
+        await RefreshActiveTabAsync();
+        OnBackToTopClick(this, new RoutedEventArgs());
+    }
+
+    public Task RefreshActiveTabAsync() => _activeTab switch
+    {
+        0 => LoadRecommendAsync(reset: true),
+        1 => LoadPopularAsync(reset: true),
+        2 => LoadRankingAsync(),
+        3 => LoadLiveAsync(reset: true),
+        _ => LoadBangumiAsync(reset: true)
+    };
+
+    // ---- 5 个标签页数据拉取 ----
+
+    private async Task LoadRecommendAsync(bool reset)
+    {
+        if (reset) RecommendWall.ShowLoading("加载中…");
+        else RecommendWall.SetLoadingMore(true);
+
+        var (ok, err, items) = await CoreSvc.Api.GetRecommendAsync(reset: reset);
+        RecommendWall.SetLoadingMore(false);
+
+        if (!ok || items == null || items.Count == 0)
+        {
+            if (reset)
+                RecommendWall.ShowErrorBanner(err ?? "加载失败，请重试", "重试", false, () => _ = LoadRecommendAsync(reset: true));
+            return;
+        }
+
+        if (reset) RecommendWall.SetItems(items);
+        else RecommendWall.AppendItems(items);
+    }
+
+    private async Task LoadPopularAsync(bool reset)
+    {
+        if (!reset && !_popularHasMore) return;
+
+        if (reset)
+        {
+            _popularPage = 1;
+            _popularHasMore = true;
+            PopularWall.ShowLoading("加载中…");
+        }
+        else
+        {
+            PopularWall.SetLoadingMore(true);
+        }
+
+        var (ok, err, items) = await CoreSvc.Api.GetPopularAsync(_popularPage);
+        PopularWall.SetLoadingMore(false);
+
+        if (!ok || items == null || items.Count == 0)
+        {
+            if (reset)
+                PopularWall.ShowErrorBanner(err ?? "热门视频加载失败", "重试", false, () => _ = LoadPopularAsync(reset: true));
+            else
+            {
+                _popularHasMore = false;
+                PopularWall.SetLoadingMore(false, "已经到底啦");
+            }
+            return;
+        }
+
+        _popularPage++;
+        if (items.Count < 20)
+        {
+            _popularHasMore = false;
+            PopularWall.SetLoadingMore(false, "已经到底啦");
+        }
+
+        if (reset) PopularWall.SetItems(items);
+        else PopularWall.AppendItems(items);
+    }
+
+    private async Task LoadRankingAsync()
+    {
+        RankingWall.ShowLoading("加载中…");
+        var (ok, err, items) = await CoreSvc.Api.GetRegionRankAsync(0);
+        if (!ok || items == null || items.Count == 0)
+        {
+            RankingWall.ShowErrorBanner(
+                err ?? "排行榜接口暂时受限，可打开网页版查看",
+                "打开网页版排行榜",
+                accentAction: true,
+                onAction: () => AppShell.OpenBrowser("https://www.bilibili.com/v/popular/rank/all", "排行榜 - 网页版"));
+            return;
+        }
+        RankingWall.SetItems(items);
+    }
+
+    private async Task LoadLiveAsync(bool reset)
+    {
+        if (reset)
+        {
+            _livePage = 1;
+            LiveWall.ShowLoading("加载中…");
+        }
+        else
+        {
+            LiveWall.SetLoadingMore(true);
+        }
+
+        var (ok, err, items) = await CoreSvc.Api.GetLiveListAsync(_livePage);
+        LiveWall.SetLoadingMore(false);
+
+        if (!ok || items == null || items.Count == 0)
+        {
+            if (reset)
+                LiveWall.ShowErrorBanner(err ?? "直播列表加载失败", "重试", false, () => _ = LoadLiveAsync(reset: true));
+            return;
+        }
+
+        _livePage++;
+        if (reset) LiveWall.SetItems(items);
+        else LiveWall.AppendItems(items);
+    }
+
+    // ---- 追番两段 3:4 海报墙 ----
+
+    private void OnBangumiElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is BangumiCardControl card)
+        {
+            _realizedBangumiCards.Add(card);
+            card.CoverHeight = _bangumiCoverHeight;
+        }
+    }
+
+    private void OnBangumiElementClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
+    {
+        if (args.Element is BangumiCardControl card)
+            _realizedBangumiCards.Remove(card);
+    }
+
+    private void OnBangumiSizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateBangumiGridColumns(e.NewSize.Width);
+
+    private void UpdateBangumiGridColumns(double viewportWidth)
+    {
+        if (viewportWidth < 120) return;
+
+        var pad = BangumiInnerStack.Padding;
+        var avail = Math.Max(180.0, viewportWidth - pad.Left - pad.Right);
+        var (cols, slotW, _, coverH) = WinUiCardWall.Compute(avail, _bangumiCols, WinUiResponsive.CurrentPosture, 0.75);
+        _bangumiCols = cols;
+        _bangumiCoverHeight = coverH;
+
+        var slotH = coverH + BangumiTextAreaHeight + CardVerticalMargin;
+        foreach (var layout in new[] { MyBangumiLayout, BangumiRecommendLayout })
+        {
+            layout.MinColumnSpacing = 0;
+            layout.MinRowSpacing = 0;
+            layout.MaximumRowsOrColumns = cols;
+            layout.MinItemWidth = slotW;
+            layout.MinItemHeight = slotH;
+        }
+
+        foreach (var card in _realizedBangumiCards)
+            card.CoverHeight = coverH;
+    }
+
+    private void OnBangumiScrollViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_activeTab == 4) UpdateBackToTop(BangumiScroll.VerticalOffset);
+
+        if (!_bangumiLoadingMore && _bangumiHasMore &&
+            BangumiScroll.ScrollableHeight > 80 &&
+            BangumiScroll.VerticalOffset >= BangumiScroll.ScrollableHeight - 240)
+        {
+            _ = LoadBangumiAsync(reset: false);
+        }
+    }
+
+    private async Task LoadBangumiAsync(bool reset)
+    {
+        if (_bangumiLoadingMore) return;
+        _bangumiLoadingMore = true;
+
+        BangumiLoadingPanel.Visibility = Visibility.Visible;
+        BangumiLoadingRing.IsActive = true;
+        if (reset)
+        {
+            BangumiErrorBanner.Visibility = Visibility.Collapsed;
+            _bangumiPage = 1;
+            _bangumiHasMore = true;
+            _myBangumi.Clear();
+            _bangumiRecommend.Clear();
+        }
+
+        try
+        {
+            if (reset)
+            {
+                if (CoreSvc.Session.HasLogin && long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) && myMid > 0)
+                {
+                    var mine = await CoreSvc.Api.GetMyBangumiAsync(myMid, 1, 20);
+                    if (mine.ok && mine.items != null)
+                        foreach (var it in mine.items) _myBangumi.Add(it);
+
+                    MyBangumiHint.Text = _myBangumi.Count == 0 ? "还没有追番哦，去下面挑几部吧" : "";
+                }
+                else
+                {
+                    MyBangumiHint.Text = "登录后可查看你的追番列表";
+                }
+
+                MyBangumiCountText.Text = _myBangumi.Count > 0 ? $"{_myBangumi.Count}" : "";
+                MyBangumiHint.Visibility = !string.IsNullOrEmpty(MyBangumiHint.Text) ? Visibility.Visible : Visibility.Collapsed;
+                MyBangumiRepeater.Visibility = _myBangumi.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            var rec = await CoreSvc.Api.GetBangumiRecommendAsync(_bangumiPage, 36);
+            if (!rec.ok || rec.items == null || rec.items.Count == 0)
+            {
+                if (reset && _bangumiRecommend.Count == 0)
+                {
+                    BangumiErrorText.Text = rec.err ?? "番剧推荐加载失败";
+                    BangumiErrorBanner.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    _bangumiHasMore = false;
+                }
+                return;
+            }
+
+            // 1:1 复刻 WPF：日番与国创统一合并进「番剧推荐」连续流
+            var seen = new HashSet<long>(_bangumiRecommend.Select(x => x.SeasonId));
+            var added = 0;
+            foreach (var it in rec.items)
+            {
+                if (it.SeasonId > 0 && !seen.Add(it.SeasonId)) continue;
+                _bangumiRecommend.Add(it);
+                added++;
+            }
+
+            if (added == 0) _bangumiHasMore = false;
+            else _bangumiPage++;
+
+            BangumiRecommendCountText.Text = _bangumiRecommend.Count > 0 ? $"{_bangumiRecommend.Count}" : "";
+            BangumiRecommendRepeater.Visibility = _bangumiRecommend.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateBangumiGridColumns(BangumiScroll.ActualWidth);
+        }
+        finally
+        {
+            _bangumiLoadingMore = false;
+            BangumiLoadingRing.IsActive = false;
+            BangumiLoadingPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    // ---- 1:1 顶部居中可展开搜索卡（440 -> 520 + 独立内容框 + 搜索建议 + 两列热搜 + 历史胶囊） ----
+
+    private double EffectiveSearchBoxW()
+    {
+        var w = ActualWidth;
+        if (double.IsNaN(w) || w <= 0) return SearchBoxW;
+        if (WinUiResponsive.CurrentPosture == WinUiLayoutPosture.TabletPortrait)
+            return Math.Clamp(w - 108 - 224, 150, 380);
+        if (w >= 980) return SearchBoxW;
+        return Math.Clamp(w - 280, 170, SearchBoxW);
+    }
+
+    private double EffectiveSearchCardW()
+    {
+        var w = ActualWidth;
+        if (double.IsNaN(w) || w <= 0 || w >= 600) return SearchCardW;
+        return Math.Clamp(w - 32, 260, SearchCardW);
+    }
+
+    private void RelayoutSearchCard()
+    {
+        var tablet = WinUiResponsive.CurrentPosture == WinUiLayoutPosture.TabletPortrait;
+        var narrow = ActualWidth > 0 && ActualWidth < 920;
+        HomeGreetingPanel.Visibility = tablet || narrow ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!_searchOpen)
+        {
+            var boxW = EffectiveSearchBoxW();
+            if (Math.Abs(SearchCard.Width - boxW) > 0.5) SearchCard.Width = boxW;
+            if (tablet)
+            {
+                SearchCard.HorizontalAlignment = HorizontalAlignment.Left;
+                SearchCard.Margin = new Thickness(108, 12, 0, 0);
+            }
+            else
+            {
+                SearchCard.HorizontalAlignment = HorizontalAlignment.Center;
+                SearchCard.Margin = new Thickness(0, 16, 0, 0);
+            }
+        }
+        else
+        {
+            var cardW = EffectiveSearchCardW();
+            if (Math.Abs(SearchCard.Width - cardW) > 0.5) SearchCard.Width = cardW;
+            SearchCard.HorizontalAlignment = HorizontalAlignment.Center;
+            SearchCard.Margin = new Thickness(0, 16, 0, 0);
+        }
+    }
+
+    public async Task OpenSearchOverlayAsync()
+    {
+        if (_searchOpen) return;
+        _searchOpen = true;
+
+        SearchScrim.Visibility = Visibility.Visible;
+        SearchCard.HorizontalAlignment = HorizontalAlignment.Center;
+        SearchCard.Margin = new Thickness(0, 16, 0, 0);
+        SearchCard.Width = EffectiveSearchCardW();
+
+        SearchContentBox.Visibility = Visibility.Visible;
+        SearchContentBox.Opacity = 1;
+        SearchInputRing.Opacity = 1;
+        RefreshSearchPlaceholder();
+        RebuildSearchHistoryChips();
+
+        await EnsureHotSearchLoadedAsync();
+    }
+
+    public void CloseSearchOverlay()
+    {
+        if (!_searchOpen) return;
+        _searchOpen = false;
+        _searchFocused = false;
+
+        SearchScrim.Visibility = Visibility.Collapsed;
+        SearchContentBox.Opacity = 0;
+        SearchContentBox.Visibility = Visibility.Collapsed;
+        SearchInputRing.Opacity = 0;
+        RelayoutSearchCard();
+        RefreshSearchPlaceholder();
+    }
+
+    private void RefreshSearchPlaceholder()
+    {
+        var visible = string.IsNullOrEmpty(SearchKeywordBox.Text) && !_searchFocused && !_searchOpen;
+        SearchPlaceholder.Opacity = visible ? 1.0 : 0.0;
+    }
+
+    private void OnSearchInputPointerEntered(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 1;
+    private void OnSearchInputPointerExited(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 0;
+
+    private void OnSearchInputPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_searchOpen)
+        {
+            _ = OpenSearchOverlayAsync();
+            SearchKeywordBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnSearchKeywordGotFocus(object sender, RoutedEventArgs e)
+    {
+        if (SearchKeywordBox.FocusState != FocusState.Pointer && SearchKeywordBox.FocusState != FocusState.Keyboard && !_searchOpen)
+            return;
+        _searchFocused = true;
+        SearchInputRing.Opacity = 1;
+        RefreshSearchPlaceholder();
+        if (!_searchOpen)
+            _ = OpenSearchOverlayAsync();
+    }
+
+    private void OnSearchKeywordLostFocus(object sender, RoutedEventArgs e)
+    {
+        _searchFocused = false;
+        if (!_searchOpen) SearchInputRing.Opacity = 0;
+        RefreshSearchPlaceholder();
+    }
+
+    private void OnSearchScrimPressed(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+        CloseSearchOverlay();
+    }
+
+    private void OnSearchCardKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape && _searchOpen)
+        {
+            e.Handled = true;
+            CloseSearchOverlay();
+        }
+    }
+
+    private void OnSearchKeywordKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            SubmitSearchText(SearchKeywordBox.Text);
+        }
+        else if (e.Key == VirtualKey.Escape && _searchOpen)
+        {
+            e.Handled = true;
+            CloseSearchOverlay();
+        }
+    }
+
+    private void OnSearchGoClick(object sender, RoutedEventArgs e)
+    {
+        if (!_searchOpen)
+        {
+            _ = OpenSearchOverlayAsync();
+            SearchKeywordBox.Focus(FocusState.Programmatic);
+            return;
+        }
+        SubmitSearchText(SearchKeywordBox.Text);
+    }
+
+    private async void OnSearchKeywordTextChanged(object sender, TextChangedEventArgs e)
+    {
+        RefreshSearchPlaceholder();
+        var text = SearchKeywordBox.Text.Trim();
+        _suggestCts?.Cancel();
+
+        if (string.IsNullOrEmpty(text))
+        {
+            SuggestionsList.Children.Clear();
+            SuggestionsSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _suggestCts = new CancellationTokenSource();
+        var ct = _suggestCts.Token;
+        try
+        {
+            await Task.Delay(160, ct);
+            var list = await CoreSvc.Api.GetSearchSuggestionsAsync(text, ct);
+            if (ct.IsCancellationRequested) return;
+            RebuildSuggestions(list);
+        }
+        catch { }
+    }
+
+    private void RebuildSuggestions(IReadOnlyList<string>? list)
+    {
+        SuggestionsList.Children.Clear();
+        if (list == null || list.Count == 0)
+        {
+            SuggestionsSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        foreach (var s in list.Take(8))
+        {
+            var term = s;
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uE721",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+                Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = term,
+                FontSize = 13,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush
+            });
+
+            var btn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style,
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 2),
+                Content = sp
+            };
+            btn.Click += (_, _) =>
+            {
+                SearchKeywordBox.Text = term;
+                SubmitSearchText(term);
+            };
+            SuggestionsList.Children.Add(btn);
+        }
+
+        SuggestionsSection.Visibility = Visibility.Visible;
+    }
+
+    private async Task EnsureHotSearchLoadedAsync()
+    {
+        if (_hotLoaded || _hotLoading) return;
+        _hotLoading = true;
+        HotLoadingPanel.Visibility = Visibility.Visible;
+        HotLoadingRing.IsActive = true;
+        HotErrorText.Visibility = Visibility.Collapsed;
+
+        try
+        {
+            var (ok, err, items) = await CoreSvc.Api.GetHotSearchAsync(10);
+            if (!ok || items == null || items.Count == 0)
+            {
+                HotErrorText.Text = err ?? "暂时无法获取热搜";
+                HotErrorText.Visibility = Visibility.Visible;
+                HotGrid.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            _hotLoaded = true;
+            _hotItems = items;
+            RebuildHotSearchColumns();
+        }
+        finally
+        {
+            _hotLoading = false;
+            HotLoadingRing.IsActive = false;
+            HotLoadingPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void RebuildHotSearchColumns()
+    {
+        HotLeftPanel.Children.Clear();
+        HotRightPanel.Children.Clear();
+
+        for (var i = 0; i < _hotItems.Count && i < 10; i++)
+        {
+            var item = _hotItems[i];
+            var rank = item.Rank > 0 ? item.Rank : i + 1;
+            var row = BuildHotSearchRow(item, rank);
+            if (i < 5) HotLeftPanel.Children.Add(row);
+            else HotRightPanel.Children.Add(row);
+        }
+
+        HotGrid.Visibility = _hotItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private Border BuildHotSearchRow(HotSearchItem item, int rank)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var rankText = new TextBlock
+        {
+            Text = rank.ToString(),
+            FontSize = 12,
+            FontWeight = FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Application.Current.Resources[rank <= 3 ? "BiliAccentTextBrush" : "BiliTextSecondaryBrush"] as Brush
+        };
+        Grid.SetColumn(rankText, 0);
+        grid.Children.Add(rankText);
+
+        var nameText = new TextBlock
+        {
+            Text = item.ShowName,
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush
+        };
+        Grid.SetColumn(nameText, 1);
+        grid.Children.Add(nameText);
+
+        if (item.HasBadge)
+        {
+            var badgeBrushKey = item.Badge switch
+            {
+                "热" => "BiliHotBadgeHotBrush",
+                "独家" => "BiliHotBadgeExclusiveBrush",
+                _ => "BiliHotBadgeNewBrush"
+            };
+            var badge = new Border
+            {
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(4, 1, 4, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = Application.Current.Resources[badgeBrushKey] as Brush,
+                Child = new TextBlock
+                {
+                    Text = item.Badge,
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+                }
+            };
+            Grid.SetColumn(badge, 2);
+            grid.Children.Add(badge);
+        }
+
+        var row = new Border
+        {
+            Height = 28,
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(4, 0, 4, 0),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Child = grid
+        };
+        ToolTipService.SetToolTip(row, item.ShowName);
+        row.PointerEntered += (_, _) => row.Background = Application.Current.Resources["BiliControlFillHoverBrush"] as Brush;
+        row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var kw = item.Keyword;
+        row.Tapped += (_, e) =>
+        {
+            e.Handled = true;
+            SubmitSearchText(kw);
+        };
+        return row;
+    }
+
+    private void RebuildSearchHistoryChips()
+    {
+        HistoryWrap.Children.Clear();
+        var all = CoreSvc.SearchHistory.Items;
+        var hasHistory = all.Count > 0;
+        HistoryDivider.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+        HistorySection.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+        if (!hasHistory) return;
+
+        var shown = _historyExpanded ? all : all.Take(HistoryCollapsedLimit);
+        var chipStyle = Application.Current.Resources["BiliTagChipStyle"] as Style;
+
+        foreach (var term in shown)
+        {
+            var kw = term;
+            var btn = new Button
+            {
+                Content = kw,
+                Style = chipStyle,
+                MaxWidth = 200
+            };
+            ToolTipService.SetToolTip(btn, kw);
+            btn.Click += (_, _) => SubmitSearchText(kw);
+            HistoryWrap.Children.Add(btn);
+        }
+
+        var canExpand = all.Count > HistoryCollapsedLimit;
+        BtnToggleHistory.Visibility = canExpand ? Visibility.Visible : Visibility.Collapsed;
+        HistoryExpandLabel.Text = _historyExpanded ? "收起" : "展开更多";
+        HistoryExpandGlyph.Text = _historyExpanded ? "\uE70E" : "\uE70D";
+    }
+
+    private void OnClearHistoryClick(object sender, RoutedEventArgs e)
+    {
+        CoreSvc.SearchHistory.Clear();
+        _historyExpanded = false;
+        RebuildSearchHistoryChips();
+    }
+
+    private void OnToggleHistoryExpandClick(object sender, RoutedEventArgs e)
+    {
+        _historyExpanded = !_historyExpanded;
+        RebuildSearchHistoryChips();
+    }
+
+    private void SubmitSearchText(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        CloseSearchOverlay();
+        if (string.IsNullOrEmpty(text)) return;
+
+        if (File.Exists(text))
+        {
+            AppShell.OpenLocalVideo(text, Path.GetFileName(text));
+            return;
+        }
+
+        var bvid = UrlParser.ExtractBvid(text);
+        if (!string.IsNullOrEmpty(bvid))
+        {
+            AppShell.OpenBvid(bvid);
+            return;
+        }
+
+        CoreSvc.SearchHistory.Add(text);
+        SearchKeywordBox.Text = text;
+        AppShell.OpenSearch(text);
+    }
+
+    public static string? FindLocalProbeVideo()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var i = 0; dir != null && i < 10; i++, dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "artifacts", "vmem-probe", "motion-1080.mp4");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+}

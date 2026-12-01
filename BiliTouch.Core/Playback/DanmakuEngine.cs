@@ -1,0 +1,408 @@
+using System;
+using System.Collections.Generic;
+using BiliTouch.Helpers;
+using BiliTouch.Services;
+
+namespace BiliTouch.Playback;
+
+/// <summary>
+/// 活跃在屏弹幕的轻量渲染描述（值类型结构，供 Win2D Direct2D 渲染循环零分配遍历）。
+/// </summary>
+public struct ActiveDanmakuItem
+{
+    public string Text;
+    public uint ColorRgb;
+    public int Mode; // 1=滚动, 4=底部, 5=顶部
+    public double SpawnMediaTime;
+    public double DurationSeconds;
+    public float FontSize;
+    public float MeasuredWidth;
+    public float Y;
+    public int Lane;
+    public float CurrentX;
+    public float CurrentOpacity;
+    public bool IsLive;
+    public bool IsSelf;
+}
+
+/// <summary>
+/// UI 无关的高性能弹幕轨道调度器：
+///   · 复用 BiliTouch.Core 的 RawDanmaku、DanmakuMotion 与 DanmakuKeywordFilter；
+///   · 内置防追尾泳道算法，确保快弹幕不会撞上前面慢弹幕；
+///   · 支持播中异步载入时间轴不丢实时弹幕、直播/暂停态实时弹幕照常滚动；
+///   · 稳态更新与渲染快照零托管堆分配，直接服务于 Win2D 120Hz Direct2D 直绘。
+/// </summary>
+public sealed class DanmakuEngine
+{
+    private readonly List<RawDanmaku> _timeline = new();
+    private readonly List<ActiveDanmakuItem> _active = new(256);
+    private readonly double[] _scrollLaneFreeAt = new double[64];
+    private readonly double[] _scrollLaneTailSpeed = new double[64];
+    private readonly double[] _scrollLaneTailSpawn = new double[64];
+    private readonly double[] _scrollLaneTailWidth = new double[64];
+    private readonly double[] _topLaneFreeAt = new double[32];
+    private readonly double[] _bottomLaneFreeAt = new double[32];
+
+    private int _nextTimelineIndex;
+    private double _lastMediaTime = -1;
+    private double _liveClock;
+    private DanmakuKeywordFilter? _keywordFilter;
+
+    public bool Enabled { get; set; } = true;
+    public float AreaFraction { get; set; } = 0.65f;
+    public float BaseFontSize { get; set; } = 20f;
+    public float Opacity { get; set; } = 0.88f;
+    public int SpeedLevel { get; set; } = 2;
+    public int MaxActiveItems { get; set; } = 320;
+    public bool ShowOutline { get; set; } = true;
+    public bool Colorful { get; set; } = true;
+    public bool AllowScroll { get; set; } = true;
+    public bool AllowFixed { get; set; } = true;
+    public bool AllowColorful { get; set; } = true;
+    public bool AllowAdvanced { get; set; } = true;
+    public bool SmartFilter { get; set; } = true;
+
+    public int TotalLoaded => _timeline.Count;
+    public int ActiveCount => _active.Count;
+
+    public void ApplySettings(SettingsStore s)
+    {
+        Enabled = s.DanmakuEnabled;
+        AreaFraction = Math.Clamp(s.DanmakuAreaPercent / 100f, 0.25f, 1.0f);
+        Opacity = Math.Clamp(s.DanmakuOpacityPercent / 100f, 0.2f, 1.0f);
+        BaseFontSize = Math.Clamp(20f * s.DanmakuFontScalePercent / 100f, 14f, 44f);
+        SpeedLevel = Math.Clamp(s.DanmakuSpeedLevel, 0, 4);
+        ShowOutline = s.DanmakuOutline;
+        Colorful = s.DanmakuColorful;
+        AllowScroll = s.DanmakuFilterScroll;
+        AllowFixed = s.DanmakuFilterFixed;
+        AllowColorful = s.DanmakuFilterColorful;
+        AllowAdvanced = s.DanmakuFilterAdvanced;
+        SmartFilter = s.DanmakuSmartFilter;
+        _keywordFilter = DanmakuKeywordFilter.Build(s.DanmakuBlockKeywords);
+    }
+
+    public void LoadTimeline(IEnumerable<RawDanmaku> items, double currentMediaTime = 0)
+    {
+        _timeline.Clear();
+        _timeline.AddRange(items);
+        _timeline.Sort(static (a, b) => a.Time.CompareTo(b.Time));
+
+        // 保留已发射的实时/自发弹幕，只重置时间轴游标到当前播放位置
+        for (var i = _active.Count - 1; i >= 0; i--)
+        {
+            if (!_active[i].IsLive) _active.RemoveAt(i);
+        }
+        var target = Math.Max(0, currentMediaTime);
+        _lastMediaTime = target;
+        _nextTimelineIndex = LowerBound(Math.Max(0, target - 0.5));
+    }
+
+    public void ResetPlayback(double mediaTimeSeconds)
+    {
+        _active.Clear();
+        ClearLanes();
+        _lastMediaTime = Math.Max(0, mediaTimeSeconds);
+        _nextTimelineIndex = LowerBound(_lastMediaTime);
+    }
+
+    public void ClearAll()
+    {
+        _timeline.Clear();
+        _active.Clear();
+        ClearLanes();
+        _nextTimelineIndex = 0;
+        _lastMediaTime = -1;
+    }
+
+    private void ClearLanes()
+    {
+        Array.Clear(_scrollLaneFreeAt);
+        Array.Clear(_scrollLaneTailSpeed);
+        Array.Clear(_scrollLaneTailSpawn);
+        Array.Clear(_scrollLaneTailWidth);
+        Array.Clear(_topLaneFreeAt);
+        Array.Clear(_bottomLaneFreeAt);
+    }
+
+    public void EmitImmediate(string text, uint colorRgb = 0xFFFFFF, int mode = 1, float viewportWidth = 1280f, float viewportHeight = 720f, bool isSelf = false)
+    {
+        if (string.IsNullOrWhiteSpace(text) || !Enabled) return;
+        var clean = text.Trim();
+        if (!isSelf && _keywordFilter != null && _keywordFilter.IsBlocked(clean)) return;
+        var finalColor = Colorful ? colorRgb : 0xFFFFFFu;
+        TrySpawn(new RawDanmaku(_liveClock, clean, mode, finalColor), _liveClock, viewportWidth, viewportHeight, isLive: true, isSelf: isSelf);
+    }
+
+    public bool HasAnimationWork(bool isPlaying)
+    {
+        if (!Enabled) return false;
+        if (_active.Count > 0) return true;
+        return isPlaying && _nextTimelineIndex < _timeline.Count;
+    }
+
+    /// <summary>
+    /// 按当前媒体时间推进弹幕状态并返回当前帧应绘制列表（供 Win2D Draw 循环直接读取）。
+    /// </summary>
+    public IReadOnlyList<ActiveDanmakuItem> Step(double mediaTimeSeconds, double wallDeltaSeconds, float viewportWidth, float viewportHeight, bool isPlaying)
+    {
+        if (!Enabled || viewportWidth < 64 || viewportHeight < 64)
+        {
+            return Array.Empty<ActiveDanmakuItem>();
+        }
+
+        // 实时弹幕/自发弹幕/直播弹幕的墙钟始终推进，即使视频尚未开播或处于暂停态也不会卡在屏幕右侧边缘
+        _liveClock += Math.Clamp(wallDeltaSeconds, 0, 0.1);
+
+        // 检测 Seek 回退或大幅前跳
+        if (_lastMediaTime >= 0 && (mediaTimeSeconds < _lastMediaTime - 0.5 || mediaTimeSeconds > _lastMediaTime + 3.0))
+        {
+            // Seek 时只清理时间轴弹幕，保留实时弹幕
+            for (var i = _active.Count - 1; i >= 0; i--)
+            {
+                if (!_active[i].IsLive) _active.RemoveAt(i);
+            }
+            ClearLanes();
+            _nextTimelineIndex = LowerBound(Math.Max(0, mediaTimeSeconds));
+        }
+        _lastMediaTime = mediaTimeSeconds;
+
+        // 1. 发射时间轴内到达当前时刻的弹幕（每帧上限 16 条防止瞬时爆帧）
+        if (isPlaying)
+        {
+            var spawnedThisFrame = 0;
+            while (_nextTimelineIndex < _timeline.Count && _timeline[_nextTimelineIndex].Time <= mediaTimeSeconds)
+            {
+                var dm = _timeline[_nextTimelineIndex++];
+                if (mediaTimeSeconds - dm.Time > 1.2) continue;
+                if (!PassesFilter(dm)) continue;
+
+                var effDm = Colorful ? dm : new RawDanmaku(dm.Time, dm.Text, dm.Mode, 0xFFFFFFu);
+                if (_active.Count < MaxActiveItems && spawnedThisFrame < 16)
+                {
+                    if (TrySpawn(effDm, dm.Time, viewportWidth, viewportHeight, isLive: false, isSelf: false))
+                    {
+                        spawnedThisFrame++;
+                    }
+                }
+            }
+        }
+
+        // 2. 推进并裁剪已离屏弹幕
+        for (var i = _active.Count - 1; i >= 0; i--)
+        {
+            var item = _active[i];
+            var clock = item.IsLive ? _liveClock : mediaTimeSeconds;
+            var elapsed = clock - item.SpawnMediaTime;
+            if (elapsed >= item.DurationSeconds || elapsed < -0.5)
+            {
+                _active.RemoveAt(i);
+                continue;
+            }
+
+            if (item.Mode is 4 or 5)
+            {
+                item.CurrentX = MathF.Max(8f, (viewportWidth - item.MeasuredWidth) * 0.5f);
+                item.CurrentOpacity = (float)(DanmakuMotion.FixedOpacity(elapsed, item.DurationSeconds) * Opacity);
+            }
+            else
+            {
+                item.CurrentX = (float)DanmakuMotion.RollingX(viewportWidth, item.MeasuredWidth, elapsed, item.DurationSeconds);
+                item.CurrentOpacity = Opacity;
+            }
+
+            _active[i] = item;
+        }
+
+        return _active;
+    }
+
+    private bool PassesFilter(RawDanmaku dm)
+    {
+        if (string.IsNullOrWhiteSpace(dm.Text)) return false;
+        if (dm.Mode is 4 or 5)
+        {
+            if (!AllowFixed) return false;
+        }
+        else if (dm.Mode >= 7)
+        {
+            if (!AllowAdvanced) return false;
+        }
+        else
+        {
+            if (!AllowScroll) return false;
+        }
+
+        if (!AllowColorful && (dm.Color & 0xFFFFFF) != 0xFFFFFF) return false;
+        if (_keywordFilter != null && _keywordFilter.IsBlocked(dm.Text)) return false;
+        return true;
+    }
+
+    private bool TrySpawn(RawDanmaku dm, double spawnTime, float viewportWidth, float viewportHeight, bool isLive, bool isSelf)
+    {
+        var fontSize = Math.Clamp(BaseFontSize, 14f, MathF.Min(44f, MathF.Max(16f, viewportHeight / 14f)));
+        var lineHeight = fontSize * 1.34f;
+        var usableHeight = Math.Max(lineHeight * 3f, viewportHeight * Math.Clamp(AreaFraction, 0.25f, 1f) - 16f);
+        var maxLanes = Math.Clamp((int)(usableHeight / lineHeight), 1, dm.Mode is 4 or 5 ? _topLaneFreeAt.Length : _scrollLaneFreeAt.Length);
+        var estWidth = EstimateWidth(dm.Text, fontSize);
+
+        if (dm.Mode == 5) // 顶部固定
+        {
+            var dur = DanmakuMotion.FixedSeconds(SpeedLevel);
+            for (var lane = 0; lane < maxLanes; lane++)
+            {
+                if (isSelf || spawnTime >= _topLaneFreeAt[lane])
+                {
+                    _topLaneFreeAt[lane] = spawnTime + dur;
+                    _active.Add(new ActiveDanmakuItem
+                    {
+                        Text = dm.Text,
+                        ColorRgb = dm.Color,
+                        Mode = 5,
+                        SpawnMediaTime = spawnTime,
+                        DurationSeconds = dur,
+                        FontSize = fontSize,
+                        MeasuredWidth = estWidth,
+                        Lane = lane,
+                        Y = 12f + lane * lineHeight,
+                        CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
+                        CurrentOpacity = Opacity,
+                        IsLive = isLive,
+                        IsSelf = isSelf
+                    });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (dm.Mode == 4) // 底部固定
+        {
+            var dur = DanmakuMotion.FixedSeconds(SpeedLevel);
+            for (var lane = 0; lane < maxLanes; lane++)
+            {
+                if (isSelf || spawnTime >= _bottomLaneFreeAt[lane])
+                {
+                    _bottomLaneFreeAt[lane] = spawnTime + dur;
+                    _active.Add(new ActiveDanmakuItem
+                    {
+                        Text = dm.Text,
+                        ColorRgb = dm.Color,
+                        Mode = 4,
+                        SpawnMediaTime = spawnTime,
+                        DurationSeconds = dur,
+                        FontSize = fontSize,
+                        MeasuredWidth = estWidth,
+                        Lane = lane,
+                        Y = Math.Max(12f, viewportHeight - 64f - (lane + 1) * lineHeight),
+                        CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
+                        CurrentOpacity = Opacity,
+                        IsLive = isLive,
+                        IsSelf = isSelf
+                    });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // 滚动弹幕：防追尾泳道分配
+        var duration = DanmakuMotion.ScrollSeconds(SpeedLevel);
+        var speed = (viewportWidth + estWidth) / Math.Max(0.5, duration);
+        const float gapPx = 28f;
+
+        for (var lane = 0; lane < maxLanes; lane++)
+        {
+            var prevSpeed = _scrollLaneTailSpeed[lane];
+            if (!isSelf && prevSpeed > 0)
+            {
+                var elapsedPrev = spawnTime - _scrollLaneTailSpawn[lane];
+                // 若时间域切换（例如实时弹幕与时间轴弹幕混用）且差值异常，直接视为可用
+                if (elapsedPrev >= -0.05 && elapsedPrev < 30.0)
+                {
+                    var prevRightEdge = viewportWidth - elapsedPrev * prevSpeed + _scrollLaneTailWidth[lane];
+                    // 1) 前一条右缘尚未完全进入屏幕（留出间距）
+                    if (prevRightEdge + gapPx > viewportWidth) continue;
+                    // 2) 若当前弹幕比前一条更快，校验前一条离开屏幕前是否会追尾
+                    if (speed > prevSpeed)
+                    {
+                        var prevRemainingTime = prevRightEdge / prevSpeed;
+                        var catchUpTime = (viewportWidth - prevRightEdge - gapPx) / (speed - prevSpeed);
+                        if (catchUpTime < prevRemainingTime) continue;
+                    }
+                }
+            }
+
+            _scrollLaneFreeAt[lane] = spawnTime + (estWidth + gapPx) / speed;
+            _scrollLaneTailSpeed[lane] = speed;
+            _scrollLaneTailSpawn[lane] = spawnTime;
+            _scrollLaneTailWidth[lane] = estWidth;
+
+            _active.Add(new ActiveDanmakuItem
+            {
+                Text = dm.Text,
+                ColorRgb = dm.Color,
+                Mode = 1,
+                SpawnMediaTime = spawnTime,
+                DurationSeconds = duration,
+                FontSize = fontSize,
+                MeasuredWidth = estWidth,
+                Lane = lane,
+                Y = 12f + lane * lineHeight,
+                CurrentX = viewportWidth,
+                CurrentOpacity = Opacity,
+                IsLive = isLive,
+                IsSelf = isSelf
+            });
+            return true;
+        }
+
+        // 实时弹幕高密度爆发或满轨时，允许随机降级复用泳道以确保可见（与原版密集弹幕体验一致）
+        if (isLive && maxLanes > 0 && _active.Count < MaxActiveItems)
+        {
+            var fallbackLane = _active.Count % maxLanes;
+            _active.Add(new ActiveDanmakuItem
+            {
+                Text = dm.Text,
+                ColorRgb = dm.Color,
+                Mode = 1,
+                SpawnMediaTime = spawnTime,
+                DurationSeconds = duration,
+                FontSize = fontSize,
+                MeasuredWidth = estWidth,
+                Lane = fallbackLane,
+                Y = 12f + fallbackLane * lineHeight,
+                CurrentX = viewportWidth,
+                CurrentOpacity = Opacity,
+                IsLive = true,
+                IsSelf = isSelf
+            });
+            return true;
+        }
+
+        return false;
+    }
+
+    private int LowerBound(double time)
+    {
+        var lo = 0;
+        var hi = _timeline.Count;
+        while (lo < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (_timeline[mid].Time < time) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    public static float EstimateWidth(string text, float fontSize)
+    {
+        float units = 0;
+        foreach (var ch in text)
+        {
+            units += ch <= 0x7F ? 0.58f : 1.04f;
+        }
+        return MathF.Max(fontSize, units * fontSize + 12f);
+    }
+}

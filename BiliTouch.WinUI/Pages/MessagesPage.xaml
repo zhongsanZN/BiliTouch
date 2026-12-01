@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="BiliTouch.WinUI.Pages.MessagesPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Background="Transparent">
+
+    <Grid SizeChanged="OnRootSizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="68" />
+            <RowDefinition Height="44" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 行 0：68px 标准页面标题（与首页/动态/我的/设置 TitleMargin=24,20,24,8 像素级齐平） -->
+        <Grid Grid.Row="0" Margin="24,20,24,8">
+            <TextBlock Text="消息" Style="{StaticResource BiliPageTitleStyle}" VerticalAlignment="Top" />
+        </Grid>
+
+        <!-- 右上角独立刷新按钮（与首页/动态/我的 Right=24, Top=44, 44x44 像素级齐平） -->
+        <Grid Grid.Row="0" Grid.RowSpan="3" Canvas.ZIndex="10">
+            <Button Width="44" Height="44" HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,44,24,0" Style="{StaticResource BiliIconButtonStyle}"
+                    Click="OnRefreshClick" ToolTipService.ToolTip="刷新消息 (Ctrl+R)">
+                <controls:SkinGlyphControl Kind="Refresh" IconSize="20" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <TextBlock Text="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
+                </controls:SkinGlyphControl>
+            </Button>
+        </Grid>
+
+        <!-- 行 1：44px 四频道下划线标签栏（与首页/动态/我的/设置 TabsMargin=24,0,24,0 与 Spacing=4 像素级齐平） -->
+        <Grid x:Name="TabBarHost" Grid.Row="1" HorizontalAlignment="Left" Margin="24,0,24,0">
+            <StackPanel x:Name="TabsRow" Orientation="Horizontal" Spacing="4">
+                <RadioButton x:Name="TabPrivate" Content="私信" Tag="0" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabReply" Content="回复与@" Tag="1" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabLike" Content="收到的喜欢" Tag="2" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabFans" Content="新增粉丝" Tag="3" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+            </StackPanel>
+            <Border x:Name="TabIndicator" Width="20" Height="3" CornerRadius="1.5"
+                    Background="{StaticResource BiliAccentBrush}"
+                    HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,5" IsHitTestVisible="False" />
+        </Grid>
+
+        <!-- 行 2：内容宿主 -->
+        <Grid x:Name="ContentHost" Grid.Row="2">
+            <!-- 非阻塞顶部错误提示条 -->
+            <Border x:Name="ErrorBanner" Visibility="Collapsed" Canvas.ZIndex="10"
+                    VerticalAlignment="Top" Margin="24,8,24,0" Padding="14,10" CornerRadius="10"
+                    Background="{StaticResource BiliCardBackgroundBrush}"
+                    BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ErrorText" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    <Button Grid.Column="1" Content="重试" Style="{StaticResource BiliSubtleButtonStyle}"
+                            Padding="12,5" Click="OnRefreshClick" />
+                </Grid>
+            </Border>
+
+            <!-- 未登录状态 -->
+            <StackPanel x:Name="NotLoggedInPanel" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="14" Visibility="Collapsed">
+                <Border Width="64" Height="64" CornerRadius="32" Background="{StaticResource BiliControlFillDefaultBrush}">
+                    <FontIcon Glyph="&#xE715;" FontSize="28" Foreground="{StaticResource BiliTextTertiaryBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <TextBlock Text="查看消息需要先登录 B 站账号" FontSize="14.5"
+                           Foreground="{StaticResource BiliTextSecondaryBrush}" HorizontalAlignment="Center" />
+                <Button Content="登录账号" Style="{StaticResource BiliAccentButtonStyle}"
+                        HorizontalAlignment="Center" Click="OnLoginClick" />
+            </StackPanel>
+
+            <!-- 四频道独立滑动容器（支持触屏 + 精密触控板双页并排跟手切换） -->
+            <Grid x:Name="SwipeHost" Background="Transparent">
+                <!-- 频道 0：私信（1:1 原版无外框左会话列 + 干净右聊天流） -->
+                <Grid x:Name="PrivatePane">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="SessionCol" Width="252" />
+                        <ColumnDefinition x:Name="ThreadCol" Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左栏：平铺透明会话列表（ContactListRow 风格） -->
+                    <ScrollViewer x:Name="SessionScroll" Grid.Column="0" Margin="12,4,0,20" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="8,0,8,0">
+                            <ProgressRing x:Name="SessionLoading" Width="22" Height="22"
+                                          HorizontalAlignment="Center" Margin="0,12" IsActive="False" Visibility="Collapsed" />
+                            <StackPanel x:Name="SessionStack" />
+                            <TextBlock x:Name="SessionEmptyText" Text="暂无私信会话" FontSize="13"
+                                       Foreground="{StaticResource BiliTextTertiaryBrush}"
+                                       HorizontalAlignment="Center" Margin="0,24" Visibility="Collapsed" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- 右栏：对话详情 + 顶栏 + 滚顶加载更早 + 输入栏 -->
+                    <Grid x:Name="ThreadPane" Grid.Column="1" Margin="12,4,24,20">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Orientation="Horizontal" Margin="8,0,8,10" VerticalAlignment="Center" Spacing="8">
+                            <Button x:Name="BtnBackSessions" Visibility="Collapsed" Style="{StaticResource BiliSubtleButtonStyle}"
+                                    MinHeight="36" Padding="10,4" Click="OnBackToSessionsClick" ToolTipService.ToolTip="返回会话列表">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <TextBlock Text="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="会话" FontSize="12.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock x:Name="CurrentTalkerText" Text="请选择左侧会话" FontSize="15" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Grid Grid.Row="1">
+                            <ScrollViewer x:Name="ThreadScroller" VerticalScrollBarVisibility="Auto"
+                                          ViewChanged="OnThreadScrollChanged" Padding="8,8,8,8">
+                                <StackPanel>
+                                    <ProgressRing x:Name="OlderLoadingRing" Width="18" Height="18"
+                                                  HorizontalAlignment="Center" Margin="0,8" IsActive="False" Visibility="Collapsed" />
+                                    <StackPanel x:Name="MessagesStack" Spacing="16" />
+                                </StackPanel>
+                            </ScrollViewer>
+                            <ProgressRing x:Name="ThreadLoadingRing" Width="28" Height="28"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" IsActive="False" Visibility="Collapsed" />
+                            <TextBlock x:Name="ThreadErrorText" VerticalAlignment="Top" Margin="12,8" TextWrapping="Wrap"
+                                       Foreground="{StaticResource BiliTextTertiaryBrush}" Visibility="Collapsed" />
+                        </Grid>
+
+                        <Grid x:Name="ComposeBar" Grid.Row="2" Margin="8,10,8,0" Visibility="Collapsed" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="DraftBox" PlaceholderText="输入私信内容，Enter 发送，Shift+Enter 换行…"
+                                     MinHeight="44" MaxHeight="100" MaxLength="500" AcceptsReturn="True"
+                                     TextWrapping="Wrap" KeyDown="OnDraftKeyDown" />
+                            <Button x:Name="BtnSend" Grid.Column="1" Content="发送" MinHeight="44" Padding="20,8"
+                                    Style="{StaticResource BiliAccentButtonStyle}" Click="OnSendClick" />
+                        </Grid>
+                    </Grid>
+                </Grid>
+
+                <!-- 频道 1：回复与@（合并 reply + at 按时间倒序） -->
+                <Grid x:Name="ReplyPane" Visibility="Collapsed" Margin="24,8,24,20">
+                    <ScrollViewer x:Name="ReplyScroll" VerticalScrollBarVisibility="Auto">
+                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                            <StackPanel x:Name="ReplyList" Spacing="12" />
+                            <Button x:Name="ReplyMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                    Click="OnLoadMoreReplyClick" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ProgressRing x:Name="ReplyLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  IsActive="False" Visibility="Collapsed" />
+                    <TextBlock x:Name="ReplyEmpty" Text="暂时没有这类消息" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                </Grid>
+
+                <!-- 频道 2：收到的喜欢 -->
+                <Grid x:Name="LikePane" Visibility="Collapsed" Margin="24,8,24,20">
+                    <ScrollViewer x:Name="LikeScroll" VerticalScrollBarVisibility="Auto">
+                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                            <StackPanel x:Name="LikeList" Spacing="12" />
+                            <Button x:Name="LikeMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                    Click="OnLoadMoreLikeClick" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ProgressRing x:Name="LikeLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  IsActive="False" Visibility="Collapsed" />
+                    <TextBlock x:Name="LikeEmpty" Text="暂时没有这类消息" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                </Grid>
+
+                <!-- 频道 3：新增粉丝 -->
+                <Grid x:Name="FansPane" Visibility="Collapsed" Margin="24,8,24,20">
+                    <ScrollViewer x:Name="FansScroll" VerticalScrollBarVisibility="Auto">
+                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                            <StackPanel x:Name="FansList" Spacing="12" />
+                            <Button x:Name="FansMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                    Click="OnLoadMoreFansClick" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ProgressRing x:Name="FansLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                  IsActive="False" Visibility="Collapsed" />
+                    <TextBlock x:Name="FansEmpty" Text="暂时没有这类消息" HorizontalAlignment="Center" VerticalAlignment="Center"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

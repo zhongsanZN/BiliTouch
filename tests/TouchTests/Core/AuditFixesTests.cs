@@ -897,7 +897,9 @@ internal static class AuditFixesTests
     private static void TestMacroArchitectureAndRuntimeHealth(Action<bool, string> check)
     {
         // 1. 物理收口不变量：ApiClient 全族仅保留唯一 1 处 _http.SendAsync（在 SendThrottledAsync 内）
-        var servicesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../BiliTouch/Services"));
+        var servicesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../BiliTouch.Core/Services"));
+        if (!Directory.Exists(servicesDir))
+            servicesDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../BiliTouch/Services"));
         var sendSites = 0;
         foreach (var file in Directory.GetFiles(servicesDir, "ApiClient*.cs"))
         {

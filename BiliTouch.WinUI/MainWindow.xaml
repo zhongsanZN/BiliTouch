@@ -1,0 +1,453 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="BiliTouch.WinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Title="BiliTouch">
+
+    <controls:ScaleLayoutHost x:Name="UiScaleHost">
+    <Grid x:Name="RootGrid"
+          Background="{StaticResource BiliAppBackgroundBrush}"
+          SizeChanged="OnRootSizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ============ 左侧导航栏（1:1 复刻 WPF MainWindow NavRail：96px / 窄窗 68px / 无生硬竖线，始终压在内容区之上） ============ -->
+        <Border x:Name="NavRail"
+                Grid.Row="0" Grid.RowSpan="2" Grid.Column="0"
+                Width="96"
+                Canvas.ZIndex="10"
+                Background="{StaticResource BiliSideBarBackgroundBrush}"
+                BorderThickness="0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- 皮肤侧栏画布（Win2D 精确绘制 StarParty / PhantomBladeZero） -->
+                <controls:SkinSurfaceControl x:Name="RailSkinSurface" Grid.RowSpan="3" Kind="Rail" />
+
+                <!-- 左上角 BrandLogo（42x42 CornerRadius=12 Margin=0,18,0,20，与页面大标题中心 y=39 水平对齐） -->
+                <StackPanel Grid.Row="0" HorizontalAlignment="Center">
+                    <Border x:Name="BrandLogo"
+                            Width="42" Height="42"
+                            CornerRadius="12"
+                            HorizontalAlignment="Center"
+                            Margin="0,18,0,20"
+                            ToolTipService.ToolTip="BiliTouch"
+                            Tapped="OnBrandLogoTapped"
+                            PointerEntered="OnBrandLogoPointerEntered"
+                            PointerExited="OnBrandLogoPointerExited">
+                        <Border.Background>
+                            <ImageBrush ImageSource="ms-appx:///Assets/app.png" Stretch="UniformToFill" />
+                        </Border.Background>
+                    </Border>
+
+                    <!-- 星动派对装扮专属快捷按钮（仅 StarParty 皮肤显示） -->
+                    <Button x:Name="StarPartyWebsite"
+                            Width="56" Height="56"
+                            Margin="0,0,0,12"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Visibility="Collapsed"
+                            UseSystemFocusVisuals="False"
+                            ToolTipService.ToolTip="星创组 · 吉星派对同人站"
+                            Click="OnStarPartyWebsiteClick">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border Background="Transparent">
+                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                            </ControlTemplate>
+                        </Button.Template>
+                        <Image Width="52" Height="52" Stretch="Uniform" Source="ms-appx:///Assets/Skins/StarParty/LandShop_00.png" />
+                    </Button>
+                </StackPanel>
+
+                <!-- 中部 4 项主导航（图标在上文字在下，带左侧 3.5x22 弹性滑动强调色胶囊） -->
+                <Grid x:Name="NavRailHost" Grid.Row="1" Margin="10,18,10,0" VerticalAlignment="Center">
+                    <Border x:Name="NavRailIndicator"
+                            Width="3.5" Height="22"
+                            CornerRadius="2"
+                            HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Margin="1,0,0,0"
+                            Background="{StaticResource BiliAccentBrush}"
+                            IsHitTestVisible="False"
+                            Canvas.ZIndex="2" />
+
+                    <StackPanel x:Name="RailNavStack" Spacing="4" HorizontalAlignment="Stretch">
+                        <RadioButton x:Name="NavHome" GroupName="NavGroup" Tag="0"
+                                     Style="{StaticResource BiliNavRadioStyle}"
+                                     ToolTipService.ToolTip="首页"
+                                     Click="OnNavClick">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <controls:SkinGlyphControl x:Name="GlyphHome" Kind="Home" IconSize="26">
+                                    <TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="18" HorizontalAlignment="Center" />
+                                </controls:SkinGlyphControl>
+                                <Grid x:Name="NavLabelHome" Height="15" Margin="0,4,0,0">
+                                    <TextBlock Text="首页" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavFollow" GroupName="NavGroup" Tag="1"
+                                     Style="{StaticResource BiliNavRadioStyle}"
+                                     ToolTipService.ToolTip="动态"
+                                     Click="OnNavClick">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <controls:SkinGlyphControl x:Name="GlyphFollow" Kind="Dynamic" IconSize="26">
+                                    <Path x:Name="RailDynamicPath"
+                                          Width="18" Height="18"
+                                          Stretch="Uniform"
+                                          Stroke="{StaticResource BiliTextSecondaryBrush}"
+                                          StrokeThickness="1.6"
+                                          HorizontalAlignment="Center" />
+                                </controls:SkinGlyphControl>
+                                <Grid x:Name="NavLabelFollow" Height="15" Margin="0,4,0,0">
+                                    <TextBlock Text="动态" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavMine" GroupName="NavGroup" Tag="2"
+                                     Style="{StaticResource BiliNavRadioStyle}"
+                                     ToolTipService.ToolTip="我的"
+                                     Click="OnNavClick">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <controls:SkinGlyphControl x:Name="GlyphMine" Kind="Mine" IconSize="26">
+                                    <TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="18" HorizontalAlignment="Center" />
+                                </controls:SkinGlyphControl>
+                                <Grid x:Name="NavLabelMine" Height="15" Margin="0,4,0,0">
+                                    <TextBlock Text="我的" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavSettings" GroupName="NavGroup" Tag="3"
+                                     Style="{StaticResource BiliNavRadioStyle}"
+                                     ToolTipService.ToolTip="设置"
+                                     Click="OnNavClick">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <controls:SkinGlyphControl x:Name="GlyphSettings" Kind="Settings" IconSize="26">
+                                    <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                               FontSize="18" HorizontalAlignment="Center" />
+                                </controls:SkinGlyphControl>
+                                <Grid x:Name="NavLabelSettings" Height="15" Margin="0,4,0,0">
+                                    <TextBlock Text="设置" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </Grid>
+
+                <!-- 底部动作按钮：消息（官方描边信封 SVG + 实时未读红点）+ 深浅主题切换（44x44 IconButtonStyle） -->
+                <StackPanel x:Name="SidebarActions" Grid.Row="2" HorizontalAlignment="Center" Margin="0,10,0,16" Spacing="6">
+                    <Button x:Name="SidebarMessages" Width="44" Height="44"
+                            Style="{StaticResource BiliIconButtonStyle}"
+                            Click="OnMessagesClick"
+                            ToolTipService.ToolTip="消息">
+                        <Grid Width="30" Height="30">
+                            <Path x:Name="SidebarMessagePath"
+                                  Width="18" Height="18"
+                                  Stretch="Uniform"
+                                  Fill="Transparent"
+                                  Stroke="{StaticResource BiliTextPrimaryBrush}"
+                                  StrokeThickness="1.4"
+                                  StrokeLineJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border x:Name="RailUnreadBadge"
+                                    Visibility="Collapsed"
+                                    Background="{StaticResource BiliUnreadDotBrush}"
+                                    CornerRadius="8" MinWidth="16" Height="16" Padding="3,0"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="0,-5,-5,0" IsHitTestVisible="False">
+                                <TextBlock x:Name="RailUnreadText" Foreground="White" FontSize="9"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                    </Button>
+
+                    <Button x:Name="SidebarTheme" Width="44" Height="44"
+                            Style="{StaticResource BiliIconButtonStyle}"
+                            Click="OnToggleThemeClick"
+                            ToolTipService.ToolTip="切换深浅主题">
+                        <TextBlock x:Name="SidebarThemeGlyph" Text="&#xE708;"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   FontSize="18" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ============ 右侧主内容区（占满整列，顶部零额外标题栏高度，严格裁剪防止横滑卡片溢出到侧边栏） ============ -->
+        <Grid x:Name="MainContentGrid" Grid.Row="0" Grid.Column="1" Canvas.ZIndex="0" SizeChanged="OnMainContentSizeChanged">
+            <controls:SkinSurfaceControl x:Name="SharedHeaderSurface" Kind="Shared" Height="112" VerticalAlignment="Top" />
+            <controls:SkinSurfaceControl x:Name="ContentInkSurface" Kind="Content" Margin="0,112,0,0" />
+
+            <!-- 主页面保活宿主（Grid + Visibility 零拆建秒切，杜绝首页/动态/我的/设置切换卡顿） -->
+            <Grid x:Name="PageHost" />
+
+            <!-- 二级内嵌页宿主（1:1 复刻 WPF Height=112 双行标题 + 返回头） -->
+            <Grid x:Name="EmbeddedHost" Visibility="Collapsed" Background="{StaticResource BiliAppBackgroundBrush}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid x:Name="EmbeddedHeader" Grid.Row="0" Height="112">
+                    <controls:SkinSurfaceControl x:Name="EmbeddedHeaderSurface" Kind="Shared" />
+                    <TextBlock x:Name="EmbeddedTitleText"
+                               Style="{StaticResource BiliPageTitleStyle}"
+                               Margin="24,20,24,8"
+                               VerticalAlignment="Top"
+                               TextTrimming="CharacterEllipsis" />
+                    <Button x:Name="EmbeddedBackButton"
+                            Style="{StaticResource BiliSubtleButtonStyle}"
+                            Click="OnEmbeddedBackClick"
+                            HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                            Margin="24,0,0,0" Padding="10,6" MinHeight="44"
+                            ToolTipService.ToolTip="返回上一页">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <controls:SkinGlyphControl Kind="Back" IconSize="20">
+                                <TextBlock Text="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                           FontSize="13" VerticalAlignment="Center" />
+                            </controls:SkinGlyphControl>
+                            <TextBlock Text="返回" Margin="6,0,0,0" FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <ContentPresenter x:Name="EmbeddedContent" Grid.Row="1" />
+            </Grid>
+
+            <!-- Toast 通知（y=44 避开右上自绘窗口按钮） -->
+            <Border x:Name="ToastBanner"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,44,24,0"
+                    CornerRadius="8" Padding="16,10"
+                    Background="{StaticResource BiliToastBackgroundBrush}"
+                    BorderBrush="{StaticResource BiliToastBorderBrush}"
+                    BorderThickness="1"
+                    IsHitTestVisible="False"
+                    Canvas.ZIndex="10">
+                <TextBlock x:Name="ToastText" FontSize="13" Foreground="{StaticResource BiliTextPrimaryBrush}" />
+            </Border>
+
+            <!-- 下载进度常驻浮条（y=92，1:1 复刻 DownloadProgressBanner） -->
+            <Border x:Name="DownloadBanner"
+                    Visibility="Collapsed"
+                    MaxWidth="300"
+                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                    Margin="0,92,24,0"
+                    Padding="14,9" CornerRadius="8"
+                    Background="{StaticResource BiliToastBackgroundBrush}"
+                    BorderBrush="{StaticResource BiliToastBorderBrush}"
+                    BorderThickness="1"
+                    IsHitTestVisible="False"
+                    Canvas.ZIndex="10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="&#xE896;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center"
+                               Foreground="{StaticResource BiliAccentTextBrush}" />
+                    <TextBlock Grid.Column="1" x:Name="DownloadBannerText" FontSize="13"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                </Grid>
+            </Border>
+
+            <!-- 平板竖屏顶部快捷操作（消息 + 主题，位于窗口三键左侧 Margin=0,4,132,0） -->
+            <StackPanel x:Name="TabletTopActions" Orientation="Horizontal" Spacing="4"
+                        HorizontalAlignment="Right" VerticalAlignment="Top"
+                        Margin="0,4,132,0"
+                        Visibility="Collapsed"
+                        Canvas.ZIndex="20">
+                <Button x:Name="TabletMessagesButton" Width="36" Height="36"
+                        Style="{StaticResource BiliIconButtonStyle}"
+                        Click="OnMessagesClick"
+                        ToolTipService.ToolTip="消息">
+                    <Grid Width="26" Height="26">
+                        <Path x:Name="TabletMessagePath"
+                              Width="16" Height="16"
+                              Stretch="Uniform"
+                              Fill="Transparent"
+                              Stroke="{StaticResource BiliTextPrimaryBrush}"
+                              StrokeThickness="1.4"
+                              StrokeLineJoin="Round"
+                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border x:Name="TabletUnreadBadge"
+                                Visibility="Collapsed"
+                                Background="{StaticResource BiliUnreadDotBrush}"
+                                CornerRadius="8" MinWidth="15" Height="15" Padding="3,0"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="0,-4,-4,0" IsHitTestVisible="False">
+                            <TextBlock x:Name="TabletUnreadText" Foreground="White" FontSize="9"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
+                </Button>
+                <Button x:Name="TabletThemeButton" Width="36" Height="36"
+                        Style="{StaticResource BiliIconButtonStyle}"
+                        Click="OnToggleThemeClick"
+                        ToolTipService.ToolTip="切换深浅主题">
+                    <TextBlock x:Name="TabletThemeGlyph" Text="&#xE708;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" />
+                </Button>
+            </StackPanel>
+
+            <!-- 自绘右上角最小化 / 最大化 / 关闭三键（1:1 复刻 WPF WindowButtons，零布局占高） -->
+            <controls:WindowButtonsControl x:Name="WindowButtons"
+                                           HorizontalAlignment="Right" VerticalAlignment="Top"
+                                           Margin="0,4,4,0"
+                                           Canvas.ZIndex="20" />
+        </Grid>
+
+        <!-- ============ 平板竖屏底部 4 项导航栏（60px，顶部 24x3 滑动强调色胶囊） ============ -->
+        <Border x:Name="BottomNavBar"
+                Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                Height="60"
+                Canvas.ZIndex="10"
+                Visibility="Collapsed"
+                Background="{StaticResource BiliSideBarBackgroundBrush}"
+                BorderBrush="{StaticResource BiliDividerBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid x:Name="BottomNavHost">
+                <controls:SkinSurfaceControl x:Name="BottomNavSkinSurface" Kind="Rail" />
+
+                <Border x:Name="BottomNavIndicator"
+                        Width="24" Height="3" CornerRadius="1.5"
+                        HorizontalAlignment="Left" VerticalAlignment="Top"
+                        Margin="0,2,0,0"
+                        Background="{StaticResource BiliAccentBrush}"
+                        IsHitTestVisible="False"
+                        Canvas.ZIndex="2" />
+
+                <Grid x:Name="BottomNavGrid" Margin="12,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <RadioButton x:Name="BotHome" Grid.Column="0" GroupName="BottomNavGroup" Tag="0"
+                                 Height="52" Style="{StaticResource BiliNavRadioStyle}"
+                                 ToolTipService.ToolTip="首页" Click="OnNavClick">
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <controls:SkinGlyphControl Kind="Home" IconSize="24">
+                                <TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" HorizontalAlignment="Center" />
+                            </controls:SkinGlyphControl>
+                            <TextBlock Text="首页" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton x:Name="BotFollow" Grid.Column="1" GroupName="BottomNavGroup" Tag="1"
+                                 Height="52" Style="{StaticResource BiliNavRadioStyle}"
+                                 ToolTipService.ToolTip="动态" Click="OnNavClick">
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <controls:SkinGlyphControl Kind="Dynamic" IconSize="24">
+                                <Path x:Name="BotDynamicPath" Width="18" Height="18" Stretch="Uniform"
+                                      Stroke="{StaticResource BiliTextSecondaryBrush}" StrokeThickness="1.6"
+                                      HorizontalAlignment="Center" />
+                            </controls:SkinGlyphControl>
+                            <TextBlock Text="动态" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton x:Name="BotMine" Grid.Column="2" GroupName="BottomNavGroup" Tag="2"
+                                 Height="52" Style="{StaticResource BiliNavRadioStyle}"
+                                 ToolTipService.ToolTip="我的" Click="OnNavClick">
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <controls:SkinGlyphControl Kind="Mine" IconSize="24">
+                                <TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" HorizontalAlignment="Center" />
+                            </controls:SkinGlyphControl>
+                            <TextBlock Text="我的" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton x:Name="BotSettings" Grid.Column="3" GroupName="BottomNavGroup" Tag="3"
+                                 Height="52" Style="{StaticResource BiliNavRadioStyle}"
+                                 ToolTipService.ToolTip="设置" Click="OnNavClick">
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <controls:SkinGlyphControl Kind="Settings" IconSize="24">
+                                <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="18" HorizontalAlignment="Center" />
+                            </controls:SkinGlyphControl>
+                            <TextBlock Text="设置" FontSize="11" Margin="0,3,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- ============ 平板模式单窗口内嵌播放舞台 ============ -->
+        <Grid x:Name="EmbeddedPlayerHost"
+              Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Grid.ColumnSpan="2"
+              Visibility="Collapsed"
+              Background="{StaticResource BiliOverlaySurfaceBrush}"
+              Canvas.ZIndex="30">
+            <ContentPresenter x:Name="EmbeddedPlayerContent" />
+        </Grid>
+
+        <!-- ============ 左上角 30 分区 3 列展开面板（1:1 复刻 WPF：官方 24x24 多色矢量图标 + 柔影） ============ -->
+        <Border x:Name="PartitionScrim"
+                Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Grid.ColumnSpan="2"
+                Background="#4D000000"
+                Visibility="Collapsed"
+                Canvas.ZIndex="40"
+                Tapped="OnPartitionScrimTapped" />
+
+        <Border x:Name="PartitionPanel"
+                Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Grid.ColumnSpan="2"
+                HorizontalAlignment="Left" VerticalAlignment="Top"
+                Margin="14,66,14,0"
+                Width="470"
+                Padding="24,18,24,22"
+                CornerRadius="12"
+                Visibility="Collapsed"
+                Canvas.ZIndex="41"
+                Translation="0,0,32"
+                Background="{StaticResource BiliFlyoutBackgroundBrush}"
+                BorderBrush="{StaticResource BiliFlyoutBorderBrush}"
+                BorderThickness="1">
+            <Border.Shadow>
+                <ThemeShadow />
+            </Border.Shadow>
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="分区" FontSize="15" FontWeight="Bold"
+                           Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                <Grid Grid.Row="1" Margin="0,14,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="PartitionCol0" Grid.Column="0" />
+                    <StackPanel x:Name="PartitionCol1" Grid.Column="1" />
+                    <StackPanel x:Name="PartitionCol2" Grid.Column="2" />
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+    </controls:ScaleLayoutHost>
+</Window>

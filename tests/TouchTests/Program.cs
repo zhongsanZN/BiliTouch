@@ -198,6 +198,7 @@ internal static class Program
         Release034Tests.Run(Check);
         CommentFixesTests.Run(Check);
         FollowSortTests.Run(Check, Artifacts);
+        CorePlaybackTests.Run(Check);
     }
 
     private static void Check(bool condition, string description)
