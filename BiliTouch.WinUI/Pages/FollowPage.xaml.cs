@@ -40,6 +40,8 @@ public sealed partial class FollowPage : Page
 
     private bool _initialized;
     private bool _syncingTabs;
+    private bool _suppressUpSelection;
+    private bool _allowFeedSortOnce;
 
     private WinUiModuleGestures? _gestures;
     private WinUiHorizontalSwipe? _swipe;
@@ -123,6 +125,7 @@ public sealed partial class FollowPage : Page
         MainContentGrid.Visibility = Visibility.Visible;
 
         await LoadFollowUsersAsync();
+        _allowFeedSortOnce = _selectedMid == 0;
         _allLoaded = false;
         _videoLoaded = false;
         if (_activeTab == 0) await LoadAllFeedAsync(reset: true);
@@ -148,20 +151,40 @@ public sealed partial class FollowPage : Page
         ApplyUpSortAndFilter();
     }
 
+    private readonly Dictionary<long, long> _upLatestTs = new();
+    private readonly Dictionary<long, int> _upFollowOrder = new();
+    private int _allFeedGen;
+    private int _videoFeedGen;
+
     private void ApplyUpSortAndFilter()
     {
         var kw = UpSearchBox.Text.Trim();
         var mode = CoreSvc.Settings.FollowSortMode;
-        var rest = _allUps.Skip(1).Where(u => string.IsNullOrEmpty(kw) || u.Name.Contains(kw, StringComparison.OrdinalIgnoreCase));
-        IEnumerable<FollowUser> ordered = mode switch
+        for (var i = 1; i < _allUps.Count; i++)
         {
-            FollowSortMode.UnreadFirst => rest.OrderByDescending(u => u.NewCount > 0),
-            _ => rest
-        };
+            if (!_upFollowOrder.ContainsKey(_allUps[i].Mid))
+                _upFollowOrder[_allUps[i].Mid] = i;
+        }
+        var rest = _allUps.Skip(1)
+            .Where(u => string.IsNullOrEmpty(kw) || u.Name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var ordered = FollowSorting.Arrange(rest, _upLatestTs, _upFollowOrder, mode);
 
-        _visibleUps.Clear();
-        if (_allUps.Count > 0) _visibleUps.Add(_allUps[0]);
-        foreach (var u in ordered) _visibleUps.Add(u);
+        _suppressUpSelection = true;
+        try
+        {
+            _visibleUps.Clear();
+            if (_allUps.Count > 0) _visibleUps.Add(_allUps[0]);
+            foreach (var u in ordered) _visibleUps.Add(u);
+
+            var selected = _visibleUps.FirstOrDefault(u => u.Mid == _selectedMid) ?? _visibleUps.FirstOrDefault();
+            if (selected != null && !ReferenceEquals(UpListView.SelectedItem, selected))
+                UpListView.SelectedItem = selected;
+        }
+        finally
+        {
+            _suppressUpSelection = false;
+        }
 
         RebuildTabletStrip();
         UpdateSortChipsUi();
@@ -274,11 +297,14 @@ public sealed partial class FollowPage : Page
 
     private void OnUpSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_suppressUpSelection) return;
         if (UpListView.SelectedItem is FollowUser u) SelectUp(u);
     }
 
     private void SelectUp(FollowUser u)
     {
+        // 点击未读 UP 只原地消除红点并加载该 UP 的动态，绝不立刻触发左栏刷新重排（避免刚点中的条目瞬间跳走）
+        _allowFeedSortOnce = false;
         _selectedMid = u.Mid;
         if (u.NewCount > 0) u.NewCount = 0;
         RebuildTabletStrip();
@@ -290,9 +316,11 @@ public sealed partial class FollowPage : Page
 
     private async Task LoadAllFeedAsync(bool reset)
     {
-        if (_allLoading || !CoreSvc.Session.HasLogin) return;
-        if (!reset && !_allHasMore) return;
+        if (!CoreSvc.Session.HasLogin) return;
+        if (!reset && (_allLoading || !_allHasMore)) return;
 
+        var myGen = ++_allFeedGen;
+        var targetMid = _selectedMid;
         _allLoading = true;
         if (reset)
         {
@@ -307,7 +335,8 @@ public sealed partial class FollowPage : Page
         {
             var (ok, err, list, next, hasMore) = await CoreSvc.Api.GetDynamicFeedFullAsync(
                 string.IsNullOrEmpty(_allOffset) ? null : _allOffset,
-                _selectedMid);
+                targetMid);
+            if (myGen != _allFeedGen) return;
 
             _allOffset = next ?? "";
             _allHasMore = hasMore && !string.IsNullOrEmpty(_allOffset);
@@ -321,20 +350,40 @@ public sealed partial class FollowPage : Page
                 }
                 return;
             }
-            foreach (var d in list) _allDynamics.Add(d);
+            var tsChanged = false;
+            foreach (var d in list)
+            {
+                _allDynamics.Add(d);
+                if (d.AuthorMid > 0 && d.PubTs > 0 && (!_upLatestTs.TryGetValue(d.AuthorMid, out var prev) || d.PubTs > prev))
+                {
+                    _upLatestTs[d.AuthorMid] = d.PubTs;
+                    tsChanged = true;
+                }
+            }
+            if (reset && targetMid == 0 && _allowFeedSortOnce)
+            {
+                _allowFeedSortOnce = false;
+                if (tsChanged && CoreSvc.Settings.FollowSortMode != FollowSortMode.FollowOrder)
+                    ApplyUpSortAndFilter();
+            }
         }
         finally
         {
-            _allLoading = false;
-            AllLoadingRing.IsActive = false;
+            if (myGen == _allFeedGen)
+            {
+                _allLoading = false;
+                AllLoadingRing.IsActive = false;
+            }
         }
     }
 
     private async Task LoadVideoFeedAsync(bool reset)
     {
-        if (_videoLoading || !CoreSvc.Session.HasLogin) return;
-        if (!reset && !_videoHasMore) return;
+        if (!CoreSvc.Session.HasLogin) return;
+        if (!reset && (_videoLoading || !_videoHasMore)) return;
 
+        var myGen = ++_videoFeedGen;
+        var targetMid = _selectedMid;
         _videoLoading = true;
         if (reset)
         {
@@ -353,9 +402,10 @@ public sealed partial class FollowPage : Page
 
         try
         {
-            var (ok, err, vids, next, hasMore) = _selectedMid > 0
-                ? await LoadSingleUpVideosAsync(_selectedMid, _videoOffset)
+            var (ok, err, vids, next, hasMore) = targetMid > 0
+                ? await LoadSingleUpVideosAsync(targetMid, _videoOffset)
                 : await CoreSvc.Api.GetDynamicFeedAsync(_videoOffset);
+            if (myGen != _videoFeedGen) return;
 
             _videoOffset = next ?? "";
             _videoHasMore = hasMore && !string.IsNullOrEmpty(_videoOffset);
@@ -374,8 +424,14 @@ public sealed partial class FollowPage : Page
             if (reset) FollowVideoWall.SetItems(vids);
             else FollowVideoWall.AppendItems(vids);
 
+            var tsChanged = false;
             foreach (var v in vids)
             {
+                if (v.OwnerMid > 0 && v.Pubdate > 0 && (!_upLatestTs.TryGetValue(v.OwnerMid, out var prev) || v.Pubdate > prev))
+                {
+                    _upLatestTs[v.OwnerMid] = v.Pubdate;
+                    tsChanged = true;
+                }
                 _videoDynamics.Add(new DynamicItem
                 {
                     Id = v.Bvid,
@@ -388,12 +444,21 @@ public sealed partial class FollowPage : Page
                     Video = v
                 });
             }
+            if (reset && targetMid == 0 && _allowFeedSortOnce)
+            {
+                _allowFeedSortOnce = false;
+                if (tsChanged && CoreSvc.Settings.FollowSortMode != FollowSortMode.FollowOrder)
+                    ApplyUpSortAndFilter();
+            }
         }
         finally
         {
-            _videoLoading = false;
-            VideoLoadingRing.IsActive = false;
-            FollowVideoWall.SetLoadingMore(false);
+            if (myGen == _videoFeedGen)
+            {
+                _videoLoading = false;
+                VideoLoadingRing.IsActive = false;
+                FollowVideoWall.SetLoadingMore(false);
+            }
         }
     }
 

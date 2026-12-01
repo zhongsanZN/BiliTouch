@@ -121,24 +121,27 @@ public partial class ApiClient
             new() { ["oid"]=oid,["type"]=type.ToString(),["pn"]=page.ToString(),["ps"]="20",["sort"]=sort.ToString() },
             referer:"https://t.bilibili.com/");
         if (code != 0 || data == null) return (false,msg ?? "评论加载失败",items,false,0);
-        var d=data.Value;
-        var upper = d.TryGetProperty("upper",out var u) ? GetLongLoose(u,"mid") : 0;
-        if (page == 1 && d.TryGetProperty("top",out var top) && top.ValueKind == System.Text.Json.JsonValueKind.Object)
+        var d = data.Value;
+        if (d.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return (false, "评论响应格式异常", items, false, 0);
+        var prioritizeHot = sort != 0;
+        var upper = d.TryGetProperty("upper", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.Object ? GetLongLoose(u, "mid") : 0;
+        if (page == 1 && d.TryGetProperty("top", out var top) && top.ValueKind == System.Text.Json.JsonValueKind.Object)
         {
-            var pinned=TryObject(top,"upper") ?? TryObject(top,"admin");
-            if (pinned != null) { var c=ParseComment(pinned.Value,true,upper);c.IsPinned=true;items.Add(c); }
+            var pinned = TryObject(top, "upper") ?? TryObject(top, "admin");
+            if (pinned != null) { var c = ParseCommentCore(pinned.Value, true, upper, prioritizeHot); c.IsPinned = true; items.Add(c); }
         }
-        var count=0;
-        if (d.TryGetProperty("replies",out var list) && list.ValueKind == System.Text.Json.JsonValueKind.Array)
-            foreach(var e in list.EnumerateArray())
+        var count = 0;
+        if (d.TryGetProperty("replies", out var list) && list.ValueKind == System.Text.Json.JsonValueKind.Array)
+            foreach (var e in list.EnumerateArray())
             {
-                if(e.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                if (e.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
                 count++;
-                var c=ParseComment(e,true,upper);
-                if(items.All(x=>x.Rpid!=c.Rpid)) items.Add(c);
+                var c = ParseCommentCore(e, true, upper, prioritizeHot);
+                if (items.All(x => x.Rpid != c.Rpid)) items.Add(c);
             }
-        var total=d.TryGetProperty("page",out var p) ? GetLongLoose(p,"count") : 0;
-        return (true,null,items,count >= 20 && (total <= 0 || page*20 < total),total);
+        var total = d.TryGetProperty("page", out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Object ? GetLongLoose(p, "count") : 0;
+        return (true, null, items, count >= 20 && (total <= 0 || page * 20 < total), total);
     }
 
     public Task<(bool ok,string? err)> RepostDynamicAsync(string id,string text)

@@ -16,9 +16,19 @@ namespace BiliTouch.Services;
 /// </summary>
 public static class ArticleParser
 {
-    private static readonly Regex BvidRegex = new(@"BV[0-9A-Za-z]{10}", RegexOptions.Compiled);
-    private static readonly Regex CvRegex = new(@"/read/cv(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex OpusRegex = new(@"/opus/(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly TimeSpan HtmlRegexTimeout = TimeSpan.FromMilliseconds(300);
+    private static readonly Regex BvidRegex = new(@"BV[0-9A-Za-z]{10}", RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex CvRegex = new(@"/read/cv(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex OpusRegex = new(@"/opus/(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex ScriptStyleRegex = new(@"<(script|style)\b[^>]*>[\s\S]*?</\1>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex HtmlCommentRegex = new(@"<!--[\s\S]*?-->", RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex HtmlBlockRegex = new(@"<(?<tag>h[1-6]|p|blockquote|pre|figure|li)\b[^>]*>(?<inner>[\s\S]*?)</\k<tag>>|<(?<self>hr)\b[^>]*?/?>|<(?<imgOnly>img)\b(?<attrs>[^>]*)/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex FigCaptionRegex = new(@"<figcaption\b[^>]*>([\s\S]*?)</figcaption>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex ImgTagRegex = new(@"<img\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex InlineTagRegex = new(@"<(?<tag>a|strong|b|em|i)\b(?<attrs>[^>]*)>(?<inner>[\s\S]*?)</\k<tag>>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex BrTagRegex = new(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly Regex AnyTagRegex = new(@"<[^>]+>", RegexOptions.Compiled, HtmlRegexTimeout);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Regex> AttrRegexCache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>解析 /x/polymer/web-dynamic/v1/opus/detail 或 detail 响应里的 item 对象</summary>
     public static ArticleDetail? ParseOpusItem(JsonElement item, string? opusIdHint = null, string? cvIdHint = null)
@@ -177,17 +187,13 @@ public static class ArticleParser
         if (string.IsNullOrWhiteSpace(html)) return;
 
         // 清理脚本、样式与注释
-        var clean = Regex.Replace(html, @"<(script|style)\b[^>]*>[\s\S]*?</\1>", "", RegexOptions.IgnoreCase);
-        clean = Regex.Replace(clean, @"<!--[\s\S]*?-->", "");
+        var clean = ScriptStyleRegex.Replace(html, "");
+        clean = HtmlCommentRegex.Replace(clean, "");
 
         // 用占位换行分隔顶级常见块级标签，按出现顺序逐个扫描
         // 先处理代码块 <pre>...</pre> 与 <hr> 与 <figure>...</figure> 与 <h1>..<h6> 与 <blockquote> 与 <li> 与 <p>
-        var blockPattern = new Regex(
-            @"<(?<tag>h[1-6]|p|blockquote|pre|figure|li)\b[^>]*>(?<inner>[\s\S]*?)</\k<tag>>|<(?<self>hr)\b[^>]*?/?>|<(?<imgOnly>img)\b(?<attrs>[^>]*)/?>",
-            RegexOptions.IgnoreCase);
-
         int lastEnd = 0;
-        foreach (Match m in blockPattern.Matches(clean))
+        foreach (Match m in HtmlBlockRegex.Matches(clean))
         {
             if (m.Index > lastEnd)
             {
@@ -220,10 +226,10 @@ public static class ArticleParser
 
             if (tag == "figure")
             {
-                var capMatch = Regex.Match(inner, @"<figcaption\b[^>]*>([\s\S]*?)</figcaption>", RegexOptions.IgnoreCase);
+                var capMatch = FigCaptionRegex.Match(inner);
                 var caption = capMatch.Success ? WebUtility.HtmlDecode(StripTagsPreserveBreaks(capMatch.Groups[1].Value)).Trim() : "";
                 var addedImg = false;
-                foreach (Match im in Regex.Matches(inner, @"<img\b[^>]*>", RegexOptions.IgnoreCase))
+                foreach (Match im in ImgTagRegex.Matches(inner))
                 {
                     if (TryAddImageTag(im.Value, caption, detail))
                     {
@@ -745,7 +751,7 @@ public static class ArticleParser
 
     private static void EmitRichParagraphOrImages(string innerHtml, ArticleBlockKind kind, ArticleDetail detail)
     {
-        var imgMatches = Regex.Matches(innerHtml, @"<img\b[^>]*>", RegexOptions.IgnoreCase);
+        var imgMatches = ImgTagRegex.Matches(innerHtml);
         if (imgMatches.Count == 0)
         {
             var (text, runs) = ExtractHtmlTextAndRuns(innerHtml);
@@ -787,12 +793,9 @@ public static class ArticleParser
     {
         var runs = new List<ArticleTextRun>();
         var sb = new StringBuilder();
-        var inlinePattern = new Regex(
-            @"<(?<tag>a|strong|b|em|i)\b(?<attrs>[^>]*)>(?<inner>[\s\S]*?)</\k<tag>>",
-            RegexOptions.IgnoreCase);
 
         int pos = 0;
-        foreach (Match m in inlinePattern.Matches(html))
+        foreach (Match m in InlineTagRegex.Matches(html))
         {
             if (m.Index > pos)
             {
@@ -873,17 +876,27 @@ public static class ArticleParser
 
     private static string ExtractAttr(string attrs, string name)
     {
-        var m = Regex.Match(attrs, $@"\b{name}\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))", RegexOptions.IgnoreCase);
-        if (!m.Success) return "";
-        if (m.Groups[1].Success) return m.Groups[1].Value;
-        if (m.Groups[2].Success) return m.Groups[2].Value;
-        return m.Groups[3].Value;
+        var rx = AttrRegexCache.GetOrAdd(name, static n =>
+            new Regex($@"\b{Regex.Escape(n)}\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))",
+                RegexOptions.IgnoreCase | RegexOptions.Compiled, HtmlRegexTimeout));
+        try
+        {
+            var m = rx.Match(attrs);
+            if (!m.Success) return "";
+            if (m.Groups[1].Success) return m.Groups[1].Value;
+            if (m.Groups[2].Success) return m.Groups[2].Value;
+            return m.Groups[3].Value;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "";
+        }
     }
 
     private static string StripTagsPreserveBreaks(string html)
     {
-        var s = Regex.Replace(html, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"<[^>]+>", "");
+        var s = BrTagRegex.Replace(html, "\n");
+        s = AnyTagRegex.Replace(s, "");
         return s;
     }
 

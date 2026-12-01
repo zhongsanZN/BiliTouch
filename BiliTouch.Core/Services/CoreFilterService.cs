@@ -12,12 +12,36 @@ public sealed record CoreFilterRule(bool IsUp, string Display, string Key, long 
 public sealed class CoreFilterService
 {
     public static CoreFilterService Instance { get; } = new();
+    private const int MaxFilterRules = 500;
 
-    private string[] _titleTerms = Array.Empty<string>();
-    private string[] _upTerms = Array.Empty<string>();
-    private readonly HashSet<string> _upNames = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<long> _upMids = new();
-    private readonly HashSet<string> _titleSet = new(StringComparer.OrdinalIgnoreCase);
+    private sealed class FilterSnapshot
+    {
+        public static readonly FilterSnapshot Empty = new(
+            Array.Empty<string>(),
+            Array.Empty<string>(),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<long>(),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        public string[] TitleTerms { get; }
+        public string[] UpTerms { get; }
+        public HashSet<string> UpNames { get; }
+        public HashSet<long> UpMids { get; }
+        public HashSet<string> TitleSet { get; }
+        public bool HasFilter =>
+            TitleTerms.Length > 0 || UpTerms.Length > 0 || UpNames.Count > 0 || UpMids.Count > 0 || TitleSet.Count > 0;
+
+        public FilterSnapshot(string[] titleTerms, string[] upTerms, HashSet<string> upNames, HashSet<long> upMids, HashSet<string> titleSet)
+        {
+            TitleTerms = titleTerms;
+            UpTerms = upTerms;
+            UpNames = upNames;
+            UpMids = upMids;
+            TitleSet = titleSet;
+        }
+    }
+
+    private volatile FilterSnapshot _snapshot = FilterSnapshot.Empty;
 
     public ObservableCollection<CoreFilterRule> Rules { get; } = new();
     public event Action? Changed;
@@ -48,48 +72,67 @@ public sealed class CoreFilterService
         }
     }
 
-    public bool HasFilter =>
-        _titleTerms.Length > 0 || _upTerms.Length > 0 || _upNames.Count > 0 || _upMids.Count > 0 || _titleSet.Count > 0;
+    public bool HasFilter => _snapshot.HasFilter;
 
     public void Reload()
     {
         var s = CoreSvc.Settings;
-        _titleTerms = SplitTerms(s.FilterTitleKeyword);
-        _upTerms = SplitTerms(s.FilterUpKeyword);
-        _upNames.Clear();
-        _upMids.Clear();
-        _titleSet.Clear();
-        Rules.Clear();
+        var titleTerms = SplitTerms(s.FilterTitleKeyword);
+        var upTerms = SplitTerms(s.FilterUpKeyword);
+        var upNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var upMids = new HashSet<long>();
+        var titleSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var newRules = new List<CoreFilterRule>();
 
-        foreach (var up in s.FilterBlockedUps)
+        List<BlockedUpEntry> upsCopy;
+        lock (s.FilterBlockedUps) { upsCopy = new List<BlockedUpEntry>(s.FilterBlockedUps); }
+        foreach (var up in upsCopy)
         {
-            if (!string.IsNullOrWhiteSpace(up.Name)) _upNames.Add(up.Name.Trim());
-            if (up.Mid > 0) _upMids.Add(up.Mid);
-            Rules.Add(new CoreFilterRule(true, $"UP: {up.Name}", up.Name, up.Mid));
+            if (up == null) continue;
+            if (!string.IsNullOrWhiteSpace(up.Name)) upNames.Add(up.Name.Trim());
+            if (up.Mid > 0) upMids.Add(up.Mid);
+            newRules.Add(new CoreFilterRule(true, $"UP: {up.Name}", up.Name ?? "", up.Mid));
         }
 
-        foreach (var t in s.FilterBlockedTitles)
+        List<string> titlesCopy;
+        lock (s.FilterBlockedTitles) { titlesCopy = new List<string>(s.FilterBlockedTitles); }
+        foreach (var t in titlesCopy)
         {
-            var clean = t.Trim();
+            var clean = t?.Trim() ?? "";
             if (clean.Length == 0) continue;
-            _titleSet.Add(clean);
-            Rules.Add(new CoreFilterRule(false, $"标题: {clean}", clean, 0));
+            titleSet.Add(clean);
+            newRules.Add(new CoreFilterRule(false, $"标题: {clean}", clean, 0));
         }
 
+        // 原子替换不可变规则快照，读路径 Matches() 零锁且绝不发生并发集合修改异常
+        _snapshot = new FilterSnapshot(titleTerms, upTerms, upNames, upMids, titleSet);
+
+        Rules.Clear();
+        foreach (var r in newRules) Rules.Add(r);
         Changed?.Invoke();
     }
 
     public bool Matches(VideoItem item)
     {
-        if (!HasFilter) return true;
-        if (item.OwnerMid > 0 && _upMids.Contains(item.OwnerMid)) return false;
-        if (!string.IsNullOrEmpty(item.Author) && _upNames.Contains(item.Author.Trim())) return false;
-        if (!string.IsNullOrEmpty(item.Title) && _titleSet.Contains(item.Title.Trim())) return false;
+        if (item == null) return true;
+        var snap = _snapshot;
+        if (!snap.HasFilter) return true;
+        var title = item.Title ?? "";
+        var author = item.Author ?? "";
+        if (item.OwnerMid > 0 && snap.UpMids.Contains(item.OwnerMid)) return false;
+        if (author.Length > 0 && snap.UpNames.Contains(author.Trim())) return false;
+        if (title.Length > 0 && snap.TitleSet.Contains(title.Trim())) return false;
 
-        foreach (var t in _titleTerms)
-            if (item.Title.Contains(t, StringComparison.OrdinalIgnoreCase)) return false;
-        foreach (var u in _upTerms)
-            if (item.Author.Contains(u, StringComparison.OrdinalIgnoreCase)) return false;
+        if (title.Length > 0)
+        {
+            foreach (var t in snap.TitleTerms)
+                if (title.Contains(t, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        if (author.Length > 0)
+        {
+            foreach (var u in snap.UpTerms)
+                if (author.Contains(u, StringComparison.OrdinalIgnoreCase)) return false;
+        }
         return true;
     }
 
@@ -98,9 +141,13 @@ public sealed class CoreFilterService
         var clean = name?.Trim() ?? "";
         if (clean.Length == 0 && mid <= 0) return;
         var list = CoreSvc.Settings.FilterBlockedUps;
-        if (list.Any(x => (mid > 0 && x.Mid == mid) || (!string.IsNullOrEmpty(clean) && string.Equals(x.Name, clean, StringComparison.OrdinalIgnoreCase))))
-            return;
-        list.Insert(0, new BlockedUpEntry { Name = clean, Mid = mid });
+        lock (list)
+        {
+            if (list.Any(x => (mid > 0 && x.Mid == mid) || (!string.IsNullOrEmpty(clean) && string.Equals(x.Name, clean, StringComparison.OrdinalIgnoreCase))))
+                return;
+            list.Insert(0, new BlockedUpEntry { Name = clean, Mid = mid });
+            if (list.Count > MaxFilterRules) list.RemoveRange(MaxFilterRules, list.Count - MaxFilterRules);
+        }
         CoreSvc.Settings.Save();
         Reload();
     }
@@ -110,8 +157,12 @@ public sealed class CoreFilterService
         var clean = title?.Trim() ?? "";
         if (clean.Length == 0) return;
         var list = CoreSvc.Settings.FilterBlockedTitles;
-        if (list.Any(x => string.Equals(x, clean, StringComparison.OrdinalIgnoreCase))) return;
-        list.Insert(0, clean);
+        lock (list)
+        {
+            if (list.Any(x => string.Equals(x, clean, StringComparison.OrdinalIgnoreCase))) return;
+            list.Insert(0, clean);
+            if (list.Count > MaxFilterRules) list.RemoveRange(MaxFilterRules, list.Count - MaxFilterRules);
+        }
         CoreSvc.Settings.Save();
         Reload();
     }
@@ -119,9 +170,21 @@ public sealed class CoreFilterService
     public void RemoveRule(CoreFilterRule rule)
     {
         if (rule.IsUp)
-            CoreSvc.Settings.FilterBlockedUps.RemoveAll(x => (rule.Mid > 0 && x.Mid == rule.Mid) || string.Equals(x.Name, rule.Key, StringComparison.OrdinalIgnoreCase));
+        {
+            var list = CoreSvc.Settings.FilterBlockedUps;
+            lock (list)
+            {
+                list.RemoveAll(x => (rule.Mid > 0 && x.Mid == rule.Mid) || string.Equals(x.Name, rule.Key, StringComparison.OrdinalIgnoreCase));
+            }
+        }
         else
-            CoreSvc.Settings.FilterBlockedTitles.RemoveAll(x => string.Equals(x, rule.Key, StringComparison.OrdinalIgnoreCase));
+        {
+            var list = CoreSvc.Settings.FilterBlockedTitles;
+            lock (list)
+            {
+                list.RemoveAll(x => string.Equals(x, rule.Key, StringComparison.OrdinalIgnoreCase));
+            }
+        }
         CoreSvc.Settings.Save();
         Reload();
     }
@@ -130,8 +193,8 @@ public sealed class CoreFilterService
     {
         CoreSvc.Settings.FilterTitleKeyword = "";
         CoreSvc.Settings.FilterUpKeyword = "";
-        CoreSvc.Settings.FilterBlockedUps.Clear();
-        CoreSvc.Settings.FilterBlockedTitles.Clear();
+        lock (CoreSvc.Settings.FilterBlockedUps) { CoreSvc.Settings.FilterBlockedUps.Clear(); }
+        lock (CoreSvc.Settings.FilterBlockedTitles) { CoreSvc.Settings.FilterBlockedTitles.Clear(); }
         CoreSvc.Settings.Save();
         Reload();
     }

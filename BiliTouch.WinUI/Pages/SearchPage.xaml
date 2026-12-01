@@ -252,10 +252,10 @@
                               HorizontalScrollMode="Disabled"
                               Margin="0,0,4,0">
                     <StackPanel Margin="20,14,20,16">
-                        <StackPanel x:Name="SuggestionsSection" Margin="0,0,0,12" Visibility="Collapsed">
+                        <StackPanel x:Name="SuggestionsSection" Margin="0,0,0,4" Visibility="Collapsed">
                             <TextBlock Text="搜索建议" FontSize="13" FontWeight="Bold" Foreground="{StaticResource BiliTextPrimaryBrush}" />
                             <StackPanel x:Name="SuggestionsList" Margin="0,8,0,0" />
-                            <Border Height="1" Margin="0,10,0,0" Background="{StaticResource BiliDividerBrush}" />
+                            <Border x:Name="SuggestionsDivider" Height="1" Margin="0,10,0,0" Background="{StaticResource BiliDividerBrush}" Visibility="Collapsed" />
                         </StackPanel>
 
                         <StackPanel x:Name="HistorySection" Visibility="Collapsed">

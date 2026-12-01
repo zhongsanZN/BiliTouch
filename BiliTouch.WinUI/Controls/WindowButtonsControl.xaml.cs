@@ -19,29 +19,53 @@ public sealed partial class WindowButtonsControl : UserControl
     /// <summary>自定义关闭拦截回调（如播放器逆向一镜到底）；返回 true 表示由宿主接管关闭流程。</summary>
     public Func<bool>? CloseOverride { get; set; }
 
+    private bool _windowClosed;
+
     public WindowButtonsControl()
     {
         InitializeComponent();
         Loaded += (_, _) =>
         {
+            if (_windowClosed) return;
+            WinUiThemeManager.ThemeChanged -= RefreshVisuals;
+            WinUiThemeManager.SkinChanged -= RefreshVisuals;
             WinUiThemeManager.ThemeChanged += RefreshVisuals;
             WinUiThemeManager.SkinChanged += RefreshVisuals;
             RefreshVisuals();
         };
-        Unloaded += (_, _) =>
+        Unloaded += (_, _) => DetachEvents();
+    }
+
+    private void DetachEvents()
+    {
+        WinUiThemeManager.ThemeChanged -= RefreshVisuals;
+        WinUiThemeManager.SkinChanged -= RefreshVisuals;
+        if (_hostWindow != null)
         {
-            WinUiThemeManager.ThemeChanged -= RefreshVisuals;
-            WinUiThemeManager.SkinChanged -= RefreshVisuals;
-            if (_hostWindow?.AppWindow != null)
+            _hostWindow.Closed -= OnHostWindowClosed;
+            if (_hostWindow.AppWindow != null)
                 _hostWindow.AppWindow.Changed -= OnAppWindowChanged;
-        };
+        }
+    }
+
+    private void OnHostWindowClosed(object sender, WindowEventArgs args)
+    {
+        _windowClosed = true;
+        DetachEvents();
+        _hostWindow = null;
     }
 
     public void AttachWindow(Window window)
     {
-        if (_hostWindow?.AppWindow != null)
-            _hostWindow.AppWindow.Changed -= OnAppWindowChanged;
+        if (_hostWindow != null)
+        {
+            _hostWindow.Closed -= OnHostWindowClosed;
+            if (_hostWindow.AppWindow != null)
+                _hostWindow.AppWindow.Changed -= OnAppWindowChanged;
+        }
+        _windowClosed = false;
         _hostWindow = window;
+        _hostWindow.Closed += OnHostWindowClosed;
         if (_hostWindow.AppWindow != null)
             _hostWindow.AppWindow.Changed += OnAppWindowChanged;
         UpdateMaxGlyph();
@@ -62,6 +86,7 @@ public sealed partial class WindowButtonsControl : UserControl
 
     public void RefreshVisuals()
     {
+        if (_windowClosed) return;
         var icon = EffectiveIconBrush;
         MinGlyph.Foreground = icon;
         MaxGlyph.Foreground = icon;

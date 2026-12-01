@@ -41,6 +41,7 @@ public sealed partial class DynamicPublishWindow : Window
     private Flyout? _emoteFlyout;
     private EmotePickerControl? _emotePicker;
     private bool _publishing;
+    private bool _closed;
 
     public UIElement AuditRoot => RootGrid;
     public event Action? Published;
@@ -82,7 +83,11 @@ public sealed partial class DynamicPublishWindow : Window
         }
 
         WinUiThemeManager.ThemeChanged += OnThemeChanged;
-        Closed += (_, _) => WinUiThemeManager.ThemeChanged -= OnThemeChanged;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            WinUiThemeManager.ThemeChanged -= OnThemeChanged;
+        };
     }
 
     private void InsertTextAtCaret(string text)
@@ -180,36 +185,56 @@ public sealed partial class DynamicPublishWindow : Window
             RebuildImageStrip();
 
             foreach (var item in newlyAdded)
+            {
+                if (_closed || !_images.Contains(item)) continue;
                 await UploadImageItemAsync(item);
+            }
         }
         catch (Exception ex)
         {
-            StatusText.Text = "选择图片失败：" + ex.Message;
+            if (!_closed) StatusText.Text = "选择图片失败：" + ex.Message;
         }
     }
 
     private async Task UploadImageItemAsync(PendingImage item)
     {
+        if (_closed || !_images.Contains(item) || (item.Uploading && item.Uploaded == null && !item.Failed && !string.IsNullOrEmpty(item.Error)))
+            return;
         item.Uploading = true;
         item.Failed = false;
         item.Error = "";
         RebuildImageStrip();
 
-        var (ok, err, uploaded) = await CoreSvc.Api.UploadDynamicImageAsync(item.LocalPath);
-        item.Uploading = false;
-        if (ok && uploaded != null)
+        try
         {
-            item.Uploaded = uploaded;
-            item.Failed = false;
-            StatusText.Text = "";
+            var (ok, err, uploaded) = await CoreSvc.Api.UploadDynamicImageAsync(item.LocalPath);
+            if (_closed || !_images.Contains(item)) return;
+            item.Uploading = false;
+            if (ok && uploaded != null)
+            {
+                item.Uploaded = uploaded;
+                item.Failed = false;
+                StatusText.Text = "";
+            }
+            else
+            {
+                item.Failed = true;
+                item.Error = err ?? "上传失败";
+                StatusText.Text = $"图片上传失败：{item.Error}（点击缩略图可重试）";
+            }
+            RebuildImageStrip();
         }
-        else
+        catch (Exception ex)
         {
+            item.Uploading = false;
             item.Failed = true;
-            item.Error = err ?? "上传失败";
-            StatusText.Text = $"图片上传失败：{item.Error}（点击缩略图可重试）";
+            item.Error = ex.Message;
+            if (!_closed && _images.Contains(item))
+            {
+                StatusText.Text = $"图片上传失败：{ex.Message}";
+                RebuildImageStrip();
+            }
         }
-        RebuildImageStrip();
     }
 
     private void RebuildImageStrip()
@@ -253,6 +278,7 @@ public sealed partial class DynamicPublishWindow : Window
                     overlay.Tapped += (_, e) =>
                     {
                         e.Handled = true;
+                        if (imgItem.Uploading) return;
                         _ = UploadImageItemAsync(imgItem);
                     };
                 }
@@ -333,19 +359,30 @@ public sealed partial class DynamicPublishWindow : Window
         _publishing = true;
         UpdatePublishState();
         StatusText.Text = "正在发布…";
-        var res = await CoreSvc.Api.CreateDynamicAsync(txt, uploaded.Count > 0 ? uploaded : null);
-        _publishing = false;
-        UpdatePublishState();
-
-        if (res.ok)
+        try
         {
-            AppShell.ShowToast("动态发布成功！");
-            Published?.Invoke();
-            Close();
+            var res = await CoreSvc.Api.CreateDynamicAsync(txt, uploaded.Count > 0 ? uploaded : null);
+            if (_closed) return;
+            if (res.ok)
+            {
+                AppShell.ShowToast("动态发布成功！");
+                Published?.Invoke();
+                Close();
+            }
+            else
+            {
+                StatusText.Text = $"发布失败：{res.err}";
+            }
         }
-        else
+        catch (Exception ex)
         {
-            StatusText.Text = $"发布失败：{res.err}";
+            CoreHost.ReportError(ex);
+            if (!_closed) StatusText.Text = $"发布异常：{ex.Message}";
+        }
+        finally
+        {
+            _publishing = false;
+            if (!_closed) UpdatePublishState();
         }
     }
 

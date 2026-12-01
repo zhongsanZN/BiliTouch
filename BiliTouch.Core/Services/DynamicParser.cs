@@ -274,9 +274,12 @@ public static class DynamicParser
                 additional.ValueKind == JsonValueKind.Object)
                 ReadAdditional(additional, item);
 
-            // ⑤ 富文本节点(话题 / @ / 表情 / 链接) —— 只读 text 的话这些全是死字
+            // ⑤ 富文本节点(话题 / @ / 表情 / 链接) —— 仅当 desc 非空时覆盖，避免用空 {} 抹掉上方 opus.summary 已解析出的富文本节点
             if (md.TryGetProperty("desc", out var rich) && rich.ValueKind == JsonValueKind.Object)
-                item.RichNodes = ReadRichNodes(rich);
+            {
+                var descNodes = ReadRichNodes(rich);
+                if (descNodes.Count > 0) item.RichNodes = descNodes;
+            }
 
             // ⑥ 话题的**权威来源**(2026-11-04 实测补): module_dynamic.topic{ id, name, jump_url }。
             //   为什么不能只靠 rich_text_nodes: 那里的 TOPIC 节点 rid 恒为空串,

@@ -26,6 +26,22 @@ public static class AtomicFile
         }
     }
 
+    public static void WriteAllBytes(string path, byte[] bytes)
+    {
+        EnsureDirectory(path);
+        var tmp = BuildTempPath(path);
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(tmp);
+            throw;
+        }
+    }
+
     public static async Task WriteAllBytesAsync(string path, byte[] bytes, CancellationToken ct = default)
     {
         EnsureDirectory(path);

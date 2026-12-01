@@ -17,9 +17,11 @@ public partial class ApiClient
   if(beforeId>0)query["id"]=beforeId.ToString();
   if(beforeTime>0)query[kind switch{"reply"=>"reply_time","at"=>"at_time",_=>"like_time"}]=beforeTime.ToString();
   var(code,msg,data)=await GetJsonAsync("https://api.bilibili.com/x/msgfeed/"+kind,query,referer:"https://message.bilibili.com/");
-  if(code!=0 || data==null)return(false,msg??"消息加载失败",new(),false);
+  if(code!=0 || data==null || data.Value.ValueKind!=JsonValueKind.Object)return(false,msg??"消息加载失败",new(),false);
   var items=ParseMessageNotifications(data.Value,kind);
-  var cursor=data.Value.TryGetProperty("cursor",out var c0)?c0:data.Value.TryGetProperty("total",out var total) && total.TryGetProperty("cursor",out var c1)?c1:default;
+  var cursor=data.Value.TryGetProperty("cursor",out var c0) && c0.ValueKind==JsonValueKind.Object
+   ? c0
+   : (data.Value.TryGetProperty("total",out var total) && total.ValueKind==JsonValueKind.Object && total.TryGetProperty("cursor",out var c1) && c1.ValueKind==JsonValueKind.Object ? c1 : default);
   var ended=cursor.ValueKind==JsonValueKind.Object && cursor.TryGetProperty("is_end",out var end) && (end.ValueKind==JsonValueKind.True || end.ToString()=="1");
   return(true,null,items,!ended && items.Count>=30);
  }

@@ -8,6 +8,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BiliTouch.Playback;
+using BiliTouch.Services;
+using BiliTouch.WinUI.Helpers;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
 using Vortice.Direct3D;
@@ -24,6 +26,28 @@ public sealed record BackBufferProbeResult(
     int NonBlackPixels,
     int AccentDanmakuPixels,
     string? SavedImagePath);
+
+public sealed record DetailedPlaybackStats(
+    string EngineVersion,
+    string GpuAdapter,
+    string VideoCodec,
+    string Hwdec,
+    int VideoWidth,
+    int VideoHeight,
+    double Fps,
+    string PixelFormat,
+    string ColorPrimaries,
+    string ColorTrc,
+    string SurfaceModeSummary,
+    string ColorManagementSummary,
+    string EnhancementSummary,
+    string AudioCodec,
+    string AudioChannels,
+    string AudioSampleRate,
+    string AudioOutputSummary,
+    long RenderedFrames,
+    long DroppedFrames,
+    double CacheSeconds);
 
 /// <summary>
 /// 基于 libmpv 原生 Direct3D 11 Render API（MPV_RENDER_API_TYPE_D3D11）与 WinUI 3 SwapChainPanel
@@ -59,7 +83,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private readonly object _d3dLock = new();
     private readonly object _resizeLock = new();
+    private readonly object _signalLock = new();
     private readonly AutoResetEvent _renderSignal = new(false);
+    private bool _signalDisposed;
     private readonly D3D11DanmakuCompositor _danmaku = new();
 
     private SwapChainPanel? _panel;
@@ -76,10 +102,22 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private Thread? _renderThread;
     private Thread? _eventThread;
-    private volatile bool _disposed;
+    private int _disposedFlag;
+    private bool _disposed => Volatile.Read(ref _disposedFlag) != 0;
     private volatile bool _resizePending;
     private volatile bool _forceMpvRedraw;
     private volatile bool _hasVideoFrame;
+    private volatile bool _recreateSurfacePending;
+    private volatile bool _desiredHdrSurface;
+    private Format _surfaceFormat = Format.B8G8R8A8_UNorm;
+    private bool _isHdrSurface;
+    private DisplayColorInfo _displayInfo = new("", 8, false, 0f, 203f, 203f, "");
+    private string _colorSummary = "SDR";
+    private string _audioOutputSummary = "自动兼容";
+    private bool _isMirrored;
+    private bool _isLooping;
+    private string _aspectMode = "auto";
+    private bool _useCasShaderActive;
     private int _firstFrameNotified;
     private volatile ProbeRequest? _probeRequest;
     private volatile VideoFrameProbeRequest? _videoFrameProbeRequest;
@@ -96,6 +134,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private long _presentedFrames;
     private int _videoWidth;
     private int _videoHeight;
+    private int _sourceVideoWidth;
+    private int _sourceVideoHeight;
     private bool _isPaused;
     private bool _isBuffering;
     private bool _isIdle = true;
@@ -105,6 +145,15 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private VideoEnhancementPreset _activeEnhancementPreset = VideoEnhancementPreset.None;
     private bool _isEnhancementActive;
     private string _enhancementSummary = "未启用";
+    private string _baseEnhancementLabel = "未启用";
+    private bool _casAppliedLast;
+    private string _hwVsrMode = ""; // "", "auto", "nvidia", "intel"
+    private double _hwVsrScale = 2.0;
+    private bool _nvidiaTrueHdr;
+    private string _activeVppFilter = "";
+    private string _activeVppStatus = "";
+    private string _vppDriverConfirm = "";
+    private bool _nvidiaHdrDriverConfirmed;
     private volatile string? _pendingAudioUri;
     private int _audioFallbackTried;
 
@@ -119,9 +168,19 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public bool IsInitialized => _mpv != IntPtr.Zero && _renderCtx != IntPtr.Zero && !_disposed;
     public long PresentedFrames => Interlocked.Read(ref _presentedFrames);
     public string GpuAdapterName => _gpuAdapterName;
+    public uint GpuVendorId => _gpuVendorId;
+    public string ActiveVppFilter => _activeVppFilter;
+    public string VppDriverConfirmation => _vppDriverConfirm;
     public VideoEnhancementPreset ActiveEnhancementPreset => _activeEnhancementPreset;
     public bool IsEnhancementActive => _isEnhancementActive;
     public string EnhancementSummary => _enhancementSummary;
+    public bool IsHdrSurfaceActive => _isHdrSurface;
+    public string ColorSummary => _colorSummary;
+    public string AudioOutputSummary => _audioOutputSummary;
+    public bool IsMirrored => _isMirrored;
+    public bool IsLooping => _isLooping;
+    public string AspectMode => _aspectMode;
+    public DisplayColorInfo DisplayInfo => _displayInfo;
 
     public event Action<PlaybackState>? StateChanged;
     public event Action<TimeSpan>? PositionChanged;
@@ -133,12 +192,27 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void AttachPanel(SwapChainPanel panel, DispatcherQueue uiQueue, float monitorDpiScale = 0f)
     {
-        if (IsInitialized) return;
+        if (IsInitialized || _disposed) return;
         _panel = panel;
         _uiQueue = uiQueue;
 
         LibMpvNative.EnsureResolverRegistered();
 
+        try
+        {
+            AttachPanelCore(panel, monitorDpiScale);
+        }
+        catch
+        {
+            // 若初始化中途失败（如 mpv_initialize / mpv_render_context_create 失败），立刻回滚已创建的原生 D3D11/DXGI/libmpv 句柄，绝不泄漏
+            Interlocked.Exchange(ref _disposedFlag, 1);
+            DisposeNativeResources();
+            throw;
+        }
+    }
+
+    private void AttachPanelCore(SwapChainPanel panel, float monitorDpiScale)
+    {
         var dpiX = monitorDpiScale > 0.25f ? monitorDpiScale : (panel.CompositionScaleX > 0 ? panel.CompositionScaleX : 1f);
         var dpiY = monitorDpiScale > 0.25f ? monitorDpiScale : (panel.CompositionScaleY > 0 ? panel.CompositionScaleY : 1f);
         var initW = Math.Max(64, (int)Math.Ceiling(panel.ActualWidth * Math.Max(1f, dpiX)));
@@ -148,11 +222,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         _scaleX = _activeScaleX = dpiX;
         _scaleY = _activeScaleY = dpiY;
 
-        // 1. 创建支持视频解码与 Direct2D BGRA 的多线程 D3D11 设备（支持设置页指定解码显卡）
+        // 1. 创建支持视频解码与 Direct2D BGRA 的多线程 D3D11 设备（优先遵循设置页指定解码显卡；自动模式下若启用 NVIDIA/Intel 硬件 VSR 或 RTX Video HDR，自动优选对应厂商 GPU）
         IDXGIAdapter1? preferredAdapter = null;
         try
         {
-            var wantedAdapter = CoreSvc.Settings.DecoderAdapterId;
+            var settings = CoreSvc.Settings;
+            var wantedAdapter = settings.DecoderAdapterId;
             if (!string.IsNullOrWhiteSpace(wantedAdapter) && !string.Equals(wantedAdapter, "auto", StringComparison.OrdinalIgnoreCase))
             {
                 using var enumFactory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
@@ -166,6 +241,31 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         break;
                     }
                     cand.Dispose();
+                }
+            }
+            else if (settings.HardwareAccelerationEnabled)
+            {
+                var enhActive = settings.ExperimentalVideoEnhancement && settings.VideoEnhancementActive;
+                var enhMode = SettingsStore.NormalizeVideoEnhancementMode(settings.VideoEnhancementMode);
+                uint wantedVendor = 0;
+                if ((enhActive && enhMode == "NVIDIA_VSR") || settings.NvidiaTrueHdrEnabled)
+                    wantedVendor = 0x10DE;
+                else if (enhActive && enhMode == "INTEL_VSR")
+                    wantedVendor = 0x8086;
+
+                if (wantedVendor != 0)
+                {
+                    using var enumFactory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+                    for (uint idx = 0; enumFactory.EnumAdapters1(idx, out var cand).Success; idx++)
+                    {
+                        var d = cand.Description1;
+                        if (d.VendorId == wantedVendor && (d.Flags & AdapterFlags.Software) == 0)
+                        {
+                            preferredAdapter = cand;
+                            break;
+                        }
+                        cand.Dispose();
+                    }
                 }
             }
         }
@@ -196,55 +296,32 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             mt?.SetMultithreadProtected(true);
         }
 
-        // 2. 创建 DirectComposition 专用 DXGI SwapChain 并绑定到 WinUI 3 SwapChainPanel
-        using (var dxgiDevice = _device.QueryInterface<IDXGIDevice3>())
-        using (var adapter = dxgiDevice.GetAdapter())
-        using (var factory2 = adapter.GetParent<IDXGIFactory2>())
-        {
-            var adDesc = adapter.Description;
-            _gpuAdapterName = adDesc.Description?.Trim() ?? "";
-            _gpuVendorId = adDesc.VendorId;
-
-            var desc = new SwapChainDescription1
-            {
-                Width = (uint)initW,
-                Height = (uint)initH,
-                Format = Format.B8G8R8A8_UNorm,
-                Stereo = false,
-                SampleDescription = new SampleDescription(1, 0),
-                BufferUsage = Usage.RenderTargetOutput,
-                BufferCount = 2,
-                Scaling = Scaling.Stretch,
-                SwapEffect = SwapEffect.FlipSequential,
-                AlphaMode = AlphaMode.Ignore,
-                Flags = SwapChainFlags.None
-            };
-            _swapChain = factory2.CreateSwapChainForComposition(_device, desc);
-            _swapChain2 = _swapChain.QueryInterfaceOrNull<IDXGISwapChain2>();
-            ApplyScaleTransformLocked(_scaleX, _scaleY);
-        }
-
+        // 2. 探测当前显示器 HDR / 峰值亮度 / 默认 ICC，并创建对应的 DXGI SwapChain（HDR 16-bit Float scRGB 或 SDR 8-bit BGRA）
+        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow();
+        var wantHdr = ShouldUseHdrSurface(CoreSvc.Settings.HdrOutputMode, _displayInfo);
+        _desiredHdrSurface = wantHdr;
+        CreateSwapChainForFormatLocked(initW, initH, wantHdr);
         RecreateVideoCacheTextureLocked(initW, initH);
-        SetPanelSwapChain(panel, _swapChain.NativePointer);
+        SetPanelSwapChain(panel, _swapChain!.NativePointer);
 
         // 3. 把 Win2D 弹幕/字幕合成器直接绑定到同一个 D3D11 设备
-        _danmaku.AttachDevice(_device, () =>
-        {
-            if (!_disposed) _renderSignal.Set();
-        });
+        _danmaku.AttachDevice(_device, SignalRender);
         _danmaku.ApplySettings(CoreSvc.Settings);
 
-        // 4. 初始化 libmpv（vo=libmpv + d3d11va 零拷贝硬件解码，读取设置页硬解与缓冲配置）
+        // 4. 初始化 libmpv（vo=libmpv + d3d11va 零拷贝硬件解码，读取设置页硬解、音频与缓冲配置）
         _mpv = LibMpvNative.mpv_create();
         if (_mpv == IntPtr.Zero)
             throw new InvalidOperationException("mpv_create() 返回空句柄");
+
+        // 订阅 v 级日志用于监听 d3d11vpp 真实驱动激活回执（NVIDIA RTX VSR / Intel VSR / RTX Video HDR）
+        LibMpvNative.mpv_request_log_messages(_mpv, "v");
 
         SetOpt("vo", "libmpv");
         SetOpt("gpu-api", "d3d11");
         SetOpt("hwdec", CoreSvc.Settings.HardwareAccelerationEnabled ? "d3d11va" : "no");
         SetOpt("hwdec-codecs", "all");
         SetOpt("ao", "wasapi,openal");
-        SetOpt("audio-channels", "auto-safe");
+        ApplyInitialAudioOptions(CoreSvc.Settings);
         SetOpt("aid", "auto");
         SetOpt("vid", "auto");
         SetOpt("volume-max", "150");
@@ -297,6 +374,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 throw new InvalidOperationException($"mpv_render_context_create(d3d11) 失败: {LibMpvNative.ErrorString(rc)}");
         }
 
+        // 初始化后立刻下发独立 HDR/色彩/ICC 配置（与超分解耦）
+        ApplyColorAndHdrSettings(CoreSvc.Settings, allowSwapChainSwitch: false);
+
         _updateCallbackDelegate = OnMpvRenderUpdate;
         LibMpvNative.mpv_render_context_set_update_callback(_renderCtx, _updateCallbackDelegate, IntPtr.Zero);
 
@@ -326,7 +406,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         };
         _eventThread.Start();
 
-        _renderSignal.Set();
+        SignalRender();
     }
 
     /// <summary>
@@ -365,7 +445,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _scaleY = sy;
             _resizePending = true;
         }
-        _renderSignal.Set();
+        SignalRender();
     }
 
     public Task OpenAsync(MediaSourceRequest request, CancellationToken ct = default)
@@ -413,6 +493,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         _hasVideoFrame = false;
         _videoWidth = 0;
         _videoHeight = 0;
+        _sourceVideoWidth = 0;
+        _sourceVideoHeight = 0;
         Interlocked.Exchange(ref _firstFrameNotified, 0);
         LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
         UpdateState(PlaybackState.Opening);
@@ -433,7 +515,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             }
         }
 
-        _renderSignal.Set();
+        SignalRender();
         return Task.CompletedTask;
     }
 
@@ -461,6 +543,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         _hasVideoFrame = false;
         _videoWidth = 0;
         _videoHeight = 0;
+        _sourceVideoWidth = 0;
+        _sourceVideoHeight = 0;
         LibMpvNative.Command(_mpv, "stop");
         UpdateState(PlaybackState.Idle);
     }
@@ -505,7 +589,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private const string FidelityFxCasGlsl = """
         //!HOOK MAIN
         //!BIND HOOKED
-        //!DESC BiliTouch FidelityFX CAS Adaptive Sharpen
+        //!DESC BiliTouch FidelityFX CAS Adaptive Sharpen (HDR-Safe)
 
         vec4 hook() {
             float sharpness = 0.62;
@@ -517,8 +601,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
             vec3 mnRGB = min(min(min(d, e.rgb), min(f, b)), h);
             vec3 mxRGB = max(max(max(d, e.rgb), max(f, b)), h);
-            vec3 rcpMRGB = vec3(1.0) / max(mxRGB, vec3(1e-5));
-            vec3 ampRGB = clamp(min(mnRGB, 2.0 - mxRGB) * rcpMRGB, 0.0, 1.0);
+            // HDR 安全归一化：不硬截断 >1.0 高光也不破坏 scRGB 宽色域负值
+            vec3 safeMn = max(mnRGB, vec3(0.0));
+            vec3 safeMx = max(mxRGB, vec3(1e-5));
+            vec3 peakRef = max(safeMx, vec3(1.0));
+            vec3 ampRGB = clamp(min(safeMn, peakRef * 2.0 - safeMx) / safeMx, 0.0, 1.0);
             ampRGB = inversesqrt(max(ampRGB, vec3(1e-5)));
 
             float peak = -3.0 * sharpness + 8.0;
@@ -526,12 +613,23 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             vec3 rcpWeightRGB = vec3(1.0) / (1.0 + 4.0 * wRGB);
 
             vec3 window = (b + d) + (f + h);
-            vec3 outColor = clamp((window * wRGB + e.rgb) * rcpWeightRGB, 0.0, 1.0);
+            vec3 outColor = clamp((window * wRGB + e.rgb) * rcpWeightRGB, mnRGB, mxRGB);
             return vec4(outColor, e.a);
         }
         """;
 
-    private static string? EnsureCasShaderPath()
+    private const string ScRgbWindowsScaleGlsl = """
+        //!HOOK OUTPUT
+        //!BIND HOOKED
+        //!DESC BiliTouch Windows scRGB Output Scale (10000 nits -> 80 nits = 1.0)
+
+        vec4 hook() {
+            vec4 c = HOOKED_texOff(vec2(0.0, 0.0));
+            return vec4(c.rgb * 125.0, c.a);
+        }
+        """;
+
+    private static string? EnsureShaderFile(string fileName, string content)
     {
         try
         {
@@ -540,9 +638,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 : BiliTouch.Services.AppPaths.CacheRoot;
             var dir = Path.Combine(root, "shaders");
             Directory.CreateDirectory(dir);
-            var path = Path.Combine(dir, "bilitouch-cas.glsl");
-            if (!File.Exists(path) || !string.Equals(File.ReadAllText(path), FidelityFxCasGlsl, StringComparison.Ordinal))
-                File.WriteAllText(path, FidelityFxCasGlsl, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var path = Path.Combine(dir, fileName);
+            if (!File.Exists(path) || !string.Equals(File.ReadAllText(path), content, StringComparison.Ordinal))
+                File.WriteAllText(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             return path;
         }
         catch
@@ -551,10 +649,309 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         }
     }
 
+    private bool SyncGlslShaders(bool useCas, bool useScRgbScale)
+    {
+        if (!IsInitialized) return false;
+        var list = new List<string>(2);
+        var casAdded = false;
+        if (useCas)
+        {
+            var casPath = EnsureShaderFile("bilitouch-cas.glsl", FidelityFxCasGlsl);
+            if (!string.IsNullOrEmpty(casPath))
+            {
+                list.Add(casPath);
+                casAdded = true;
+            }
+        }
+        if (useScRgbScale)
+        {
+            var scPath = EnsureShaderFile("bilitouch-scrgb-scale.glsl", ScRgbWindowsScaleGlsl);
+            if (!string.IsNullOrEmpty(scPath))
+                list.Add(scPath);
+        }
+        var joined = list.Count == 0 ? "" : string.Join(";", list);
+        var rc = LibMpvNative.mpv_set_property_string(_mpv, "glsl-shaders", joined);
+        return casAdded && rc >= 0;
+    }
+
+    private static bool ShouldUseHdrSurface(string? hdrOutputMode, DisplayColorInfo display)
+    {
+        var norm = SettingsStore.NormalizeHdrOutputMode(hdrOutputMode);
+        if (norm == "Passthrough") return true;
+        if (norm == "ToneMap") return false;
+        return display.IsHdrActive;
+    }
+
+    private void CreateSwapChainForFormatLocked(int width, int height, bool wantHdr)
+    {
+        if (_device == null) return;
+        using var dxgiDevice = _device.QueryInterface<IDXGIDevice3>();
+        using var adapter = dxgiDevice.GetAdapter();
+        using var factory2 = adapter.GetParent<IDXGIFactory2>();
+
+        var adDesc = adapter.Description;
+        _gpuAdapterName = adDesc.Description?.Trim() ?? "";
+        _gpuVendorId = adDesc.VendorId;
+
+        IDXGISwapChain1? created = null;
+        var activeHdr = false;
+        var fmt = Format.B8G8R8A8_UNorm;
+
+        if (wantHdr)
+        {
+            try
+            {
+                // Windows Advanced Color 原生 16-bit Float scRGB（1.0 = 80 nits, 2.5375 = 203 nits SDR 白, 9.01 = 721 nits）：
+                // 同时兼容 libmpv D3D11 无损宽色域 HDR 输出与 Win2D (Direct2D) 同表面硬件弹幕合成！
+                var hdrDesc = new SwapChainDescription1
+                {
+                    Width = (uint)Math.Max(64, width),
+                    Height = (uint)Math.Max(64, height),
+                    Format = Format.R16G16B16A16_Float,
+                    Stereo = false,
+                    SampleDescription = new SampleDescription(1, 0),
+                    BufferUsage = Usage.RenderTargetOutput,
+                    BufferCount = 3,
+                    Scaling = Scaling.Stretch,
+                    SwapEffect = SwapEffect.FlipSequential,
+                    AlphaMode = AlphaMode.Ignore,
+                    Flags = SwapChainFlags.None
+                };
+                var candidate = factory2.CreateSwapChainForComposition(_device, hdrDesc);
+                using var sc3 = candidate.QueryInterfaceOrNull<IDXGISwapChain3>();
+                if (sc3 != null)
+                {
+                    sc3.SetColorSpace1(ColorSpaceType.RgbFullG10NoneP709);
+                    created = candidate;
+                    activeHdr = true;
+                    fmt = Format.R16G16B16A16_Float;
+                }
+                else
+                {
+                    candidate.Dispose();
+                }
+            }
+            catch
+            {
+                created?.Dispose();
+                created = null;
+            }
+        }
+
+        if (created == null)
+        {
+            var sdrDesc = new SwapChainDescription1
+            {
+                Width = (uint)Math.Max(64, width),
+                Height = (uint)Math.Max(64, height),
+                Format = Format.B8G8R8A8_UNorm,
+                Stereo = false,
+                SampleDescription = new SampleDescription(1, 0),
+                BufferUsage = Usage.RenderTargetOutput,
+                BufferCount = 3,
+                Scaling = Scaling.Stretch,
+                SwapEffect = SwapEffect.FlipSequential,
+                AlphaMode = AlphaMode.Ignore,
+                Flags = SwapChainFlags.None
+            };
+            created = factory2.CreateSwapChainForComposition(_device, sdrDesc);
+            using var sc3 = created.QueryInterfaceOrNull<IDXGISwapChain3>();
+            try { sc3?.SetColorSpace1(ColorSpaceType.RgbFullG22NoneP709); } catch { }
+            activeHdr = false;
+            fmt = Format.B8G8R8A8_UNorm;
+        }
+
+        try { _swapChain2?.Dispose(); } catch { }
+        try { _swapChain?.Dispose(); } catch { }
+        _swapChain = created;
+        _swapChain2 = _swapChain.QueryInterfaceOrNull<IDXGISwapChain2>();
+        _surfaceFormat = fmt;
+        _isHdrSurface = activeHdr;
+        ApplyScaleTransformLocked(_scaleX, _scaleY);
+    }
+
+    private void ApplyInitialAudioOptions(SettingsStore settings)
+    {
+        var dev = string.IsNullOrWhiteSpace(settings.AudioOutputDevice) ? "auto" : settings.AudioOutputDevice;
+        SetOpt("audio-device", dev);
+        var mode = SettingsStore.NormalizeAudioOutputMode(settings.AudioOutputMode);
+        switch (mode)
+        {
+            case "SpdifBitstream":
+                SetOpt("audio-spdif", "eac3,ac3");
+                SetOpt("audio-exclusive", "yes");
+                SetOpt("audio-channels", "auto");
+                SetOpt("ad-lavc-downmix", "no");
+                _audioOutputSummary = "源码直通 (WASAPI 独占 E-AC-3/AC-3)";
+                break;
+            case "Multichannel51":
+                SetOpt("audio-spdif", "");
+                SetOpt("audio-exclusive", "no");
+                SetOpt("audio-channels", "5.1");
+                SetOpt("ad-lavc-downmix", "no");
+                _audioOutputSummary = "多声道 5.1 PCM 直出 (适配杜比空间音效)";
+                break;
+            default:
+                SetOpt("audio-spdif", "");
+                SetOpt("audio-exclusive", "no");
+                SetOpt("audio-channels", "auto-safe");
+                SetOpt("ad-lavc-downmix", "yes");
+                _audioOutputSummary = "自动兼容";
+                break;
+        }
+    }
+
+    /// <summary>热切换音频输出模式与设备（自动兼容 / 多声道 5.1 直出 / HDMI 源码直通），通过 ao-reload 立即生效。</summary>
+    public void ApplyAudioOutputSettings(SettingsStore settings)
+    {
+        if (!IsInitialized) return;
+        var dev = string.IsNullOrWhiteSpace(settings.AudioOutputDevice) ? "auto" : settings.AudioOutputDevice;
+        LibMpvNative.mpv_set_property_string(_mpv, "audio-device", dev);
+        var mode = SettingsStore.NormalizeAudioOutputMode(settings.AudioOutputMode);
+        switch (mode)
+        {
+            case "SpdifBitstream":
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "eac3,ac3");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "yes");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto");
+                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
+                _audioOutputSummary = "源码直通 (WASAPI 独占 E-AC-3/AC-3)";
+                break;
+            case "Multichannel51":
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "5.1");
+                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
+                _audioOutputSummary = "多声道 5.1 PCM 直出 (适配杜比空间音效)";
+                break;
+            default:
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto-safe");
+                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "yes");
+                _audioOutputSummary = "自动兼容";
+                break;
+        }
+        LibMpvNative.CommandAsync(_mpv, "ao-reload");
+    }
+
     /// <summary>
-    /// 直接响应设置页的「视频画质增强」开关、模式与 HDR 色调映射配置（支持播放中热切换实时对比）。
+    /// 独立管理 HDR / 杜比视界输出模式、色调映射算法、目标峰值亮度与显示器 ICC 色彩配置文件（与超分辨率彻底解耦）。
+    /// </summary>
+    public void ApplyColorAndHdrSettings(SettingsStore settings, bool allowSwapChainSwitch = true)
+    {
+        if (!IsInitialized) return;
+        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow();
+        var wantHdr = ShouldUseHdrSurface(settings.HdrOutputMode, _displayInfo);
+
+        if (allowSwapChainSwitch && wantHdr != _isHdrSurface)
+        {
+            _desiredHdrSurface = wantHdr;
+            _recreateSurfacePending = true;
+            SignalRender();
+        }
+
+        var useHdrTarget = allowSwapChainSwitch ? wantHdr : _isHdrSurface;
+        var algo = SettingsStore.NormalizeToneMappingAlgorithm(settings.HdrToneMappingAlgorithm);
+        var computePeak = settings.HdrComputePeak;
+        var iccMode = SettingsStore.NormalizeIccProfileMode(settings.IccProfileMode);
+        var iccPath = settings.IccProfilePath ?? "";
+
+        if (useHdrTarget)
+        {
+            // 原生 16-bit Float scRGB HDR 直通管线：libmpv target-trc=scrgb (1.0=10000 nits) 经 OUTPUT 缩放 *125.0 精准对齐 Windows scRGB (1.0=80 nits, 2.5375=203 nits)
+            var peakNits = settings.HdrTargetPeakNits > 0
+                ? settings.HdrTargetPeakNits
+                : (int)Math.Clamp(Math.Round(_displayInfo.MaxLuminance), 203, 2000);
+            LibMpvNative.mpv_set_property_string(_mpv, "target-trc", "scrgb");
+            LibMpvNative.mpv_set_property_string(_mpv, "target-prim", "bt.709");
+            LibMpvNative.mpv_set_property_string(_mpv, "target-peak", peakNits.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            LibMpvNative.mpv_set_property_string(_mpv, "tone-mapping", algo);
+            // 原生 HDR 直通（含杜比视界）直接按显示器真实峰值亮度线性直出，关闭 vo_gpu 每帧全分辨率计算峰值同步管线（杜绝 4K 杜比视界弹幕掉帧与亮度泵动）
+            LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", "no");
+            LibMpvNative.mpv_set_property_string(_mpv, "gamut-mapping-mode", "perceptual");
+            SyncGlslShaders(_useCasShaderActive, useScRgbScale: true);
+
+            if (iccMode == "Custom" && !string.IsNullOrWhiteSpace(iccPath) && File.Exists(iccPath))
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile-auto", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile", iccPath);
+                _colorSummary = $"HDR 直通 (16-bit scRGB {peakNits} nits) + 自定义 ICC ({Path.GetFileName(iccPath)})";
+            }
+            else
+            {
+                // HDR 直通下自动跳过 SDR ICC，防止 Windows ACM 与 ICC 双重伽马校色发灰
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile-auto", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile", "");
+                _colorSummary = $"HDR 直通 (16-bit scRGB · 峰值 {peakNits} nits · 溢出 {algo})";
+            }
+        }
+        else
+        {
+            // SDR / HDR→SDR 独立色调映射管线
+            LibMpvNative.mpv_set_property_string(_mpv, "target-trc", "auto");
+            LibMpvNative.mpv_set_property_string(_mpv, "target-prim", "auto");
+            var peakStr = settings.HdrTargetPeakNits > 0
+                ? settings.HdrTargetPeakNits.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "203";
+            LibMpvNative.mpv_set_property_string(_mpv, "target-peak", peakStr);
+            LibMpvNative.mpv_set_property_string(_mpv, "tone-mapping", algo);
+            LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", computePeak ? "yes" : "no");
+            LibMpvNative.mpv_set_property_string(_mpv, "gamut-mapping-mode", "perceptual");
+            SyncGlslShaders(_useCasShaderActive, useScRgbScale: false);
+
+            string iccTag;
+            if (iccMode == "Custom" && !string.IsNullOrWhiteSpace(iccPath) && File.Exists(iccPath))
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile-auto", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile", iccPath);
+                iccTag = $"ICC: {Path.GetFileName(iccPath)}";
+            }
+            else if (iccMode == "Auto")
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile", "");
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile-auto", "yes");
+                iccTag = string.IsNullOrWhiteSpace(_displayInfo.DefaultIccPath)
+                    ? "自动显示器 ICC"
+                    : $"自动 ICC ({Path.GetFileName(_displayInfo.DefaultIccPath)})";
+            }
+            else
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile-auto", "no");
+                LibMpvNative.mpv_set_property_string(_mpv, "icc-profile", "");
+                iccTag = "ICC 关";
+            }
+            _colorSummary = $"SDR 色调映射 ({algo}{(computePeak ? "+动态峰值" : "")}) · {iccTag}";
+        }
+
+        _nvidiaTrueHdr = settings.NvidiaTrueHdrEnabled;
+        if (_nvidiaTrueHdr)
+        {
+            if (!settings.HardwareAccelerationEnabled)
+                _colorSummary += " · RTX Video HDR (需开启 GPU 硬解)";
+            else if (_gpuVendorId == 0x10DE)
+                _colorSummary += " · RTX Video HDR (SDR→HDR)";
+            else
+                _colorSummary += " · RTX Video HDR (重开播放器自动切至 N 卡)";
+        }
+        RebuildHardwareVppFilter();
+
+        _forceMpvRedraw = true;
+        SignalRender();
+    }
+
+    /// <summary>
+    /// 响应设置页的「视频画质增强 / 超分辨率」（与 HDR 色调映射彻底解耦）：
+    /// 保留原有两套综合预设，并支持「仅 EWA 纯超分」「仅 Spline36 纯缩放」「自由组合自定义」
+    /// 以及原生显卡硬件 AI 超分（NVIDIA RTX VSR / Intel VSR，经 libmpv d3d11vpp 零拷贝硬解直出）。
     /// </summary>
     public void ApplyEnhancementSettings(bool experimentalEnabled, bool active, string? mode, bool hdrToneMap)
+    {
+        var s = CoreSvc.Settings;
+        ApplyEnhancementSettings(experimentalEnabled, active, mode, s.VideoScalerAlgorithm, s.VideoCasSharpen, s.VideoDeband, s.HardwareVsrScale);
+    }
+
+    public void ApplyEnhancementSettings(bool experimentalEnabled, bool active, string? mode, string? customScaler, bool customCas, bool customDeband, double? hardwareVsrScale = null)
     {
         if (!IsInitialized) return;
         if (!experimentalEnabled || !active)
@@ -563,34 +960,119 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             return;
         }
 
-        var isScalerMode = string.Equals(mode?.Trim(), "视频处理器缩放", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(mode?.Trim(), "scaler", StringComparison.OrdinalIgnoreCase);
+        var normMode = SettingsStore.NormalizeVideoEnhancementMode(mode);
+        switch (normMode)
+        {
+            case "显卡硬件VSR":
+                _hwVsrMode = "auto";
+                _hwVsrScale = SettingsStore.NormalizeHardwareVsrScale(hardwareVsrScale ?? CoreSvc.Settings.HardwareVsrScale);
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "spline36",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: false,
+                    sharpen: 0,
+                    useCasShader: false,
+                    label: "显卡硬件 AI 超分（自动）",
+                    keepHwVsrMode: true);
+                break;
 
-        if (isScalerMode)
-        {
-            ApplyEnhancementCore(
-                preset: hdrToneMap ? VideoEnhancementPreset.HdrToneMap : VideoEnhancementPreset.HighQuality,
-                scale: "spline36",
-                cscale: "spline36",
-                dscale: "mitchell",
-                deband: true,
-                sharpen: 0.28,
-                useCasShader: true,
-                hdrToneMap: hdrToneMap,
-                label: hdrToneMap ? "Spline36+CAS 锐化 + HDR 色调映射" : "Spline36 缩放 + CAS 锐化 + 去色带");
-        }
-        else
-        {
-            ApplyEnhancementCore(
-                preset: hdrToneMap ? VideoEnhancementPreset.HdrToneMap : VideoEnhancementPreset.HighQuality,
-                scale: "ewa_lanczossharp",
-                cscale: "spline36",
-                dscale: "mitchell",
-                deband: true,
-                sharpen: 0.36,
-                useCasShader: true,
-                hdrToneMap: hdrToneMap,
-                label: hdrToneMap ? "EWA 超分+CAS 锐化 + HDR 色调映射" : "EWA 超分 + CAS 锐化 + 去色带");
+            case "NVIDIA_VSR":
+                _hwVsrMode = "nvidia";
+                _hwVsrScale = SettingsStore.NormalizeHardwareVsrScale(hardwareVsrScale ?? CoreSvc.Settings.HardwareVsrScale);
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "spline36",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: false,
+                    sharpen: 0,
+                    useCasShader: false,
+                    label: "NVIDIA RTX VSR",
+                    keepHwVsrMode: true);
+                break;
+
+            case "INTEL_VSR":
+                _hwVsrMode = "intel";
+                _hwVsrScale = SettingsStore.NormalizeHardwareVsrScale(hardwareVsrScale ?? CoreSvc.Settings.HardwareVsrScale);
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "spline36",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: false,
+                    sharpen: 0,
+                    useCasShader: false,
+                    label: "Intel VSR",
+                    keepHwVsrMode: true);
+                break;
+
+            case "视频处理器缩放":
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "spline36",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: true,
+                    sharpen: 0.28,
+                    useCasShader: true,
+                    label: "Spline36 缩放 + CAS 锐化 + 去色带");
+                break;
+
+            case "仅EWA超分":
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "ewa_lanczossharp",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: false,
+                    sharpen: 0,
+                    useCasShader: false,
+                    label: "仅 EWA 超分（无锐化/无去色带）");
+                break;
+
+            case "仅Spline36超分":
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "spline36",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: false,
+                    sharpen: 0,
+                    useCasShader: false,
+                    label: "仅 Spline36 超分（无锐化/无去色带）");
+                break;
+
+            case "自定义超分":
+                var scaler = SettingsStore.NormalizeScalerAlgorithm(customScaler);
+                var parts = new List<string>();
+                if (scaler != "bilinear") parts.Add($"超分 {scaler}");
+                if (customCas) parts.Add("CAS 锐化");
+                if (customDeband) parts.Add("去色带");
+                var customActive = scaler != "bilinear" || customCas || customDeband;
+                ApplyEnhancementCore(
+                    preset: customActive ? VideoEnhancementPreset.HighQuality : VideoEnhancementPreset.None,
+                    scale: scaler,
+                    cscale: scaler == "bilinear" ? "bilinear" : "spline36",
+                    dscale: scaler == "bilinear" ? "bilinear" : "mitchell",
+                    deband: customDeband,
+                    sharpen: customCas ? 0.25 : 0,
+                    useCasShader: customCas,
+                    label: customActive ? string.Join(" + ", parts) : "未启用");
+                break;
+
+            default:
+                ApplyEnhancementCore(
+                    preset: VideoEnhancementPreset.HighQuality,
+                    scale: "ewa_lanczossharp",
+                    cscale: "spline36",
+                    dscale: "mitchell",
+                    deband: true,
+                    sharpen: 0.36,
+                    useCasShader: true,
+                    label: "EWA 超分 + CAS 锐化 + 去色带");
+                break;
         }
     }
 
@@ -608,7 +1090,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     deband: false,
                     sharpen: 0,
                     useCasShader: false,
-                    hdrToneMap: false,
                     label: "未启用");
                 break;
             case VideoEnhancementPreset.HighQuality:
@@ -620,7 +1101,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     deband: true,
                     sharpen: 0.36,
                     useCasShader: true,
-                    hdrToneMap: false,
                     label: "EWA 超分 + CAS 锐化 + 去色带");
                 break;
             case VideoEnhancementPreset.AnimeCrisp:
@@ -632,7 +1112,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     deband: true,
                     sharpen: 0.55,
                     useCasShader: true,
-                    hdrToneMap: false,
                     label: "二次元清晰 (EWA + CAS 强锐化)");
                 break;
             case VideoEnhancementPreset.HdrToneMap:
@@ -644,8 +1123,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     deband: true,
                     sharpen: 0.25,
                     useCasShader: true,
-                    hdrToneMap: true,
-                    label: "HDR 色调映射 + EWA/CAS");
+                    label: "EWA 超分 + CAS 锐化");
                 break;
         }
     }
@@ -658,60 +1136,264 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         bool deband,
         double sharpen,
         bool useCasShader,
-        bool hdrToneMap,
-        string label)
+        string label,
+        bool keepHwVsrMode = false)
     {
         if (!IsInitialized) return;
+        if (!keepHwVsrMode)
+            _hwVsrMode = "";
+
         _activeEnhancementPreset = preset;
         _isEnhancementActive = preset != VideoEnhancementPreset.None;
+        _baseEnhancementLabel = label;
 
         LibMpvNative.mpv_set_property_string(_mpv, "scale", scale);
         LibMpvNative.mpv_set_property_string(_mpv, "cscale", cscale);
         LibMpvNative.mpv_set_property_string(_mpv, "dscale", dscale);
         LibMpvNative.mpv_set_property_string(_mpv, "deband", deband ? "yes" : "no");
-        LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", _isEnhancementActive ? "yes" : "no");
-        LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", _isEnhancementActive ? "yes" : "no");
-        LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", _isEnhancementActive ? "0.7" : "0");
+        var upscaleActive = !string.Equals(scale, "bilinear", StringComparison.OrdinalIgnoreCase);
+        LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", upscaleActive ? "yes" : "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", upscaleActive ? "yes" : "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", upscaleActive ? "0.7" : "0");
         LibMpvNative.mpv_set_property_string(_mpv, "sharpen", sharpen.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
 
-        var casApplied = false;
-        if (useCasShader)
-        {
-            var shaderPath = EnsureCasShaderPath();
-            if (!string.IsNullOrEmpty(shaderPath))
-            {
-                var rc = LibMpvNative.mpv_set_property_string(_mpv, "glsl-shaders", shaderPath);
-                casApplied = rc >= 0;
-            }
-        }
-        else
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "glsl-shaders", "");
-        }
+        _useCasShaderActive = useCasShader;
+        _casAppliedLast = SyncGlslShaders(useCasShader, _desiredHdrSurface || _isHdrSurface);
 
-        if (hdrToneMap)
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "tone-mapping", "bt.2446a");
-            LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", "yes");
-            LibMpvNative.mpv_set_property_string(_mpv, "contrast", "4");
-            LibMpvNative.mpv_set_property_string(_mpv, "saturation", "6");
-        }
-        else
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "tone-mapping", "auto");
-            LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", "no");
-            LibMpvNative.mpv_set_property_string(_mpv, "contrast", "0");
-            LibMpvNative.mpv_set_property_string(_mpv, "saturation", "0");
-        }
-
-        var gpuTag = string.IsNullOrEmpty(_gpuAdapterName) ? "D3D11 GPU" : _gpuAdapterName;
-        _enhancementSummary = _isEnhancementActive
-            ? $"已启用 · {label}{(casApplied ? "" : " (内置锐化)")} [{gpuTag}]"
-            : $"未启用 [{gpuTag}]";
+        RebuildHardwareVppFilter();
 
         // 暂停态切换画质增强也立即重绘一帧，方便用户定格画面实时对比
         _forceMpvRedraw = true;
-        _renderSignal.Set();
+        SignalRender();
+    }
+
+    /// <summary>
+    /// 统一合成 libmpv D3D11 视频处理器硬件滤镜（NVIDIA RTX VSR / Intel VSR / NVIDIA RTX Video HDR），
+    /// 并与水平镜像（hflip）无冲突拼接。4K 及以上源视频自动跳过 VSR 倍增以免爆显存。
+    /// </summary>
+    private void RebuildHardwareVppFilter()
+    {
+        if (!IsInitialized) return;
+        var hwdecEnabled = CoreSvc.Settings.HardwareAccelerationEnabled;
+        var isNvidia = _gpuVendorId == 0x10DE;
+        var isIntel = _gpuVendorId == 0x8086;
+
+        string? activeVsrVendor = null;
+        string vppStatus = "";
+
+        if (!string.IsNullOrEmpty(_hwVsrMode))
+        {
+            if (!hwdecEnabled)
+            {
+                vppStatus = "硬件 VSR 需开启 GPU 硬解（回退 Spline36）";
+            }
+            else if (_hwVsrMode == "nvidia")
+            {
+                if (isNvidia) activeVsrVendor = "nvidia";
+                else vppStatus = "NVIDIA RTX VSR 需 N 卡解码（重开播放器自动切至 RTX 显卡，当前临时 Spline36）";
+            }
+            else if (_hwVsrMode == "intel")
+            {
+                if (isIntel) activeVsrVendor = "intel";
+                else vppStatus = "Intel VSR 需 Intel 显卡解码（重开播放器自动切至 Intel 显卡，当前临时 Spline36）";
+            }
+            else // "auto"
+            {
+                if (isNvidia) activeVsrVendor = "nvidia";
+                else if (isIntel) activeVsrVendor = "intel";
+                else vppStatus = "当前显卡不支持硬件 VSR（已回退 Spline36）";
+            }
+        }
+
+        var sourceIsUltraHd = _sourceVideoHeight > 1440 || _sourceVideoWidth > 2560;
+        var scaleVal = SettingsStore.NormalizeHardwareVsrScale(_hwVsrScale);
+        var doVsrScale = activeVsrVendor != null && !sourceIsUltraHd && scaleVal > 1.01;
+        var doNvidiaHdr = _nvidiaTrueHdr && hwdecEnabled && isNvidia;
+
+        string vpp = "";
+        if (doVsrScale && doNvidiaHdr && activeVsrVendor == "nvidia")
+        {
+            var s = scaleVal.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            vpp = $"d3d11vpp:scale={s}:scaling-mode=nvidia:nvidia-true-hdr=yes:deint=no";
+            vppStatus = $"NVIDIA RTX VSR {s}x + RTX Video HDR (d3d11vpp)";
+        }
+        else if (doVsrScale)
+        {
+            var s = scaleVal.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            vpp = $"d3d11vpp:scale={s}:scaling-mode={activeVsrVendor}:deint=no";
+            vppStatus = activeVsrVendor == "nvidia"
+                ? $"NVIDIA RTX VSR {s}x (d3d11vpp)"
+                : $"Intel VSR {s}x (d3d11vpp)";
+        }
+        else if (doNvidiaHdr)
+        {
+            vpp = "d3d11vpp:scale=1:nvidia-true-hdr=yes:deint=no";
+            if (activeVsrVendor != null && sourceIsUltraHd)
+                vppStatus = "源视频已达 4K，跳过硬件倍增 · RTX Video HDR 已启用";
+        }
+        else if (activeVsrVendor != null && sourceIsUltraHd)
+        {
+            vppStatus = "源视频已达 4K，自动跳过硬件超分倍增";
+        }
+
+        var filterChanged = !string.Equals(_activeVppFilter, vpp, StringComparison.Ordinal);
+        _activeVppFilter = vpp;
+        _activeVppStatus = vppStatus;
+        if (filterChanged)
+        {
+            _vppDriverConfirm = "";
+            _nvidiaHdrDriverConfirmed = false;
+        }
+        SyncVideoFilters();
+        RefreshEnhancementSummary();
+    }
+
+    private void SyncVideoFilters()
+    {
+        if (!IsInitialized) return;
+        var filters = new List<string>(2);
+        if (!string.IsNullOrEmpty(_activeVppFilter))
+            filters.Add(_activeVppFilter);
+        if (_isMirrored)
+            filters.Add("hflip");
+        var joined = filters.Count == 0 ? "" : string.Join(",", filters);
+        var rc = LibMpvNative.mpv_set_property_string(_mpv, "vf", joined);
+        if (rc < 0 && !string.IsNullOrEmpty(_activeVppFilter))
+        {
+            _activeVppFilter = "";
+            _activeVppStatus = $"硬件滤镜不可用 ({LibMpvNative.ErrorString(rc)})，已回退 Spline36";
+            LibMpvNative.mpv_set_property_string(_mpv, "vf", _isMirrored ? "hflip" : "");
+        }
+    }
+
+    private void RefreshEnhancementSummary()
+    {
+        var gpuTag = string.IsNullOrEmpty(_gpuAdapterName) ? "D3D11 GPU" : _gpuAdapterName;
+        if (!string.IsNullOrEmpty(_hwVsrMode))
+        {
+            var detail = string.IsNullOrEmpty(_activeVppStatus) ? _baseEnhancementLabel : _activeVppStatus;
+            var drvTag = string.IsNullOrEmpty(_vppDriverConfirm) ? "" : $" · {_vppDriverConfirm}";
+            _enhancementSummary = $"已启用 · {detail}{drvTag} [{gpuTag}]";
+        }
+        else
+        {
+            var hdrTag = _nvidiaHdrDriverConfirmed ? " · RTX Video HDR 已激活" : "";
+            _enhancementSummary = _isEnhancementActive
+                ? $"已启用 · {_baseEnhancementLabel}{(_useCasShaderActive && !_casAppliedLast ? " (内置锐化)" : "")}{hdrTag} [{gpuTag}]"
+                : $"未启用{hdrTag} [{gpuTag}]";
+        }
+    }
+
+    public void SetHorizontalMirror(bool mirrored)
+    {
+        _isMirrored = mirrored;
+        if (!IsInitialized) return;
+        SyncVideoFilters();
+        _forceMpvRedraw = true;
+        SignalRender();
+    }
+
+    public void SetLoopFile(bool loop)
+    {
+        _isLooping = loop;
+        if (!IsInitialized) return;
+        LibMpvNative.mpv_set_property_string(_mpv, "loop-file", loop ? "inf" : "no");
+    }
+
+    public void SetVideoAspectMode(string mode)
+    {
+        _aspectMode = mode;
+        if (!IsInitialized) return;
+        switch (mode)
+        {
+            case "fill":
+                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
+                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "1.0");
+                break;
+            case "16:9":
+                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "16:9");
+                break;
+            case "4:3":
+                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "4:3");
+                break;
+            default:
+                _aspectMode = "auto";
+                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
+                break;
+        }
+        _forceMpvRedraw = true;
+        SignalRender();
+    }
+
+    public void FrameStep(bool forward)
+    {
+        if (!IsInitialized) return;
+        LibMpvNative.CommandAsync(_mpv, forward ? "frame-step" : "frame-back-step");
+    }
+
+    public DetailedPlaybackStats GetDetailedStats()
+    {
+        if (!IsInitialized)
+        {
+            return new DetailedPlaybackStats(_engineVersion, _gpuAdapterName, "", "uninitialized", 0, 0, 0, "", "", "", "未初始化", _colorSummary, _enhancementSummary, "", "", "", _audioOutputSummary, 0, 0, 0);
+        }
+        double fps = 0, cacheSec = 0;
+        long dropped = 0;
+        LibMpvNative.mpv_get_property(_mpv, "estimated-vf-fps", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&fps));
+        LibMpvNative.mpv_get_property(_mpv, "demuxer-cache-duration", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&cacheSec));
+        LibMpvNative.mpv_get_property(_mpv, "frame-drop-count", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&dropped));
+        var hwdec = LibMpvNative.GetPropertyString(_mpv, "hwdec-current");
+        var vcodec = LibMpvNative.GetPropertyString(_mpv, "video-codec");
+        var pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/hw-pixelformat");
+        if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/pixelformat");
+        if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-params/pixelformat");
+        var prim = LibMpvNative.GetPropertyString(_mpv, "video-out-params/primaries");
+        if (string.IsNullOrEmpty(prim)) prim = LibMpvNative.GetPropertyString(_mpv, "video-params/primaries");
+        var trc = LibMpvNative.GetPropertyString(_mpv, "video-out-params/gamma");
+        if (string.IsNullOrEmpty(trc)) trc = LibMpvNative.GetPropertyString(_mpv, "video-params/gamma");
+        long outW = 0, outH = 0;
+        LibMpvNative.mpv_get_property(_mpv, "video-out-params/w", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outW));
+        LibMpvNative.mpv_get_property(_mpv, "video-out-params/h", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outH));
+        var dispW = outW > 0 ? (int)outW : _videoWidth;
+        var dispH = outH > 0 ? (int)outH : _videoHeight;
+        var acodec = LibMpvNative.GetPropertyString(_mpv, "audio-codec-name");
+        var ach = LibMpvNative.GetPropertyString(_mpv, "audio-params/channels");
+        var arate = LibMpvNative.GetPropertyString(_mpv, "audio-params/samplerate");
+        var surfaceDesc = _isHdrSurface ? "16-bit Float scRGB (HDR 原生)" : "8-bit BGRA (SDR)";
+        var activeVf = LibMpvNative.GetPropertyString(_mpv, "vf");
+        var enhSummary = _enhancementSummary;
+        if (!string.IsNullOrEmpty(_vppDriverConfirm) && !enhSummary.Contains(_vppDriverConfirm, StringComparison.Ordinal))
+            enhSummary = $"{enhSummary} · {_vppDriverConfirm}";
+        if (_nvidiaHdrDriverConfirmed && !enhSummary.Contains("RTX Video HDR 已激活", StringComparison.Ordinal))
+            enhSummary = $"{enhSummary} · RTX Video HDR 已激活";
+        if (!string.IsNullOrWhiteSpace(activeVf) && !enhSummary.Contains(activeVf, StringComparison.Ordinal))
+            enhSummary = $"{enhSummary} · vf={activeVf}";
+        if (_sourceVideoWidth > 0 && _sourceVideoHeight > 0 && (_sourceVideoWidth != dispW || _sourceVideoHeight != dispH))
+            enhSummary = $"{enhSummary} ({_sourceVideoWidth}×{_sourceVideoHeight}→{dispW}×{dispH})";
+        return new DetailedPlaybackStats(
+            _engineVersion,
+            string.IsNullOrEmpty(_gpuAdapterName) ? "D3D11 GPU" : _gpuAdapterName,
+            vcodec,
+            string.IsNullOrEmpty(hwdec) ? "software" : hwdec,
+            dispW,
+            dispH,
+            double.IsFinite(fps) ? fps : 0,
+            pixfmt,
+            prim,
+            trc,
+            surfaceDesc,
+            _colorSummary,
+            enhSummary,
+            acodec,
+            ach,
+            arate,
+            _audioOutputSummary,
+            Interlocked.Read(ref _renderedFrames),
+            dropped,
+            double.IsFinite(cacheSec) ? cacheSec : 0);
     }
 
     public void AddSubtitleTrack(string pathOrUri)
@@ -727,7 +1409,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     {
         var req = new ProbeRequest(saveBmpPath);
         _probeRequest = req;
-        _renderSignal.Set();
+        SignalRender();
 
         var cts = new CancellationTokenSource(timeoutMs);
         var reg = cts.Token.Register(() => req.Tcs.TrySetResult(new BackBufferProbeResult(0, 0, 0, 0, null)));
@@ -748,7 +1430,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         var req = new VideoFrameProbeRequest();
         _videoFrameProbeRequest = req;
         _forceMpvRedraw = true;
-        _renderSignal.Set();
+        SignalRender();
 
         var cts = new CancellationTokenSource(timeoutMs);
         var reg = cts.Token.Register(() => req.Tcs.TrySetResult((0, 0, null)));
@@ -785,9 +1467,19 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             Interlocked.Read(ref _renderedFrames));
     }
 
+    private void SignalRender()
+    {
+        if (_disposed) return;
+        lock (_signalLock)
+        {
+            if (_signalDisposed) return;
+            try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
+        }
+    }
+
     private void OnMpvRenderUpdate(IntPtr _)
     {
-        if (!_disposed) _renderSignal.Set();
+        try { SignalRender(); } catch { }
     }
 
     private void ReleaseOffscreenTexturesLocked()
@@ -811,7 +1503,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             Height = (uint)Math.Max(64, height),
             MipLevels = 1,
             ArraySize = 1,
-            Format = Format.B8G8R8A8_UNorm,
+            Format = _surfaceFormat,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
             BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
@@ -823,6 +1515,94 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         _hasVideoFrame = false;
     }
 
+    private const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+    private const uint TIMER_ALL_ACCESS = 0x001F0003;
+    private const int ENUM_CURRENT_SETTINGS = -1;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, string? lpTimerName, uint dwFlags, uint dwDesiredAccess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetWaitableTimer(IntPtr hTimer, ref long pDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, bool fResume);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForMultipleObjects(uint nCount, IntPtr* lpHandles, bool bWaitAll, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Explicit, Size = 220)]
+    private struct DevModeW
+    {
+        [FieldOffset(68)] public ushort dmSize;
+        [FieldOffset(184)] public uint dmDisplayFrequency;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DevModeW lpDevMode);
+
+    private static int QueryTargetDanmakuHz()
+    {
+        try
+        {
+            var dm = new DevModeW { dmSize = 220 };
+            if (EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref dm) && dm.dmDisplayFrequency >= 50)
+                return Math.Clamp((int)dm.dmDisplayFrequency, 60, 120);
+        }
+        catch { }
+        return 60;
+    }
+
+    private void WaitForNextRenderCycle(IntPtr highResTimer, long nextDeadlineTicks, bool continuousDanmaku)
+    {
+        if (!continuousDanmaku)
+        {
+            var idleMs = State == PlaybackState.Playing ? 40 : 120;
+            _renderSignal.WaitOne(idleMs);
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        var remTicks = nextDeadlineTicks - now;
+        if (remTicks <= 0)
+        {
+            // 已到截止帧时刻：非阻塞消费可能已置位的 _renderSignal 后立即开画
+            _renderSignal.WaitOne(0);
+            return;
+        }
+
+        if (highResTimer != IntPtr.Zero)
+        {
+            var rem100Ns = Math.Max(5_000L, (long)(remTicks * (10_000_000.0 / Stopwatch.Frequency)));
+            var dueTime = -rem100Ns;
+            if (SetWaitableTimer(highResTimer, ref dueTime, 0, IntPtr.Zero, IntPtr.Zero, false))
+            {
+                var safeHandle = _renderSignal.SafeWaitHandle;
+                var addedRef = false;
+                try
+                {
+                    safeHandle.DangerousAddRef(ref addedRef);
+                    var handles = stackalloc IntPtr[2];
+                    handles[0] = safeHandle.DangerousGetHandle();
+                    handles[1] = highResTimer;
+                    WaitForMultipleObjects(2, handles, false, 32);
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                finally
+                {
+                    if (addedRef) safeHandle.DangerousRelease();
+                }
+            }
+        }
+
+        var fallbackMs = Math.Clamp((int)Math.Ceiling(remTicks * 1000.0 / Stopwatch.Frequency), 1, 16);
+        _renderSignal.WaitOne(fallbackMs);
+    }
+
     private void RenderLoop()
     {
         var renderParams = stackalloc LibMpvNative.MpvRenderParam[2];
@@ -832,18 +1612,97 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             Data = IntPtr.Zero
         };
 
-        while (!_disposed)
-        {
-            var waitMs = _danmaku.NeedsContinuousTick() ? 8 : 50;
-            _renderSignal.WaitOne(waitMs);
-            if (_disposed || _renderCtx == IntPtr.Zero || _swapChain == null || _context == null) break;
+        var targetHz = QueryTargetDanmakuHz();
+        var frameIntervalTicks = Math.Max(1L, Stopwatch.Frequency / targetHz);
+        var highResTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (highResTimer == IntPtr.Zero)
+            highResTimer = CreateWaitableTimerExW(IntPtr.Zero, null, 0, TIMER_ALL_ACCESS);
 
-            lock (_d3dLock)
+        long nextDeadlineTicks = 0;
+        try
+        {
+            while (!_disposed)
+            {
+                var continuousDanmaku = _danmaku.NeedsContinuousTick();
+                if (!continuousDanmaku)
+                {
+                    nextDeadlineTicks = 0;
+                }
+                else if (nextDeadlineTicks == 0)
+                {
+                    nextDeadlineTicks = Stopwatch.GetTimestamp();
+                }
+
+                try { WaitForNextRenderCycle(highResTimer, nextDeadlineTicks, continuousDanmaku); }
+                catch (ObjectDisposedException) { break; }
+                if (_disposed || _renderCtx == IntPtr.Zero || _swapChain == null || _context == null) break;
+
+                var frameStartTs = Stopwatch.GetTimestamp();
+                if (continuousDanmaku)
+                {
+                    var candidate = nextDeadlineTicks + frameIntervalTicks;
+                    var maxAhead = frameIntervalTicks + (frameIntervalTicks >> 2);
+                    nextDeadlineTicks = (candidate < frameStartTs || candidate - frameStartTs > maxAhead)
+                        ? frameStartTs + frameIntervalTicks
+                        : candidate;
+                }
+
+                lock (_d3dLock)
             {
                 if (_disposed || _renderCtx == IntPtr.Zero || _swapChain == null || _context == null) break;
 
                 var forceDraw = _forceMpvRedraw;
                 if (forceDraw) _forceMpvRedraw = false;
+                if (_recreateSurfacePending)
+                {
+                    _recreateSurfacePending = false;
+                    var wantHdr = _desiredHdrSurface;
+                    if (wantHdr != _isHdrSurface)
+                    {
+                        try
+                        {
+                            ReleaseOffscreenTexturesLocked();
+                            _context.ClearState();
+                            _context.Flush();
+                            var oldSc = _swapChain;
+                            var oldSc2 = _swapChain2;
+                            _swapChain = null;
+                            _swapChain2 = null;
+                            CreateSwapChainForFormatLocked(_activeWidth, _activeHeight, wantHdr);
+                            RecreateVideoCacheTextureLocked(_activeWidth, _activeHeight);
+                            var newPtr = _swapChain?.NativePointer ?? IntPtr.Zero;
+                            var panel = _panel;
+                            var q = _uiQueue;
+                            if (panel != null && newPtr != IntPtr.Zero)
+                            {
+                                void RebindAndReleaseOld()
+                                {
+                                    try
+                                    {
+                                        if (!_disposed && _swapChain != null && _swapChain.NativePointer == newPtr)
+                                            SetPanelSwapChain(panel, newPtr);
+                                    }
+                                    catch { }
+                                    try { oldSc2?.Dispose(); } catch { }
+                                    try { oldSc?.Dispose(); } catch { }
+                                }
+                                if (q != null && !q.HasThreadAccess) q.TryEnqueue(RebindAndReleaseOld);
+                                else RebindAndReleaseOld();
+                            }
+                            else
+                            {
+                                try { oldSc2?.Dispose(); } catch { }
+                                try { oldSc?.Dispose(); } catch { }
+                            }
+                            forceDraw = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            CoreHost.ReportError(ex);
+                        }
+                    }
+                }
+                if (_swapChain == null) break;
                 if (_resizePending)
                 {
                     int reqW, reqH;
@@ -866,9 +1725,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         var hr = _swapChain.ResizeBuffers(0, (uint)reqW, (uint)reqH, Format.Unknown, SwapChainFlags.None);
                         if (hr.Failure)
                         {
-                            // 若仍有尚未回收的临时 COM/RCW 句柄，主动 GC+Flush 后重试一次
-                            GC.Collect();
-                            GC.WaitForPendingFinalizers();
                             _context.ClearState();
                             _context.Flush();
                             hr = _swapChain.ResizeBuffers(0, (uint)reqW, (uint)reqH, Format.Unknown, SwapChainFlags.None);
@@ -904,10 +1760,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 var flags = LibMpvNative.mpv_render_context_update(_renderCtx);
                 var mpvHasNewFrame = (flags & LibMpvNative.MPV_RENDER_UPDATE_FRAME) != 0;
                 var danmakuNeedsTick = _danmaku.NeedsContinuousTick();
+                var overlayPotentiallyActive = _danmaku.HasAnyOverlayContent();
                 var probePending = _probeRequest != null;
                 var frameProbePending = _videoFrameProbeRequest != null;
 
-                if (!mpvHasNewFrame && !forceDraw && !danmakuNeedsTick && !probePending && !frameProbePending)
+                if (!mpvHasNewFrame && !forceDraw && !danmakuNeedsTick && !overlayPotentiallyActive && !probePending && !frameProbePending)
                     continue;
 
                 ID3D11Texture2D? backBuffer = null;
@@ -944,11 +1801,23 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
                     if (_disposed) break;
 
+                    var effScale = MathF.Max(0.25f, _activeScaleX);
+                    var dipW = _activeWidth / effScale;
+                    var dipH = _activeHeight / MathF.Max(0.25f, _activeScaleY);
+                    var showOutline = true;
+                    var fontSize = 20f;
+                    var subtitle = "";
+                    var hasDrawnOverlay = overlayPotentiallyActive
+                        && _danmaku.StepFrameSnapshot(dipW, dipH, out showOutline, out fontSize, out subtitle);
+
+                    // 空屏且无新视频帧/强制重绘/探测时直接跳过本次 Present，避免空转耗电
+                    if (!mpvRendered && !forceDraw && !hasDrawnOverlay && !probePending)
+                        continue;
+
                     backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
                     var bbDesc = backBuffer.Description;
-                    var hasOverlay = _danmaku.HasAnyOverlayContent() || probePending;
 
-                    if (hasOverlay && _compositeTex != null && _compositeTex.NativePointer != IntPtr.Zero &&
+                    if (hasDrawnOverlay && _compositeTex != null && _compositeTex.NativePointer != IntPtr.Zero &&
                         _compositeTex.Description.Width == bbDesc.Width && _compositeTex.Description.Height == bbDesc.Height)
                     {
                         // 所有 Win2D 弹幕绘制到离屏 _compositeTex（缓存 CanvasRenderTarget，零每帧 COM 抖动，绝不碰 SwapChain backbuffer）
@@ -964,10 +1833,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         }
 
                         _context.ClearState();
-                        var effScale = MathF.Max(0.25f, _activeScaleX);
-                        var dipW = bbDesc.Width / effScale;
-                        var dipH = bbDesc.Height / MathF.Max(0.25f, _activeScaleY);
-                        _danmaku.DrawOntoBackBuffer(_compositeTex, dipW, dipH, 96f * effScale);
+                        var drawDipW = bbDesc.Width / effScale;
+                        var drawDipH = bbDesc.Height / MathF.Max(0.25f, _activeScaleY);
+                        _danmaku.DrawSnapshotOntoBackBuffer(_compositeTex, drawDipW, drawDipH, 96f * effScale, showOutline, fontSize, subtitle);
                         _context.ClearState();
                         _context.CopyResource(backBuffer, _compositeTex);
                     }
@@ -993,7 +1861,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     backBuffer.Dispose();
                     backBuffer = null;
 
-                    _swapChain.Present(0, PresentFlags.None);
+                    var presentHr = _swapChain.Present(0, PresentFlags.None);
+                    if (presentHr.Code == unchecked((int)0x887A0005) || presentHr.Code == unchecked((int)0x887A0007))
+                    {
+                        // DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET: 显卡驱动重置，停止无效自旋并上报错误
+                        PostEvent(() => ErrorOccurred?.Invoke("显卡渲染设备已重置，请重新打开播放器"));
+                        break;
+                    }
                     Interlocked.Increment(ref _presentedFrames);
                     if (mpvRendered)
                     {
@@ -1015,6 +1889,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     }
                 }
             }
+        }
+        }
+        finally
+        {
+            if (highResTimer != IntPtr.Zero)
+                CloseHandle(highResTimer);
         }
     }
 
@@ -1052,15 +1932,44 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         {
             var basePtr = (byte*)mapped.DataPointer;
             var stride = (int)mapped.RowPitch;
+            var isPq10 = desc.Format == Format.R10G10B10A2_UNorm;
+            var isHalfFloat = desc.Format == Format.R16G16B16A16_Float;
+            byte[]? convertedBgra = (isPq10 || isHalfFloat) ? new byte[w * h * 4] : null;
 
             for (var y = 0; y < h; y++)
             {
                 var row = basePtr + y * stride;
                 for (var x = 0; x < w; x++)
                 {
-                    var b = row[x * 4 + 0];
-                    var g = row[x * 4 + 1];
-                    var r = row[x * 4 + 2];
+                    byte b, g, r;
+                    if (isPq10)
+                    {
+                        var packed = *(uint*)(row + x * 4);
+                        PqBt2020ToSrgbBytes(packed, out r, out g, out b);
+                        var dst = (y * w + x) * 4;
+                        convertedBgra![dst + 0] = b;
+                        convertedBgra[dst + 1] = g;
+                        convertedBgra[dst + 2] = r;
+                        convertedBgra[dst + 3] = 255;
+                    }
+                    else if (isHalfFloat)
+                    {
+                        var px = (ushort*)(row + x * 8);
+                        r = LinearScRgbHalfToSrgbByte(px[0]);
+                        g = LinearScRgbHalfToSrgbByte(px[1]);
+                        b = LinearScRgbHalfToSrgbByte(px[2]);
+                        var dst = (y * w + x) * 4;
+                        convertedBgra![dst + 0] = b;
+                        convertedBgra[dst + 1] = g;
+                        convertedBgra[dst + 2] = r;
+                        convertedBgra[dst + 3] = 255;
+                    }
+                    else
+                    {
+                        b = row[x * 4 + 0];
+                        g = row[x * 4 + 1];
+                        r = row[x * 4 + 2];
+                    }
                     if (r > 12 || g > 12 || b > 12) nonBlack++;
                     // B 站粉 #FB7299 (251, 114, 153) 与其抗锯齿边缘像素特征
                     if (r >= 195 && g <= 155 && b >= 110 && (r - g) >= 75) accentPink++;
@@ -1069,7 +1978,15 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
             if (!string.IsNullOrWhiteSpace(saveBmpPath))
             {
-                SaveBgraToBmp(basePtr, w, h, stride, saveBmpPath);
+                if (convertedBgra != null)
+                {
+                    fixed (byte* convPtr = convertedBgra)
+                        SaveBgraToBmp(convPtr, w, h, w * 4, saveBmpPath);
+                }
+                else
+                {
+                    SaveBgraToBmp(basePtr, w, h, stride, saveBmpPath);
+                }
                 savedPath = saveBmpPath;
             }
         }
@@ -1111,10 +2028,45 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             var output = new byte[w * h * 4];
             var basePtr = (byte*)mapped.DataPointer;
             var stride = (int)mapped.RowPitch;
-            var rowBytes = w * 4;
-            for (var y = 0; y < h; y++)
+            if (desc.Format == Format.R10G10B10A2_UNorm)
             {
-                Marshal.Copy((IntPtr)(basePtr + y * stride), output, y * rowBytes, rowBytes);
+                for (var y = 0; y < h; y++)
+                {
+                    var row = basePtr + y * stride;
+                    var dstRow = y * w * 4;
+                    for (var x = 0; x < w; x++)
+                    {
+                        PqBt2020ToSrgbBytes(*(uint*)(row + x * 4), out var r, out var g, out var b);
+                        output[dstRow + x * 4 + 0] = b;
+                        output[dstRow + x * 4 + 1] = g;
+                        output[dstRow + x * 4 + 2] = r;
+                        output[dstRow + x * 4 + 3] = 255;
+                    }
+                }
+            }
+            else if (desc.Format == Format.R16G16B16A16_Float)
+            {
+                for (var y = 0; y < h; y++)
+                {
+                    var row = basePtr + y * stride;
+                    var dstRow = y * w * 4;
+                    for (var x = 0; x < w; x++)
+                    {
+                        var px = (ushort*)(row + x * 8);
+                        output[dstRow + x * 4 + 0] = LinearScRgbHalfToSrgbByte(px[2]);
+                        output[dstRow + x * 4 + 1] = LinearScRgbHalfToSrgbByte(px[1]);
+                        output[dstRow + x * 4 + 2] = LinearScRgbHalfToSrgbByte(px[0]);
+                        output[dstRow + x * 4 + 3] = 255;
+                    }
+                }
+            }
+            else
+            {
+                var rowBytes = w * 4;
+                for (var y = 0; y < h; y++)
+                {
+                    Marshal.Copy((IntPtr)(basePtr + y * stride), output, y * rowBytes, rowBytes);
+                }
             }
             return (w, h, output);
         }
@@ -1123,6 +2075,55 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _context.Unmap(staging, 0);
         }
     }
+
+    private static readonly float[] Pq10ToLinearRefLut = BuildPq10ToLinearRefLut();
+
+    private static float[] BuildPq10ToLinearRefLut()
+    {
+        // ST.2084 PQ EOTF -> 归一化到 203 nits SDR 参考白（1.0 = 203 nits）
+        const double m1 = 2610.0 / 16384.0;
+        const double m2 = 2523.0 / 4096.0 * 128.0;
+        const double c1 = 3424.0 / 4096.0;
+        const double c2 = 2413.0 / 4096.0 * 32.0;
+        const double c3 = 2392.0 / 4096.0 * 32.0;
+        var lut = new float[1024];
+        for (var i = 0; i < 1024; i++)
+        {
+            var e = i / 1023.0;
+            var ep = Math.Pow(e, 1.0 / m2);
+            var num = Math.Max(ep - c1, 0.0);
+            var den = Math.Max(c2 - c3 * ep, 1e-9);
+            var nits = 10000.0 * Math.Pow(num / den, 1.0 / m1);
+            lut[i] = (float)(nits / 203.0);
+        }
+        return lut;
+    }
+
+    private static void PqBt2020ToSrgbBytes(uint packed, out byte rOut, out byte gOut, out byte bOut)
+    {
+        var r2020 = Pq10ToLinearRefLut[packed & 0x3FFu];
+        var g2020 = Pq10ToLinearRefLut[(packed >> 10) & 0x3FFu];
+        var b2020 = Pq10ToLinearRefLut[(packed >> 20) & 0x3FFu];
+        // BT.2020 linear -> Rec.709 linear
+        var r709 = 1.6604910f * r2020 - 0.5876411f * g2020 - 0.0728499f * b2020;
+        var g709 = -0.1245505f * r2020 + 1.1328999f * g2020 - 0.0083494f * b2020;
+        var b709 = -0.0181508f * r2020 - 0.1005789f * g2020 + 1.1187297f * b2020;
+        rOut = LinearFloatToSrgbByte(r709);
+        gOut = LinearFloatToSrgbByte(g709);
+        bOut = LinearFloatToSrgbByte(b709);
+    }
+
+    private static byte LinearFloatToSrgbByte(float v)
+    {
+        if (!float.IsFinite(v) || v <= 0f) return 0;
+        if (v >= 1f) return 255;
+        var srgb = v <= 0.0031308f ? v * 12.92f : 1.055f * MathF.Pow(v, 1f / 2.4f) - 0.055f;
+        return (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
+    }
+
+    private static byte LinearScRgbHalfToSrgbByte(ushort halfBits) =>
+        // Windows scRGB 中 1.0 = 80 nits，2.5375 = 203 nits SDR 参考白
+        LinearFloatToSrgbByte((float)BitConverter.UInt16BitsToHalf(halfBits) / 2.5375f);
 
     private static void SaveBgraToBmp(byte* bgraPtr, int width, int height, int srcStride, string path)
     {
@@ -1173,63 +2174,114 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private void EventLoop()
     {
-        while (!_disposed && _mpv != IntPtr.Zero)
+        try
         {
-            var evPtr = LibMpvNative.mpv_wait_event(_mpv, 0.25);
-            if (evPtr == IntPtr.Zero) continue;
-            var ev = *(LibMpvNative.MpvEvent*)evPtr;
-            if (ev.EventId == LibMpvNative.MPV_EVENT_NONE) continue;
-            if (ev.EventId == LibMpvNative.MPV_EVENT_SHUTDOWN) break;
-
-            switch (ev.EventId)
+            while (!_disposed && _mpv != IntPtr.Zero)
             {
-                case LibMpvNative.MPV_EVENT_FILE_LOADED:
-                    EnsureExternalAudioAttached();
-                    QueryAndEmitDisplayVideoSize();
-                    RecomputeState();
-                    _renderSignal.Set();
-                    break;
+                var evPtr = LibMpvNative.mpv_wait_event(_mpv, 0.25);
+                if (evPtr == IntPtr.Zero) continue;
+                var ev = *(LibMpvNative.MpvEvent*)evPtr;
+                if (ev.EventId == LibMpvNative.MPV_EVENT_NONE) continue;
+                if (ev.EventId == LibMpvNative.MPV_EVENT_SHUTDOWN) break;
 
-                case LibMpvNative.MPV_EVENT_PLAYBACK_RESTART:
-                    RecomputeState();
-                    _renderSignal.Set();
-                    break;
+                switch (ev.EventId)
+                {
+                    case LibMpvNative.MPV_EVENT_FILE_LOADED:
+                        EnsureExternalAudioAttached();
+                        QueryAndEmitDisplayVideoSize();
+                        RecomputeState();
+                        SignalRender();
+                        break;
 
-                case LibMpvNative.MPV_EVENT_END_FILE:
-                    if (ev.Data != IntPtr.Zero)
-                    {
-                        var end = *(LibMpvNative.MpvEventEndFile*)ev.Data;
-                        if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_EOF)
+                    case LibMpvNative.MPV_EVENT_PLAYBACK_RESTART:
+                        RecomputeState();
+                        SignalRender();
+                        break;
+
+                    case LibMpvNative.MPV_EVENT_END_FILE:
+                        if (ev.Data != IntPtr.Zero)
                         {
-                            UpdateState(PlaybackState.Ended);
-                            PostEvent(() => EndReached?.Invoke());
+                            var end = *(LibMpvNative.MpvEventEndFile*)ev.Data;
+                            if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_EOF)
+                            {
+                                UpdateState(PlaybackState.Ended);
+                                PostEvent(() => EndReached?.Invoke());
+                            }
+                            else if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_ERROR)
+                            {
+                                var msg = LibMpvNative.ErrorString(end.Error);
+                                UpdateState(PlaybackState.Error);
+                                PostEvent(() => ErrorOccurred?.Invoke($"播放错误: {msg}"));
+                            }
                         }
-                        else if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_ERROR)
-                        {
-                            var msg = LibMpvNative.ErrorString(end.Error);
-                            UpdateState(PlaybackState.Error);
-                            PostEvent(() => ErrorOccurred?.Invoke($"播放错误: {msg}"));
-                        }
-                    }
-                    break;
+                        break;
 
-                case LibMpvNative.MPV_EVENT_PROPERTY_CHANGE:
-                    if (ev.Data != IntPtr.Zero)
-                        HandlePropertyChange(ev.ReplyUserdata, *(LibMpvNative.MpvEventProperty*)ev.Data);
-                    break;
+                    case LibMpvNative.MPV_EVENT_PROPERTY_CHANGE:
+                        if (ev.Data != IntPtr.Zero)
+                            HandlePropertyChange(ev.ReplyUserdata, *(LibMpvNative.MpvEventProperty*)ev.Data);
+                        break;
+
+                    case LibMpvNative.MPV_EVENT_LOG_MESSAGE:
+                        if (ev.Data != IntPtr.Zero)
+                            HandleLogMessage(*(LibMpvNative.MpvEventLogMessage*)ev.Data);
+                        break;
+                }
             }
         }
+        catch (Exception ex)
+        {
+            if (!_disposed) CoreHost.ReportError(ex);
+        }
+    }
+
+    private void HandleLogMessage(LibMpvNative.MpvEventLogMessage msg)
+    {
+        if (_disposed || msg.Prefix == IntPtr.Zero || msg.Text == IntPtr.Zero) return;
+        var prefix = LibMpvNative.ReadUtf8(msg.Prefix);
+        if (!string.Equals(prefix, "d3d11vpp", StringComparison.OrdinalIgnoreCase)) return;
+
+        var text = LibMpvNative.ReadUtf8(msg.Text).Trim();
+        if (string.IsNullOrEmpty(text)) return;
+
+        var updated = false;
+        if (text.Contains("NVIDIA RTX Super Resolution enabled", StringComparison.OrdinalIgnoreCase))
+        {
+            _vppDriverConfirm = "驱动已激活 NVIDIA RTX VSR";
+            updated = true;
+        }
+        else if (text.Contains("Intel Video Super Resolution enabled", StringComparison.OrdinalIgnoreCase))
+        {
+            _vppDriverConfirm = "驱动已激活 Intel VSR";
+            updated = true;
+        }
+        else if (text.Contains("NVIDIA RTX Video HDR enabled", StringComparison.OrdinalIgnoreCase))
+        {
+            _nvidiaHdrDriverConfirmed = true;
+            updated = true;
+        }
+        else if (text.Contains("not supported", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Failed", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Cannot", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrEmpty(_vppDriverConfirm))
+            {
+                _vppDriverConfirm = $"驱动提示：{text}";
+                updated = true;
+            }
+        }
+
+        if (updated) RefreshEnhancementSummary();
     }
 
     private void HandlePropertyChange(ulong id, LibMpvNative.MpvEventProperty prop)
     {
-        if (prop.Data == IntPtr.Zero || prop.Format == LibMpvNative.MPV_FORMAT_NONE) return;
+        if (_disposed || prop.Data == IntPtr.Zero || prop.Format == LibMpvNative.MPV_FORMAT_NONE) return;
 
         switch (id)
         {
             case PropTimePos when prop.Format == LibMpvNative.MPV_FORMAT_DOUBLE:
                 var posSec = *(double*)prop.Data;
-                if (posSec >= 0)
+                if (double.IsFinite(posSec) && posSec >= 0 && posSec < 86400 * 30)
                 {
                     var ts = TimeSpan.FromSeconds(posSec);
                     Position = ts;
@@ -1240,7 +2292,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
             case PropDuration when prop.Format == LibMpvNative.MPV_FORMAT_DOUBLE:
                 var durSec = *(double*)prop.Data;
-                if (durSec > 0)
+                if (double.IsFinite(durSec) && durSec > 0 && durSec < 86400 * 30)
                 {
                     var ts = TimeSpan.FromSeconds(durSec);
                     Duration = ts;
@@ -1278,6 +2330,21 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private void QueryAndEmitDisplayVideoSize()
     {
         if (_mpv == IntPtr.Zero || _disposed) return;
+
+        // 读取滤镜前的原始解码尺寸（video-dec-params），供硬件 VSR 4K 跳过判定，杜绝 d3d11vpp 缩放后循环震荡
+        long decW = 0, decH = 0;
+        LibMpvNative.mpv_get_property(_mpv, "video-dec-params/w", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&decW));
+        LibMpvNative.mpv_get_property(_mpv, "video-dec-params/h", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&decH));
+        if (decW > 0 && decH > 0)
+        {
+            var prevUltra = _sourceVideoHeight > 1440 || _sourceVideoWidth > 2560;
+            _sourceVideoWidth = (int)decW;
+            _sourceVideoHeight = (int)decH;
+            var nowUltra = _sourceVideoHeight > 1440 || _sourceVideoWidth > 2560;
+            if (prevUltra != nowUltra && !string.IsNullOrEmpty(_hwVsrMode))
+                RebuildHardwareVppFilter();
+        }
+
         long dw = 0, dh = 0, rot = 0;
         LibMpvNative.mpv_get_property(_mpv, "video-params/dw", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&dw));
         LibMpvNative.mpv_get_property(_mpv, "video-params/dh", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&dh));
@@ -1311,8 +2378,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         var acodec = LibMpvNative.GetPropertyString(_mpv, "audio-codec-name");
         if (string.IsNullOrEmpty(acodec) || string.Equals(aid, "no", StringComparison.OrdinalIgnoreCase))
         {
-            LibMpvNative.Command(_mpv, "audio-add", pendingAudio, "select");
-            LibMpvNative.mpv_set_property_string(_mpv, "aid", "auto");
+            // 异步下发 audio-add，避免网络慢时阻塞 EventLoop 导致关闭期 Join 超时与原生句柄释放竞态
+            LibMpvNative.CommandAsync(_mpv, "audio-add", pendingAudio, "select");
+            LibMpvNative.CommandAsync(_mpv, "set", "aid", "auto");
         }
     }
 
@@ -1338,9 +2406,19 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private void PostEvent(Action action)
     {
+        if (_disposed) return;
         var q = _uiQueue;
-        if (q == null || q.HasThreadAccess) action();
-        else q.TryEnqueue(() => action());
+        if (q == null || q.HasThreadAccess)
+        {
+            if (!_disposed) action();
+        }
+        else
+        {
+            q.TryEnqueue(() =>
+            {
+                if (!_disposed) action();
+            });
+        }
     }
 
     private void SetOpt(string name, string value)
@@ -1385,12 +2463,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     /// </summary>
     public void DisposeInBackground()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
         if (_mpv != IntPtr.Zero)
         {
-            try { LibMpvNative.mpv_set_property_string(_mpv, "pause", "yes"); } catch { }
-            try { LibMpvNative.mpv_set_property_string(_mpv, "mute", "yes"); } catch { }
+            // 非阻塞异步静音/暂停 + wakeup，确保 UI 线程零 IPC 卡顿
+            try { LibMpvNative.CommandAsync(_mpv, "set", "pause", "yes"); } catch { }
+            try { LibMpvNative.CommandAsync(_mpv, "set", "mute", "yes"); } catch { }
             try { LibMpvNative.mpv_wakeup(_mpv); } catch { }
         }
         if (_panel != null && (_uiQueue == null || _uiQueue.HasThreadAccess))
@@ -1399,23 +2477,53 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _panel = null;
             try { SetPanelSwapChain(panel, IntPtr.Zero); } catch { }
         }
-        _renderSignal.Set();
+        lock (_signalLock)
+        {
+            if (!_signalDisposed)
+                try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
+        }
         ThreadPool.QueueUserWorkItem(_ => DisposeNativeResources());
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _renderSignal.Set();
-        if (_mpv != IntPtr.Zero) LibMpvNative.mpv_wakeup(_mpv);
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
+        lock (_signalLock)
+        {
+            if (!_signalDisposed)
+                try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
+        }
+        if (_mpv != IntPtr.Zero)
+        {
+            try { LibMpvNative.mpv_wakeup(_mpv); } catch { }
+        }
         DisposeNativeResources();
     }
 
     private void DisposeNativeResources()
     {
-        _renderThread?.Join(2500);
-        _eventThread?.Join(1000);
+        // 先解绑原生渲染回调，防止 libmpv 在销毁期间再次触发 OnMpvRenderUpdate
+        if (_renderCtx != IntPtr.Zero)
+        {
+            try { LibMpvNative.mpv_render_context_set_update_callback(_renderCtx, null, IntPtr.Zero); } catch { }
+        }
+        if (_mpv != IntPtr.Zero)
+        {
+            try { LibMpvNative.mpv_wakeup(_mpv); } catch { }
+        }
+        lock (_signalLock)
+        {
+            if (!_signalDisposed)
+                try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
+        }
+
+        _renderThread?.Join(3000);
+        var eventExited = _eventThread == null || _eventThread.Join(3000);
+        if (!eventExited && _mpv != IntPtr.Zero)
+        {
+            try { LibMpvNative.mpv_wakeup(_mpv); } catch { }
+            _eventThread?.Join(2000);
+        }
 
         lock (_d3dLock)
         {
@@ -1424,7 +2532,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             try { _context?.ClearState(); _context?.Flush(); } catch { }
             if (_renderCtx != IntPtr.Zero)
             {
-                LibMpvNative.mpv_render_context_set_update_callback(_renderCtx, null, IntPtr.Zero);
                 LibMpvNative.mpv_render_context_free(_renderCtx);
                 _renderCtx = IntPtr.Zero;
             }
@@ -1459,6 +2566,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             try { _device?.Dispose(); } catch { }
             _device = null;
         }
-        _renderSignal.Dispose();
+        lock (_signalLock)
+        {
+            if (!_signalDisposed)
+            {
+                _signalDisposed = true;
+                _renderSignal.Dispose();
+            }
+        }
     }
 }

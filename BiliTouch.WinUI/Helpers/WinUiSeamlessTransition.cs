@@ -317,10 +317,10 @@ public static class WinUiSeamlessTransition
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        // 顶部 44px 真实播放器顶栏框架（开启装扮主题时同步挂载 SkinSurfaceControl 保持底图连贯）
+        // 顶部 44px 真实播放器顶栏框架（使用轻量缓存 Image 而非临时 Win2D SkinSurfaceControl，杜绝每次开关视频泄漏 GPU 纹理与 CanvasControl）
         var topBarGrid = new Grid();
         if (BiliTouch.WinUI.Services.WinUiThemeManager.IsSkinEnabled)
-            topBarGrid.Children.Add(new BiliTouch.WinUI.Controls.SkinSurfaceControl { Kind = "Shared" });
+            AddLightweightSkinBackdrop(topBarGrid, isHeader: true);
         topBarGrid.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(title) ? "BiliTouch 播放器" : title,
@@ -357,7 +357,7 @@ public static class WinUiSeamlessTransition
 
             var leftArea = new Grid();
             if (BiliTouch.WinUI.Services.WinUiThemeManager.IsPhantomBlade)
-                leftArea.Children.Add(new BiliTouch.WinUI.Controls.SkinSurfaceControl { Kind = "Content" });
+                AddLightweightSkinBackdrop(leftArea, isHeader: false);
 
             stageBacking = new Border
             {
@@ -373,7 +373,7 @@ public static class WinUiSeamlessTransition
 
             var sideContainer = new Grid();
             if (BiliTouch.WinUI.Services.WinUiThemeManager.IsPhantomBlade)
-                sideContainer.Children.Add(new BiliTouch.WinUI.Controls.SkinSurfaceControl { Kind = "Content" });
+                AddLightweightSkinBackdrop(sideContainer, isHeader: false);
 
             var sideStack = new StackPanel { Spacing = 12, Margin = new Thickness(18, 16, 18, 16) };
             // 作者条占位
@@ -414,7 +414,7 @@ public static class WinUiSeamlessTransition
         else
         {
             if (BiliTouch.WinUI.Services.WinUiThemeManager.IsPhantomBlade)
-                body.Children.Add(new BiliTouch.WinUI.Controls.SkinSurfaceControl { Kind = "Content" });
+                AddLightweightSkinBackdrop(body, isHeader: false);
             stageBacking = new Border
             {
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Black),
@@ -922,7 +922,9 @@ public static class WinUiSeamlessTransition
                 batch.End();
 
                 // GPU 动画已经交由 DWM 独立合成线程接管且主窗 p=0 已落盘 2 帧，立刻隐藏源播放器，全程零掉帧零闪烁
-                onReadyToHideSource?.Invoke();
+                var hideCb = _returnPendingHideSource;
+                _returnPendingHideSource = null;
+                hideCb?.Invoke();
 
                 batch.Completed += (_, _) =>
                 {
@@ -938,14 +940,25 @@ public static class WinUiSeamlessTransition
             EventHandler<object>? onRendered = null;
             DispatcherTimer? safetyTimer = null;
 
-            void LaunchOnce()
+            void CancelLaunch()
             {
-                if (launched) return;
                 launched = true;
                 if (onRendered != null) CompositionTarget.Rendering -= onRendered;
+                onRendered = null;
                 safetyTimer?.Stop();
+                safetyTimer = null;
+            }
+
+            void LaunchOnce()
+            {
+                if (launched || _returnGen != gen) return;
+                CancelLaunch();
+                _returnCancelLaunch = null;
                 StartReturnBatch();
             }
+
+            _returnPendingHideSource = onReadyToHideSource;
+            _returnCancelLaunch = CancelLaunch;
 
             onRendered = (_, _) =>
             {
@@ -960,10 +973,31 @@ public static class WinUiSeamlessTransition
         }
         catch
         {
-            onReadyToHideSource?.Invoke();
+            var hideCb = _returnPendingHideSource ?? onReadyToHideSource;
+            _returnPendingHideSource = null;
+            hideCb?.Invoke();
             StopReturnMorph(invokeComplete: true);
             return false;
         }
+    }
+
+    private static Action? _returnPendingHideSource;
+    private static Action? _returnCancelLaunch;
+
+    private static void AddLightweightSkinBackdrop(Grid host, bool isHeader)
+    {
+        var key = BiliTouch.WinUI.Services.WinUiThemeManager.IsPhantomBlade
+            ? (isHeader ? "weave" : "paper")
+            : "head_bg";
+        var src = BiliTouch.WinUI.Services.WinUiThemeManager.GetSkinImage(key);
+        if (src == null) return;
+        host.Children.Add(new Image
+        {
+            Source = src,
+            Stretch = Stretch.UniformToFill,
+            Opacity = isHeader ? 0.24 : 0.14,
+            IsHitTestVisible = false
+        });
     }
 
     private static void PlaySourceCardLandingBounce(FrameworkElement? el)
@@ -987,22 +1021,31 @@ public static class WinUiSeamlessTransition
     public static void StopReturnMorph(bool invokeComplete = false)
     {
         _returnGen++;
+        var cancel = _returnCancelLaunch;
+        _returnCancelLaunch = null;
+        cancel?.Invoke();
         if (_returnOverlay != null && _returnHost != null)
         {
             try { _returnHost.Children.Remove(_returnOverlay); } catch { }
         }
         _returnOverlay = null;
         _returnHost = null;
+        var hideCb = _returnPendingHideSource;
+        _returnPendingHideSource = null;
         var cb = _returnPendingComplete;
         _returnPendingComplete = null;
-        if (invokeComplete) cb?.Invoke();
+        if (invokeComplete)
+        {
+            hideCb?.Invoke();
+            cb?.Invoke();
+        }
     }
 
     private static Window? ResolveOwningWindow(FrameworkElement el)
     {
         if (_mainWindow?.Content is FrameworkElement mainRoot && ReferenceEquals(el.XamlRoot, mainRoot.XamlRoot))
             return _mainWindow;
-        return _mainWindow;
+        return null;
     }
 
     [StructLayout(LayoutKind.Sequential)]

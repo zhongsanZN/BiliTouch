@@ -40,7 +40,11 @@ public sealed partial class BrowserWindow : Window
         };
 
         WinUiThemeManager.ThemeChanged += OnThemeChanged;
-        Closed += (_, _) => WinUiThemeManager.ThemeChanged -= OnThemeChanged;
+        Closed += (_, _) =>
+        {
+            WinUiThemeManager.ThemeChanged -= OnThemeChanged;
+            try { Web.Close(); } catch { }
+        };
     }
 
     private void OnThemeChanged() => WindowChromeHelper.SetImmersiveDarkMode(this, WinUiThemeManager.IsDark);

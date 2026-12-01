@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -28,8 +29,21 @@ internal sealed class WinUiDispatcher(DispatcherQueue queue) : IUiDispatcher
 
 public partial class App : Application
 {
-    public const string VersionText = "0.4.0";
+    public static string VersionText { get; } = ResolveVersionText();
     public static bool IsAutomatedMode { get; private set; }
+
+    private static string ResolveVersionText()
+    {
+        var asm = typeof(App).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            return (plus > 0 ? info[..plus] : info).Trim();
+        }
+        var v = asm.GetName().Version;
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.4.1";
+    }
 
     private WinUiDispatcher? _uiDispatcher;
     private MainWindow? _mainWindow;
@@ -98,6 +112,9 @@ public partial class App : Application
         _mainWindow = new MainWindow();
         _mainWindow.Closed += (_, _) =>
         {
+            // 确保防抖未落盘的设置与动态已读状态在正常退出时刷盘（版本回退路径已 FreezeForExit，此处会安全跳过）
+            try { CoreSvc.Settings.Flush(); } catch { }
+            try { DynamicSeenStore.Flush(); } catch { }
             _uiDispatcher?.MarkShuttingDown();
             SingleInstanceService.Release();
         };
@@ -209,6 +226,9 @@ public partial class App : Application
                     enhancementChangedPixelRatio = report.EnhancementChangedPixelRatio,
                     enhancementGpuAdapter = report.EnhancementGpuAdapter,
                     enhancementSummary = report.EnhancementSummary,
+                    initialDetailedEnhancement = report.InitialDetailedEnhancement,
+                    initialOutputResolution = report.InitialOutputResolution,
+                    initialColorInfo = report.InitialColorInfo,
                     error = report.Error
                 });
             }

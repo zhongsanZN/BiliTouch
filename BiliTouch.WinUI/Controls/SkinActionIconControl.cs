@@ -98,6 +98,8 @@ public sealed class SkinActionIconControl : Grid
 
         Loaded += (_, _) =>
         {
+            WinUiThemeManager.SkinChanged -= Refresh;
+            WinUiThemeManager.ThemeChanged -= Refresh;
             WinUiThemeManager.SkinChanged += Refresh;
             WinUiThemeManager.ThemeChanged += Refresh;
             Refresh();

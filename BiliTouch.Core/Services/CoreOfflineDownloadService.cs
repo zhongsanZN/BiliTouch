@@ -25,6 +25,9 @@ public sealed class CoreOfflineDownloadService
     public event Action? Changed;
 
     private readonly Dictionary<string, CancellationTokenSource> _running = new();
+    private readonly HashSet<string> _removedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _pendingImportSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _stateGate = new();
     private readonly object _saveGate = new();
     private readonly JsonSerializerOptions _json = new() { WriteIndented = true };
     private static readonly HttpClient Http = CreateHttpClient();
@@ -122,7 +125,10 @@ public sealed class CoreOfflineDownloadService
         };
         CoreHost.PostToUi(() =>
         {
-            Items.Insert(0, entry);
+            lock (_saveGate)
+            {
+                Items.Insert(0, entry);
+            }
             Save();
             Changed?.Invoke();
         });
@@ -135,16 +141,24 @@ public sealed class CoreOfflineDownloadService
     {
         Load();
         var toStart = new List<OfflineEntry>();
+        var toInsert = new List<OfflineEntry>();
+        List<OfflineEntry> existingSnapshot;
+        lock (_saveGate) { existingSnapshot = Items.ToList(); }
+
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
             var full = Path.GetFullPath(path);
             if (!File.Exists(full)) continue;
-            var existing = Items.FirstOrDefault(e => string.Equals(e.ImportSource, full, StringComparison.OrdinalIgnoreCase));
+            var existing = existingSnapshot.FirstOrDefault(e => string.Equals(e.ImportSource, full, StringComparison.OrdinalIgnoreCase));
             if (existing != null)
             {
                 if (existing.State != OfflineState.Completed) toStart.Add(existing);
                 continue;
+            }
+            lock (_stateGate)
+            {
+                if (!_pendingImportSources.Add(full)) continue;
             }
             var entry = new OfflineEntry
             {
@@ -157,11 +171,19 @@ public sealed class CoreOfflineDownloadService
                 AddedAt = DateTimeOffset.Now
             };
             entry.Bvid = "local-" + entry.Id;
-            CoreHost.PostToUi(() => Items.Insert(0, entry));
+            toInsert.Add(entry);
             toStart.Add(entry);
         }
         CoreHost.PostToUi(() =>
         {
+            lock (_saveGate)
+            {
+                foreach (var entry in toInsert) Items.Insert(0, entry);
+            }
+            lock (_stateGate)
+            {
+                foreach (var entry in toInsert) _pendingImportSources.Remove(entry.ImportSource ?? "");
+            }
             Save();
             Changed?.Invoke();
         });
@@ -171,9 +193,14 @@ public sealed class CoreOfflineDownloadService
     public void Pause(OfflineEntry entry)
     {
         if (entry.IsExternalClientCache) return;
-        if (_running.Remove(entry.Id, out var cts))
+        CancellationTokenSource? cts = null;
+        lock (_stateGate)
         {
-            cts.Cancel();
+            if (_running.Remove(entry.Id, out var c)) cts = c;
+        }
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
             cts.Dispose();
         }
         entry.State = OfflineState.Paused;
@@ -184,6 +211,7 @@ public sealed class CoreOfflineDownloadService
     public void Resume(OfflineEntry entry)
     {
         if (entry.IsExternalClientCache || entry.State == OfflineState.Completed) return;
+        lock (_stateGate) { _removedIds.Remove(entry.Id); }
         StartDownload(entry);
     }
 
@@ -191,37 +219,71 @@ public sealed class CoreOfflineDownloadService
     {
         if (!entry.IsExternalClientCache)
         {
-            if (_running.Remove(entry.Id, out var cts))
+            CancellationTokenSource? cts = null;
+            lock (_stateGate)
             {
-                cts.Cancel();
+                _removedIds.Add(entry.Id);
+                if (_running.Remove(entry.Id, out var c)) cts = c;
+            }
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
                 cts.Dispose();
             }
-            if (deleteFile)
-            {
-                try { if (File.Exists(entry.FilePath)) File.Delete(entry.FilePath); } catch { }
-                try { if (File.Exists(entry.FilePath + ".part")) File.Delete(entry.FilePath + ".part"); } catch { }
-            }
+            if (deleteFile) DeleteEntryFiles(entry.FilePath);
         }
         CoreHost.PostToUi(() =>
         {
-            Items.Remove(entry);
+            lock (_saveGate) { Items.Remove(entry); }
             Save();
             Changed?.Invoke();
         });
     }
 
-    private void StartDownload(OfflineEntry entry)
+    private static void DeleteEntryFiles(string? filePath)
     {
-        if (_running.ContainsKey(entry.Id)) return;
-        var cts = new CancellationTokenSource();
-        _running[entry.Id] = cts;
-        _ = Task.Run(() => RunDownloadAsync(entry, cts.Token));
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        AtomicFile.TryDelete(filePath);
+        AtomicFile.TryDelete(filePath + ".part");
+        AtomicFile.TryDelete(filePath + ".v.part");
+        AtomicFile.TryDelete(filePath + ".a.part");
+        AtomicFile.TryDelete(filePath + ".mux.mp4");
     }
 
-    private async Task RunDownloadAsync(OfflineEntry entry, CancellationToken ct)
+    private void StartDownload(OfflineEntry entry)
     {
+        CancellationTokenSource cts;
+        lock (_stateGate)
+        {
+            if (_running.ContainsKey(entry.Id)) return;
+            _removedIds.Remove(entry.Id);
+            cts = new CancellationTokenSource();
+            _running[entry.Id] = cts;
+        }
+        _ = Task.Run(() => RunDownloadAsync(entry, cts));
+    }
+
+    private bool IsActiveRun(string id, CancellationTokenSource myCts)
+    {
+        lock (_stateGate)
+        {
+            return !_removedIds.Contains(id)
+                && _running.TryGetValue(id, out var current)
+                && ReferenceEquals(current, myCts);
+        }
+    }
+
+    private bool IsRemoved(string id)
+    {
+        lock (_stateGate) { return _removedIds.Contains(id); }
+    }
+
+    private async Task RunDownloadAsync(OfflineEntry entry, CancellationTokenSource myCts)
+    {
+        var ct = myCts.Token;
         CoreHost.PostToUi(() =>
         {
+            if (!IsActiveRun(entry.Id, myCts)) return;
             entry.State = OfflineState.Downloading;
             entry.Error = "";
             entry.Notify();
@@ -231,6 +293,7 @@ public sealed class CoreOfflineDownloadService
         using var progress = CoreSvc.DownloadProgress.Begin(entry.Title);
         var videoTmp = entry.FilePath + ".v.part";
         var audioTmp = entry.FilePath + ".a.part";
+        var muxedTmp = entry.FilePath + ".mux.mp4";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(entry.FilePath)!);
@@ -263,11 +326,14 @@ public sealed class CoreOfflineDownloadService
                         }
                     }
                 }
+                ct.ThrowIfCancellationRequested();
+                if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
                 File.Move(videoTmp, entry.FilePath, overwrite: true);
             }
             else
             {
                 var src = await CoreSvc.Api.GetOfflineDownloadSourceAsync(entry.Bvid, entry.Cid, entry.Quality);
+                ct.ThrowIfCancellationRequested();
                 if (!src.ok || string.IsNullOrWhiteSpace(src.url))
                     throw new InvalidOperationException(src.err ?? "无法获取离线下载地址");
 
@@ -281,6 +347,7 @@ public sealed class CoreOfflineDownloadService
                         CoreHost.PostToUi(() => { entry.Done = done; entry.Total = total; entry.Notify(); });
                         progress.Report(done, total);
                     }, ct);
+                    if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
                     File.Move(videoTmp, entry.FilePath, overwrite: true);
                 }
                 else
@@ -295,19 +362,23 @@ public sealed class CoreOfflineDownloadService
                     }
                     await DownloadFileAsync(src.url, referer, videoTmp, (d, t) => { vDone = d; if (t > 0) vTotal = t; UpdateCombined(); }, ct);
                     await DownloadFileAsync(src.audioUrl!, referer, audioTmp, (d, t) => { aDone = d; if (t > 0) aTotal = t; UpdateCombined(); }, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
 
-                    var muxedTmp = entry.FilePath + ".mux.mp4";
                     if (!DashRemuxer.TryMerge(videoTmp, audioTmp, muxedTmp, out var muxErr))
                         throw new InvalidOperationException($"音视频混流失败: {muxErr ?? "未知错误"}");
+                    if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
                     File.Move(muxedTmp, entry.FilePath, overwrite: true);
-                    try { File.Delete(videoTmp); } catch { }
-                    try { File.Delete(audioTmp); } catch { }
+                    AtomicFile.TryDelete(videoTmp);
+                    AtomicFile.TryDelete(audioTmp);
                 }
             }
 
+            if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
             var finalLen = new FileInfo(entry.FilePath).Length;
             CoreHost.PostToUi(() =>
             {
+                if (IsRemoved(entry.Id)) return;
                 entry.Done = finalLen;
                 entry.Total = finalLen;
                 entry.State = OfflineState.Completed;
@@ -318,13 +389,40 @@ public sealed class CoreOfflineDownloadService
         }
         catch (OperationCanceledException)
         {
-            CoreHost.PostToUi(() => { entry.State = OfflineState.Paused; entry.Notify(); Save(); Changed?.Invoke(); });
+            if (IsRemoved(entry.Id))
+            {
+                DeleteEntryFiles(entry.FilePath);
+                return;
+            }
+            // 若用户刚 Pause 又立即 Resume 启动了新任务，绝不能把新任务状态覆写回 Paused
+            bool superseded;
+            lock (_stateGate)
+            {
+                superseded = _running.TryGetValue(entry.Id, out var cur) && !ReferenceEquals(cur, myCts);
+            }
+            if (!superseded)
+            {
+                CoreHost.PostToUi(() =>
+                {
+                    if (IsRemoved(entry.Id)) return;
+                    entry.State = OfflineState.Paused;
+                    entry.Notify();
+                    Save();
+                    Changed?.Invoke();
+                });
+            }
         }
         catch (Exception ex)
         {
+            if (IsRemoved(entry.Id))
+            {
+                DeleteEntryFiles(entry.FilePath);
+                return;
+            }
             CoreHost.ReportError(ex);
             CoreHost.PostToUi(() =>
             {
+                if (IsRemoved(entry.Id)) return;
                 entry.State = OfflineState.Failed;
                 entry.Error = ex.Message;
                 entry.Notify();
@@ -334,7 +432,17 @@ public sealed class CoreOfflineDownloadService
         }
         finally
         {
-            if (_running.Remove(entry.Id, out var cts)) cts.Dispose();
+            // 仅当字典里仍是本次 myCts 时才移除并释放，避免误杀 Pause+Resume 后的新 cts
+            bool shouldDispose = false;
+            lock (_stateGate)
+            {
+                if (_running.TryGetValue(entry.Id, out var cur) && ReferenceEquals(cur, myCts))
+                {
+                    _running.Remove(entry.Id);
+                    shouldDispose = true;
+                }
+            }
+            if (shouldDispose) myCts.Dispose();
         }
     }
 

@@ -52,7 +52,7 @@ internal static class FoundationTests
         httpField.SetValue(Svc.Api, http);
         Set(Svc.Api, "_buvid3", "fixture-b3"); Set(Svc.Api, "_buvid4", "fixture-b4");
         Set(Svc.Api, "_writeReady", true);
-        Set(Svc.Api, "_wbiKeys", (new string('a', 32), new string('b', 32)));
+        Set(Svc.Api, "_wbiKeys", Activator.CreateInstance(typeof(ApiClient).GetNestedType("WbiKeyPair", BindingFlags.NonPublic)!, new string('a', 32), new string('b', 32)));
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         try
         {

@@ -32,6 +32,7 @@ public class SearchHistoryService
     {
         try
         {
+            Items.Clear();
             if (!File.Exists(FilePath)) return;
             var list = JsonSerializer.Deserialize<string[]>(File.ReadAllText(FilePath), JsonOpts);
             if (list == null) return;
@@ -49,7 +50,7 @@ public class SearchHistoryService
     {
         try
         {
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(Items.ToArray(), JsonOpts));
+            Helpers.AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(Items.ToArray(), JsonOpts));
         }
         catch
         {

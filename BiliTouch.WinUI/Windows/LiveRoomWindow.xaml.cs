@@ -86,6 +86,9 @@ public sealed partial class LiveRoomWindow : Window
     private readonly DispatcherTimer _controlsAutoHideTimer = new() { Interval = TimeSpan.FromMilliseconds(2400) };
     private readonly DispatcherTimer _healthTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private readonly DispatcherTimer _scClockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly List<TextBlock> _scRemainingLabels = new();
+    private int _streamGen;
+    private Action<string>? _engineErrorHandler;
 
     public FrameworkElement AuditRoot => RootGrid;
 
@@ -127,7 +130,12 @@ public sealed partial class LiveRoomWindow : Window
                 SetControlsVisible(false);
         };
         _healthTimer.Tick += (_, _) => { if (!_disposed && !_auditMode) _ = RefreshRoomMetadataAsync(); };
-        _scClockTimer.Tick += (_, _) => RefreshSuperChatClocks();
+        _scClockTimer.Tick += (_, _) =>
+        {
+            if (_disposed) return;
+            RefreshSuperChatClocks();
+            UpdateLiveStatsBadgeIfVisible();
+        };
 
         ChatList.ItemsSource = _chats;
         RootGrid.Loaded += OnLoaded;
@@ -158,6 +166,9 @@ public sealed partial class LiveRoomWindow : Window
         WinUiThemeManager.SkinChanged -= OnThemeOrSkinChanged;
         CoreSvc.Settings.VideoEnhancementChanged -= OnVideoEnhancementSettingChanged;
         WinUiScale.Unregister(ChatScaleHost);
+        TitleSkinSurface.DisposeResources();
+        HeaderSkinSurface.DisposeResources();
+        ChatSkinSurface.DisposeResources();
         _osdTimer.Stop();
         _controlsAutoHideTimer.Stop();
         _healthTimer.Stop();
@@ -165,8 +176,14 @@ public sealed partial class LiveRoomWindow : Window
         _singleTapTimer?.Stop();
         _wsClient?.Dispose();
         _wsClient = null;
-        _engine?.DisposeInBackground();
+        var eng = _engine;
         _engine = null;
+        if (eng != null)
+        {
+            eng.StateChanged -= OnEngineStateChanged;
+            if (_engineErrorHandler != null) eng.ErrorOccurred -= _engineErrorHandler;
+            eng.DisposeInBackground();
+        }
     }
 
     private void OnThemeOrSkinChanged()
@@ -218,7 +235,8 @@ public sealed partial class LiveRoomWindow : Window
             _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
             ApplyEnhancementFromSettings();
             _engine.StateChanged += OnEngineStateChanged;
-            _engine.ErrorOccurred += err => ShowPlaybackState($"播放异常：{err}", showRetry: true);
+            _engineErrorHandler = err => { if (!_disposed) ShowPlaybackState($"播放异常：{err}", showRetry: true); };
+            _engine.ErrorOccurred += _engineErrorHandler;
             _engine.Danmaku.ApplySettings(CoreSvc.Settings);
             _engine.Danmaku.SetEnabled(_dmEnabled);
             UpdateVolumeIconVisual();
@@ -226,18 +244,20 @@ public sealed partial class LiveRoomWindow : Window
         }
         catch (Exception ex)
         {
+            if (_disposed) return;
             CoreHost.ReportError(ex);
             ShowPlaybackState($"播放器初始化失败：{ex.Message}", showRetry: true);
             return;
         }
 
         await RefreshRoomMetadataAsync(initialLoad: true);
+        if (_disposed) return;
 
         // 并行拉取最近历史弹幕 + 连接实时 WebSocket 弹幕，一进房间即有弹幕流
         _ = LoadRecentMessagesAsync();
         StartDanmakuClient();
 
-        if (_liveStatus != 0)
+        if (_liveStatus != 0 && !_disposed)
             await OpenLiveStreamAsync(_qn);
     }
 
@@ -425,9 +445,10 @@ public sealed partial class LiveRoomWindow : Window
     private async Task OpenLiveStreamAsync(int qn)
     {
         if (_engine == null || _disposed) return;
+        var myGen = ++_streamGen;
         ShowPlaybackState("正在连接直播画面…", showRetry: false);
         var (ok, err, url, actualQn, options) = await CoreSvc.Api.GetLivePlayUrlExAsync(_roomId, qn);
-        if (_disposed) return;
+        if (_disposed || _engine == null || myGen != _streamGen) return;
         if (!ok || string.IsNullOrEmpty(url))
         {
             ShowPlaybackState(err ?? "无法获取直播流地址", showRetry: true);
@@ -453,6 +474,13 @@ public sealed partial class LiveRoomWindow : Window
             InitialMuted = _engine.IsMuted,
             InitialRate = 1.0
         });
+    }
+
+    private void UpdateLiveStatsBadgeIfVisible()
+    {
+        if (_disposed || LiveStatsBadge.Visibility != Visibility.Visible || _engine == null) return;
+        var stats = _engine.GetStats();
+        LiveStatsText.Text = $"LIVE · {stats.VideoWidth}x{stats.VideoHeight} · {stats.HwdecActive} · {stats.EstimatedFps:0.0} fps";
     }
 
     private void OnEngineStateChanged(PlaybackState st)
@@ -595,13 +623,20 @@ public sealed partial class LiveRoomWindow : Window
     {
         if (_superChats.Count == 0) return;
         var removed = _superChats.RemoveAll(sc => sc.IsExpired);
-        if (removed > 0) RenderSuperChats();
-        else RenderSuperChats();
+        if (removed > 0 || _scRemainingLabels.Count != _superChats.Count)
+        {
+            RenderSuperChats();
+            return;
+        }
+        // 原地更新倒计时文本，不再每秒销毁重建整棵 SC 视觉树
+        for (var i = 0; i < _superChats.Count; i++)
+            _scRemainingLabels[i].Text = _superChats[i].RemainingText;
     }
 
     private void RenderSuperChats()
     {
         SuperChatStack.Children.Clear();
+        _scRemainingLabels.Clear();
         if (_superChats.Count == 0)
         {
             SuperChatSection.Visibility = Visibility.Collapsed;
@@ -643,14 +678,16 @@ public sealed partial class LiveRoomWindow : Window
                 VerticalAlignment = VerticalAlignment.Center
             });
             head.Children.Add(left);
-            head.Children.Add(new TextBlock
+            var remTb = new TextBlock
             {
                 Text = sc.RemainingText,
                 FontSize = 10.5,
                 Foreground = tertiary,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            _scRemainingLabels.Add(remTb);
+            head.Children.Add(remTb);
             stack.Children.Add(head);
             stack.Children.Add(new TextBlock
             {
@@ -732,6 +769,7 @@ public sealed partial class LiveRoomWindow : Window
         var sp = new StackPanel { Spacing = 8, Width = 210 };
         var curVol = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
         var slider = new Slider { Minimum = 0, Maximum = 100, Value = curVol, Header = $"音量 {curVol}%" };
+        var volumeDirty = false;
         slider.ValueChanged += (_, args) =>
         {
             var v = (int)args.NewValue;
@@ -739,7 +777,7 @@ public sealed partial class LiveRoomWindow : Window
             _engine?.SetVolume(v);
             if (v > 0 && _engine?.IsMuted == true) _engine.SetMuted(false);
             CoreSvc.Settings.PlayerVolume = v;
-            CoreSvc.Settings.Save();
+            volumeDirty = true;
             UpdateVolumeIconVisual();
         };
         var muteBtn = new Button
@@ -760,7 +798,12 @@ public sealed partial class LiveRoomWindow : Window
 
         var flyout = new Flyout { Content = sp };
         flyout.Opened += (_, _) => { _flyoutOpen = true; _controlsAutoHideTimer.Stop(); };
-        flyout.Closed += (_, _) => { _flyoutOpen = false; RestartControlsAutoHide(); };
+        flyout.Closed += (_, _) =>
+        {
+            if (volumeDirty) CoreSvc.Settings.Save();
+            _flyoutOpen = false;
+            RestartControlsAutoHide();
+        };
         flyout.ShowAt(BtnVolume);
     }
 
@@ -822,7 +865,10 @@ public sealed partial class LiveRoomWindow : Window
         menu.ShowAt(BtnQuality);
     }
 
-    private void OnVideoEnhancementSettingChanged() => DispatcherQueue.TryEnqueue(ApplyEnhancementFromSettings);
+    private void OnVideoEnhancementSettingChanged() => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_disposed) ApplyEnhancementFromSettings();
+    });
 
     private void ApplyEnhancementFromSettings()
     {
@@ -884,9 +930,11 @@ public sealed partial class LiveRoomWindow : Window
         var sp = new StackPanel { Spacing = 10, Width = 290 };
         sp.Children.Add(new TextBlock { Text = "直播弹幕设置", FontSize = 14, FontWeight = FontWeights.Bold });
 
-        void ApplyLiveDm()
+        var dmDirty = false;
+        void ApplyLiveDm(bool saveNow = false)
         {
-            CoreSvc.Settings.Save();
+            dmDirty = true;
+            if (saveNow) { CoreSvc.Settings.Save(); dmDirty = false; }
             _engine?.Danmaku.ApplySettings(CoreSvc.Settings);
         }
 
@@ -903,10 +951,10 @@ public sealed partial class LiveRoomWindow : Window
         spd.ValueChanged += (_, a) => { s.DanmakuSpeedLevel = (int)a.NewValue; spd.Header = $"滚动速度 ({s.DanmakuSpeedLevel})"; ApplyLiveDm(); };
 
         var outline = new ToggleSwitch { Header = "深色描边", IsOn = s.DanmakuOutline };
-        outline.Toggled += (_, _) => { s.DanmakuOutline = outline.IsOn; ApplyLiveDm(); };
+        outline.Toggled += (_, _) => { s.DanmakuOutline = outline.IsOn; ApplyLiveDm(saveNow: true); };
 
         var kwBox = new TextBox { Header = "屏蔽关键词（逗号或换行分隔）", Text = s.DanmakuBlockKeywords, PlaceholderText = "剧透, 刷屏" };
-        kwBox.LostFocus += (_, _) => { s.DanmakuBlockKeywords = kwBox.Text; ApplyLiveDm(); };
+        kwBox.LostFocus += (_, _) => { s.DanmakuBlockKeywords = kwBox.Text; ApplyLiveDm(saveNow: true); };
 
         sp.Children.Add(op);
         sp.Children.Add(area);
@@ -917,7 +965,12 @@ public sealed partial class LiveRoomWindow : Window
 
         var flyout = new Flyout { Content = sp };
         flyout.Opened += (_, _) => { _flyoutOpen = true; _controlsAutoHideTimer.Stop(); };
-        flyout.Closed += (_, _) => { _flyoutOpen = false; RestartControlsAutoHide(); };
+        flyout.Closed += (_, _) =>
+        {
+            if (dmDirty) CoreSvc.Settings.Save();
+            _flyoutOpen = false;
+            RestartControlsAutoHide();
+        };
         flyout.ShowAt(BtnDanmakuSettings);
     }
 
@@ -998,7 +1051,7 @@ public sealed partial class LiveRoomWindow : Window
 
     private async void OnFollowClick(object sender, RoutedEventArgs e)
     {
-        if (_followingBusy || _anchorUid <= 0) return;
+        if (_disposed || _followingBusy || _anchorUid <= 0) return;
         if (!CoreSvc.Session.HasLogin)
         {
             ShowOsd("请先登录后再关注主播", "\uE77B");
@@ -1010,10 +1063,12 @@ public sealed partial class LiveRoomWindow : Window
         try
         {
             var res = await CoreSvc.Api.FollowUpAsync(_anchorUid, next);
+            if (_disposed) return;
             if (res.ok)
             {
                 _followed = next;
                 UpdateFollowButtonVisual();
+                UserStateBus.Instance.PublishFollow(_anchorUid, next);
                 ShowOsd(next ? $"已关注 {_anchorName}" : $"已取消关注 {_anchorName}", "\uE8FB");
             }
             else
@@ -1021,10 +1076,15 @@ public sealed partial class LiveRoomWindow : Window
                 ShowOsd(res.err ?? "关注操作失败", "\uE783");
             }
         }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!_disposed) ShowOsd("关注操作失败", "\uE783");
+        }
         finally
         {
             _followingBusy = false;
-            BtnFollow.IsEnabled = true;
+            if (!_disposed) BtnFollow.IsEnabled = true;
         }
     }
 
@@ -1325,17 +1385,40 @@ public sealed partial class LiveRoomWindow : Window
         e.Handled = true;
     }
 
-    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    private void OnRootPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox) return;
+        if (e.Handled || RootGrid.XamlRoot == null) return;
+        foreach (var p in VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot))
+            if (p.Child is not ToolTip) return;
+
+        if (FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox or PasswordBox or RichEditBox or AutoSuggestBox)
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                ChatInput.IsEnabled = false;
+                ChatInput.IsEnabled = true;
+                e.Handled = true;
+            }
+            return;
+        }
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl || alt) return;
+
         switch (e.Key)
         {
             case VirtualKey.Space:
+            case VirtualKey.Enter:
+            case VirtualKey.K:
                 TogglePause();
                 e.Handled = true;
                 break;
             case VirtualKey.F:
                 SetFullscreen(!_isFullscreen);
+                e.Handled = true;
+                break;
+            case VirtualKey.W:
+                ToggleFillWindow();
                 e.Handled = true;
                 break;
             case VirtualKey.M:
@@ -1351,8 +1434,19 @@ public sealed partial class LiveRoomWindow : Window
                 OnToggleDanmakuClick(this, new RoutedEventArgs());
                 e.Handled = true;
                 break;
-            case VirtualKey.Enter:
-                ToggleFillWindow();
+            case VirtualKey.Up:
+            case VirtualKey.Down:
+                if (_engine != null)
+                {
+                    var step = e.Key == VirtualKey.Up ? 5 : -5;
+                    var v = Math.Clamp(_engine.Volume + step, 0, 100);
+                    _engine.SetVolume(v);
+                    if (v > 0 && _engine.IsMuted) _engine.SetMuted(false);
+                    CoreSvc.Settings.PlayerVolume = v;
+                    CoreSvc.Settings.Save();
+                    UpdateVolumeIconVisual();
+                    ShowOsd($"音量 {v}%", v == 0 ? "\uE74F" : "\uE767");
+                }
                 e.Handled = true;
                 break;
             case VirtualKey.I:

@@ -39,13 +39,125 @@ public class SettingsStore
     public string VideoEnhancementMode {get;set;}="自动厂商增强";
     public bool VideoEnhancementHdr {get;set;}
     public string EnhancementAdapterId {get;set;}="auto";
+    public string VideoScalerAlgorithm { get; set; } = "ewa_lanczossharp";
+    public bool VideoCasSharpen { get; set; } = true;
+    public bool VideoDeband { get; set; } = true;
+    public double HardwareVsrScale { get; set; } = 2.0;
+    public bool NvidiaTrueHdrEnabled { get; set; }
+
+    // ---- 独立 HDR / 杜比视界与显示器 ICC 色彩管理（与超分彻底解耦） ----
+    public string HdrOutputMode { get; set; } = "Auto";
+    public string HdrToneMappingAlgorithm { get; set; } = "spline";
+    public bool HdrComputePeak { get; set; } = true;
+    public int HdrTargetPeakNits { get; set; }
+    public string IccProfileMode { get; set; } = "Off";
+    public string IccProfilePath { get; set; } = "";
+
+    // ---- 音频输出与杜比全景声链路 ----
+    public string AudioOutputMode { get; set; } = "Auto";
+    public string AudioOutputDevice { get; set; } = "auto";
+
+    // ---- 触控板 / 鼠标播放交互偏好 ----
+    public bool PlayerTouchpadWebStyle { get; set; }
+    public bool PlayerMouseClickTogglesControls { get; set; }
+
     public event Action? VideoEnhancementChanged;
-    public void UpdateVideoEnhancement(bool? experimental=null,bool? active=null,string? mode=null,bool? hdr=null,string? adapter=null)
+    public event Action? ColorSettingsChanged;
+    public event Action? AudioSettingsChanged;
+
+    public static string NormalizeVideoEnhancementMode(string? mode) => mode switch
+    {
+        "视频处理器缩放" => "视频处理器缩放",
+        "仅EWA超分" => "仅EWA超分",
+        "仅Spline36超分" => "仅Spline36超分",
+        "显卡硬件VSR" => "显卡硬件VSR",
+        "NVIDIA_VSR" => "NVIDIA_VSR",
+        "INTEL_VSR" => "INTEL_VSR",
+        "自定义超分" => "自定义超分",
+        _ => "自动厂商增强"
+    };
+
+    public static double NormalizeHardwareVsrScale(double scale) =>
+        scale is >= 1.25 and <= 2.5 ? Math.Round(scale, 2) : 2.0;
+
+    public static string NormalizeScalerAlgorithm(string? scaler) => scaler switch
+    {
+        "bilinear" or "mitchell" or "lanczos" or "spline36" or "ewa_lanczossharp" => scaler,
+        _ => "ewa_lanczossharp"
+    };
+
+    public static string NormalizeHdrOutputMode(string? mode) => mode switch
+    {
+        "Passthrough" or "ToneMap" => mode,
+        _ => "Auto"
+    };
+
+    public static string NormalizeToneMappingAlgorithm(string? algo) => algo switch
+    {
+        "spline" or "bt.2446a" or "st2094-40" or "hable" or "mobius" or "reinhard" or "clip" => algo,
+        _ => "spline"
+    };
+
+    public static string NormalizeIccProfileMode(string? mode) => mode switch
+    {
+        "Auto" or "Custom" => mode,
+        _ => "Off"
+    };
+
+    public static string NormalizeAudioOutputMode(string? mode) => mode switch
+    {
+        "Multichannel51" or "SpdifBitstream" => mode,
+        _ => "Auto"
+    };
+
+    public void UpdateVideoEnhancement(bool? experimental=null,bool? active=null,string? mode=null,bool? hdr=null,string? adapter=null,string? scaler=null,bool? casSharpen=null,bool? deband=null,double? hardwareVsrScale=null)
     {
         ExperimentalVideoEnhancement=experimental??ExperimentalVideoEnhancement;VideoEnhancementActive=active??VideoEnhancementActive;
-        if(mode!=null)VideoEnhancementMode=mode=="视频处理器缩放"?mode:"自动厂商增强";
+        if(mode!=null)VideoEnhancementMode=NormalizeVideoEnhancementMode(mode);
         VideoEnhancementHdr=hdr??VideoEnhancementHdr;if(adapter!=null)EnhancementAdapterId=adapter;
+        if(scaler!=null)VideoScalerAlgorithm=NormalizeScalerAlgorithm(scaler);
+        if(casSharpen.HasValue)VideoCasSharpen=casSharpen.Value;
+        if(deband.HasValue)VideoDeband=deband.Value;
+        if(hardwareVsrScale.HasValue)HardwareVsrScale=NormalizeHardwareVsrScale(hardwareVsrScale.Value);
         Save();VideoEnhancementChanged?.Invoke();
+    }
+
+    public void UpdateColorSettings(string? hdrOutputMode = null, string? toneMapAlgo = null, bool? computePeak = null,
+        int? targetPeakNits = null, string? iccMode = null, string? iccPath = null, bool? nvidiaTrueHdr = null)
+    {
+        if (hdrOutputMode != null) HdrOutputMode = NormalizeHdrOutputMode(hdrOutputMode);
+        if (toneMapAlgo != null) HdrToneMappingAlgorithm = NormalizeToneMappingAlgorithm(toneMapAlgo);
+        if (computePeak.HasValue) HdrComputePeak = computePeak.Value;
+        if (targetPeakNits.HasValue) HdrTargetPeakNits = targetPeakNits.Value <= 0 ? 0 : Math.Clamp(targetPeakNits.Value, 100, 2000);
+        if (iccMode != null) IccProfileMode = NormalizeIccProfileMode(iccMode);
+        if (iccPath != null) IccProfilePath = iccPath.Trim();
+        if (nvidiaTrueHdr.HasValue) NvidiaTrueHdrEnabled = nvidiaTrueHdr.Value;
+        Save();
+        ColorSettingsChanged?.Invoke();
+    }
+
+    public void UpdateAudioOutputSettings(string? mode = null, string? device = null)
+    {
+        if (mode != null) AudioOutputMode = NormalizeAudioOutputMode(mode);
+        if (device != null) AudioOutputDevice = string.IsNullOrWhiteSpace(device) ? "auto" : device.Trim();
+        Save();
+        AudioSettingsChanged?.Invoke();
+    }
+
+    public void UpdatePlayerPointerPreferences(bool? touchpadWebStyle = null, bool? mouseClickTogglesControls = null)
+    {
+        var changed = false;
+        if (touchpadWebStyle.HasValue && PlayerTouchpadWebStyle != touchpadWebStyle.Value)
+        {
+            PlayerTouchpadWebStyle = touchpadWebStyle.Value;
+            changed = true;
+        }
+        if (mouseClickTogglesControls.HasValue && PlayerMouseClickTogglesControls != mouseClickTogglesControls.Value)
+        {
+            PlayerMouseClickTogglesControls = mouseClickTogglesControls.Value;
+            changed = true;
+        }
+        if (changed) Save();
     }
     public bool UseWebPlayerLayout { get; set; }
     public void SetWebPlayerLayout(bool enabled)
@@ -548,22 +660,32 @@ public class SettingsStore
 
     public void Load()
     {
-        try
+        lock (_diskGate)
         {
-            if (File.Exists(FilePath))
+            lock (_saveGate)
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpts);
-                if (s != null)
+                _frozenForExit = false;
+                _pendingJson = null;
+                _version++;
+            }
+
+            try
+            {
+                if (File.Exists(FilePath))
                 {
-                    ApplySanitized(s);
-                    // Persist the one-time migration so later explicit choices are respected.
-                    if (s.DanmakuTypeSelectionVersion == 0) Save();
+                    var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpts);
+                    if (s != null)
+                    {
+                        ApplySanitized(s);
+                        // Persist the one-time migration so later explicit choices are respected.
+                        if (s.DanmakuTypeSelectionVersion == 0) Save();
+                    }
                 }
             }
-        }
-        catch
-        {
-            ThemeMode = AppTheme.System;
+            catch
+            {
+                ThemeMode = AppTheme.System;
+            }
         }
 
         // ★ 列数要在 Load 的**最后**同步给 UI 宿主（如 WPF CardWall / WinUI 卡片墙）
@@ -577,6 +699,43 @@ public class SettingsStore
         AppPaths.SetDownloadDir(DownloadDir);
         // 内部缓存根目录固定回数据目录(2026-10-11 起不再暴露给用户, 见 AppPaths.CacheRoot)。
         AppPaths.ResetCacheRoot();
+    }
+
+    /// <summary>在还原备份后丢弃任何排队的旧异步写盘，并从磁盘重新加载最新配置。</summary>
+    public void ReloadFromDisk() => Load();
+
+    /// <summary>
+    /// 冻结写盘（供版本回退前还原旧配置后退出使用）：
+    /// 丢弃所有待落盘内容、等待在途写盘结束，并阻断后续 Save/Flush，避免进程退出时把刚还原的配置覆写回新版本。
+    /// </summary>
+    public void FreezeForExit()
+    {
+        lock (_diskGate)
+        {
+            lock (_saveGate)
+            {
+                _frozenForExit = true;
+                _pendingJson = null;
+                _version++;
+            }
+        }
+    }
+
+    /// <summary>在设置文件磁盘锁保护下执行外部文件操作（如备份还原），防止与异步 WriteLoop 竞争。</summary>
+    public void ExecuteWithDiskLock(Action action, bool discardPendingWrite = false)
+    {
+        lock (_diskGate)
+        {
+            if (discardPendingWrite)
+            {
+                lock (_saveGate)
+                {
+                    _pendingJson = null;
+                    _version++;
+                }
+            }
+            action();
+        }
     }
 
     /// <summary>
@@ -622,8 +781,23 @@ public class SettingsStore
         SurfaceTabletHintDismissed = s.SurfaceTabletHintDismissed;
         PlayerTouchHelpShown = s.PlayerTouchHelpShown;
         ExperimentalVideoEnhancement=s.ExperimentalVideoEnhancement;VideoEnhancementActive=s.VideoEnhancementActive;
-        VideoEnhancementMode=s.VideoEnhancementMode=="视频处理器缩放"?s.VideoEnhancementMode:"自动厂商增强";
+        VideoEnhancementMode=NormalizeVideoEnhancementMode(s.VideoEnhancementMode);
         VideoEnhancementHdr=s.VideoEnhancementHdr;EnhancementAdapterId=s.EnhancementAdapterId??"auto";
+        VideoScalerAlgorithm=NormalizeScalerAlgorithm(s.VideoScalerAlgorithm);
+        VideoCasSharpen=s.VideoCasSharpen;
+        VideoDeband=s.VideoDeband;
+        HardwareVsrScale=NormalizeHardwareVsrScale(s.HardwareVsrScale);
+        NvidiaTrueHdrEnabled=s.NvidiaTrueHdrEnabled;
+        HdrOutputMode=NormalizeHdrOutputMode(s.HdrOutputMode);
+        HdrToneMappingAlgorithm=NormalizeToneMappingAlgorithm(s.HdrToneMappingAlgorithm);
+        HdrComputePeak=s.HdrComputePeak ?? true;
+        HdrTargetPeakNits=s.HdrTargetPeakNits <= 0 ? 0 : Math.Clamp(s.HdrTargetPeakNits, 100, 2000);
+        IccProfileMode=NormalizeIccProfileMode(s.IccProfileMode);
+        IccProfilePath=(s.IccProfilePath ?? "").Trim();
+        AudioOutputMode=NormalizeAudioOutputMode(s.AudioOutputMode);
+        AudioOutputDevice=string.IsNullOrWhiteSpace(s.AudioOutputDevice) ? "auto" : s.AudioOutputDevice.Trim();
+        PlayerTouchpadWebStyle=s.PlayerTouchpadWebStyle;
+        PlayerMouseClickTogglesControls=s.PlayerMouseClickTogglesControls;
         FeedWheelScalePercent=Math.Clamp(s.FeedWheelScalePercent>0?s.FeedWheelScalePercent:(s.TouchpadFeedSensitivity>0?s.TouchpadFeedSensitivity:100),25,175);
         TouchpadFeedSensitivity = Math.Clamp(s.TouchpadFeedSensitivity<=0?100:s.TouchpadFeedSensitivity,TouchpadSensitivityMin,TouchpadSensitivityMax);
         CardColumns = s.CardColumns <= 0
@@ -899,6 +1073,12 @@ public class SettingsStore
         PlayerTouchHelpShown = PlayerTouchHelpShown,
         ExperimentalVideoEnhancement=ExperimentalVideoEnhancement,VideoEnhancementActive=VideoEnhancementActive,
         VideoEnhancementMode=VideoEnhancementMode,VideoEnhancementHdr=VideoEnhancementHdr,EnhancementAdapterId=EnhancementAdapterId,
+        VideoScalerAlgorithm=VideoScalerAlgorithm,VideoCasSharpen=VideoCasSharpen,VideoDeband=VideoDeband,
+        HardwareVsrScale=HardwareVsrScale,NvidiaTrueHdrEnabled=NvidiaTrueHdrEnabled,
+        HdrOutputMode=HdrOutputMode,HdrToneMappingAlgorithm=HdrToneMappingAlgorithm,HdrComputePeak=HdrComputePeak,
+        HdrTargetPeakNits=HdrTargetPeakNits,IccProfileMode=IccProfileMode,IccProfilePath=IccProfilePath,
+        AudioOutputMode=AudioOutputMode,AudioOutputDevice=AudioOutputDevice,
+        PlayerTouchpadWebStyle=PlayerTouchpadWebStyle,PlayerMouseClickTogglesControls=PlayerMouseClickTogglesControls,
         TouchpadFeedSensitivity = TouchpadFeedSensitivity,
         FeedWheelScalePercent=FeedWheelScalePercent,
         AcrylicMaterial = AcrylicMaterial,
@@ -927,8 +1107,8 @@ public class SettingsStore
         DanmakuOutline = DanmakuOutline,
         FilterTitleKeyword = FilterTitleKeyword,
         FilterUpKeyword = FilterUpKeyword,
-        FilterBlockedUps = FilterBlockedUps,
-        FilterBlockedTitles = FilterBlockedTitles,
+        FilterBlockedUps = CopyListSafe(FilterBlockedUps),
+        FilterBlockedTitles = CopyListSafe(FilterBlockedTitles),
         PreferredQualityQn = PreferredQualityQn,
         PreferredAudioQuality = PreferredAudioQuality,
         RecommendSource = RecommendSource,
@@ -972,11 +1152,13 @@ public class SettingsStore
     /// </summary>
     public void Save()
     {
-        var json = BuildJson();
-        if (json == null) return;
+        if (_frozenForExit) return;
 
         lock (_saveGate)
         {
+            if (_frozenForExit) return;
+            var json = BuildJson();
+            if (json == null) return;
             _pendingJson = json;
             _version++;
             if (_writing) return;
@@ -987,23 +1169,37 @@ public class SettingsStore
 
     /// <summary>
     /// 同步落盘。给"写完就应该立刻生效、且不在意这点耗时"的场景用 ——
-    /// 目前只有"同意免责声明": 那是启动流程里的一道门, 用户点完可能马上就去点关闭键,
-    /// 走异步队列万一赶上异常退出就要再被问一遍。
+    /// 目前只有"同意免责声明"与进程退出 Flush。
+    /// 先持有 _diskGate 再在 _saveGate 内生成最新快照并递推版本号，保证不会与 WriteLoop 发生乱序覆盖或跳过写入。
     /// </summary>
     public void SaveNow()
     {
-        var json = BuildJson();
-        if (json == null) return;
-        int version;
-        lock (_saveGate)
+        if (_frozenForExit) return;
+        lock (_diskGate)
         {
-            // 让"已经取走旧内容、还没落盘"的后台写失效(见 WriteLoop 的版本校验),
-            // 否则那次旧写可能落在这份新内容之后, 把新值覆盖回旧的。
-            version=++_version;
-            _pendingJson = null;
+            if (_frozenForExit) return;
+            string? json;
+            lock (_saveGate)
+            {
+                if (_frozenForExit) return;
+                json = BuildJson();
+                if (json == null) return;
+                _version++;
+                _pendingJson = null;
+            }
+            try { Helpers.AtomicFile.WriteAllText(FilePath, json); }
+            catch { /* 写入失败不影响使用 */ }
         }
-        try {lock(_diskGate){if(Volatile.Read(ref _version)==version)Helpers.AtomicFile.WriteAllText(FilePath,json);}}
-        catch { /* 写入失败不影响使用 */ }
+    }
+
+    /// <summary>安全拷贝可能被屏蔽服务并发更新的列表，避免序列化期间抛 Collection was modified。</summary>
+    private static List<T> CopyListSafe<T>(List<T>? src)
+    {
+        if (src == null) return new List<T>();
+        lock (src)
+        {
+            return new List<T>(src);
+        }
     }
 
     /// <summary>把当前设置序列化成 JSON(纯内存操作, 微秒级)</summary>
@@ -1024,6 +1220,7 @@ public class SettingsStore
     private readonly object _diskGate = new();
     private string? _pendingJson;
     private bool _writing;
+    private volatile bool _frozenForExit;
 
     /// <summary>写入内容的版本号。用于让"已经取走旧内容的后台写"作废(见 WriteLoop)。</summary>
     private int _version;
@@ -1037,8 +1234,9 @@ public class SettingsStore
             int version;
             lock (_saveGate)
             {
-                if (_pendingJson == null)
+                if (_frozenForExit || _pendingJson == null)
                 {
+                    _pendingJson = null;
                     _writing = false;
                     return;
                 }
@@ -1050,10 +1248,9 @@ public class SettingsStore
             {
                 // 取内容到真正落盘之间可能又有更新的内容进来(新的 Save, 或 SaveNow 的同步写) ——
                 // 那这次写就已经过时, 跳过它, 免得用旧值把新值覆盖回去。
-                // 跳过是安全的: 新内容要么还在 _pendingJson 里(循环下一轮会写), 要么已被 SaveNow 写完。
-                lock(_diskGate)
+                lock (_diskGate)
                 {
-                    if (Volatile.Read(ref _version) != version) continue;
+                    if (_frozenForExit || Volatile.Read(ref _version) != version) continue;
                     Helpers.AtomicFile.WriteAllText(FilePath, json);
                 }
             }
@@ -1065,12 +1262,12 @@ public class SettingsStore
     }
 
     /// <summary>
-    /// 同步把待写内容落盘(进程退出前调用)。
-    /// 退出时后台线程可能刚被排上还没跑, 不 Flush 会丢掉"刚点的同意/刚改的设置"。
+    /// 同步把待写内容落盘(进程退出前或创建配置备份前调用)。
+    /// 保证在返回时，此前所有设置变更均已通过原子写落盘。
     /// </summary>
     public void Flush()
     {
-        // Also waits for a worker that has already taken the last queued snapshot.
+        if (_frozenForExit) return;
         SaveNow();
     }
 

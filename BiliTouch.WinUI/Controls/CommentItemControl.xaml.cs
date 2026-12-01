@@ -81,6 +81,7 @@ public sealed partial class CommentItemControl : UserControl
 
         PinnedBadge.Visibility = item.IsPinned ? Visibility.Visible : Visibility.Collapsed;
         UpBadge.Visibility = item.IsUp ? Visibility.Visible : Visibility.Collapsed;
+        UpLikedBadge.Visibility = item.IsUpLiked ? Visibility.Visible : Visibility.Collapsed;
         LevelBadge.Visibility = item.HasLevel ? Visibility.Visible : Visibility.Collapsed;
         LevelText.Text = item.LevelText;
 
@@ -170,6 +171,7 @@ public sealed partial class CommentItemControl : UserControl
         RepliesBox.Visibility = Visibility.Visible;
         var secondary = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
         var tertiary = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush;
+        var accent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
         foreach (var rep in list.Take(_expandedAll ? 40 : 3))
         {
             var sub = rep;
@@ -180,11 +182,88 @@ public sealed partial class CommentItemControl : UserControl
                 TextForeground = secondary,
                 IsSelectable = false
             };
-            ct.RenderComment(sub, sub.ReplyPrefix, tertiary);
+            // 使用真实粉色 UP 图标徽章渲染楼中楼预览（绝不显示纯文本 [UP]）
+            ct.RenderPreviewReply(sub, tertiary);
+
+            // 每条预览回复右侧直接展示真实点赞数与可点赞拇指（不点进评论详情也能一眼看到热评点赞并直接点赞）
+            var likePath = new Microsoft.UI.Xaml.Shapes.Path
+            {
+                Data = BiliIcons.ParseGeometry(BiliIcons.LikePath),
+                Width = 11,
+                Height = 11,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = sub.IsLiked ? accent : tertiary
+            };
+            var likeTxt = new TextBlock
+            {
+                Text = sub.LikeCount > 0 ? VideoItem.FormatCount(sub.LikeCount) : "0",
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = sub.IsLiked ? accent : tertiary
+            };
+            var likeStack = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 3,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            likeStack.Children.Add(likePath);
+            likeStack.Children.Add(likeTxt);
+
+            var subLikeBtn = new Button
+            {
+                Style = Application.Current.Resources["BiliBareIconButtonStyle"] as Style,
+                Width = double.NaN,
+                MinWidth = 0,
+                Height = 22,
+                Padding = new Thickness(4, 0, 2, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Content = likeStack
+            };
+            ToolTipService.SetToolTip(subLikeBtn, "点赞这条回复");
+            subLikeBtn.Tapped += (_, e) => e.Handled = true;
+            subLikeBtn.Click += async (_, _) =>
+            {
+                if (TargetOid <= 0 || sub.LikeBusy) return;
+                if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+                sub.LikeBusy = true;
+                var next = !sub.IsLiked;
+                try
+                {
+                    var res = await CoreSvc.Api.CommentLikeAsync(TargetOid, sub.Rpid, next, ReplyType);
+                    if (res.ok)
+                    {
+                        sub.IsLiked = next;
+                        if (next) sub.IsDisliked = false;
+                        sub.LikeCount = Math.Max(0, sub.LikeCount + (next ? 1 : -1));
+                        var curAccent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
+                        var curTertiary = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush;
+                        likePath.Fill = sub.IsLiked ? curAccent : curTertiary;
+                        likeTxt.Foreground = sub.IsLiked ? curAccent : curTertiary;
+                        likeTxt.Text = sub.LikeCount > 0 ? VideoItem.FormatCount(sub.LikeCount) : "0";
+                    }
+                    else
+                    {
+                        AppShell.ShowToast($"点赞失败：{res.err}");
+                    }
+                }
+                catch (Exception ex) { CoreHost.ReportError(ex); }
+                finally { sub.LikeBusy = false; }
+            };
+
+            var lineGrid = new Grid { ColumnSpacing = 8 };
+            lineGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            lineGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(ct, 0);
+            Grid.SetColumn(subLikeBtn, 1);
+            lineGrid.Children.Add(ct);
+            lineGrid.Children.Add(subLikeBtn);
+
             if (_expandedAll)
             {
                 var row = new StackPanel { Spacing = 2 };
-                row.Children.Add(ct);
+                row.Children.Add(lineGrid);
                 var replyBtn = new Button
                 {
                     Content = "回复",
@@ -194,13 +273,14 @@ public sealed partial class CommentItemControl : UserControl
                     HorizontalAlignment = HorizontalAlignment.Left,
                     Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style
                 };
+                replyBtn.Tapped += (_, e) => e.Handled = true;
                 replyBtn.Click += (_, _) => ReplyRequested?.Invoke(sub);
                 row.Children.Add(replyBtn);
                 RepliesStack.Children.Add(row);
             }
             else
             {
-                RepliesStack.Children.Add(ct);
+                RepliesStack.Children.Add(lineGrid);
             }
         }
 
@@ -236,18 +316,25 @@ public sealed partial class CommentItemControl : UserControl
 
         item.LikeBusy = true;
         var next = !item.IsLiked;
-        var res = await CoreSvc.Api.CommentLikeAsync(TargetOid, item.Rpid, next, ReplyType);
-        item.LikeBusy = false;
-        if (res.ok)
+        try
         {
-            item.IsLiked = next;
-            if (next) item.IsDisliked = false;
-            item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
-            RefreshActionUi(item);
+            var res = await CoreSvc.Api.CommentLikeAsync(TargetOid, item.Rpid, next, ReplyType);
+            if (res.ok)
+            {
+                item.IsLiked = next;
+                if (next) item.IsDisliked = false;
+                item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
+                if (ReferenceEquals(Item, item)) RefreshActionUi(item);
+            }
+            else
+            {
+                AppShell.ShowToast($"点赞失败：{res.err}");
+            }
         }
-        else
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+        finally
         {
-            AppShell.ShowToast($"点赞失败：{res.err}");
+            item.LikeBusy = false;
         }
     }
 
@@ -259,21 +346,28 @@ public sealed partial class CommentItemControl : UserControl
 
         item.LikeBusy = true;
         var next = !item.IsDisliked;
-        var res = await CoreSvc.Api.CommentDislikeAsync(TargetOid, item.Rpid, next, ReplyType);
-        item.LikeBusy = false;
-        if (res.ok)
+        try
         {
-            item.IsDisliked = next;
-            if (next && item.IsLiked)
+            var res = await CoreSvc.Api.CommentDislikeAsync(TargetOid, item.Rpid, next, ReplyType);
+            if (res.ok)
             {
-                item.IsLiked = false;
-                item.LikeCount = Math.Max(0, item.LikeCount - 1);
+                item.IsDisliked = next;
+                if (next && item.IsLiked)
+                {
+                    item.IsLiked = false;
+                    item.LikeCount = Math.Max(0, item.LikeCount - 1);
+                }
+                if (ReferenceEquals(Item, item)) RefreshActionUi(item);
             }
-            RefreshActionUi(item);
+            else
+            {
+                AppShell.ShowToast($"操作失败：{res.err}");
+            }
         }
-        else
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+        finally
         {
-            AppShell.ShowToast($"操作失败：{res.err}");
+            item.LikeBusy = false;
         }
     }
 
@@ -305,14 +399,29 @@ public sealed partial class CommentItemControl : UserControl
         ExpandRepliesText.Text = "正在加载全部回复…";
         ExpandRepliesText.Visibility = Visibility.Visible;
 
-        var res = await CoreSvc.Api.GetReplyRepliesAsync(TargetOid, item.Rpid, 1, 20, ReplyType);
-        if (res.ok && res.items.Count > 0)
+        try
         {
-            item.Replies.Clear();
-            foreach (var r in res.items) item.Replies.Add(r);
+            var res = await CoreSvc.Api.GetReplyRepliesAsync(TargetOid, item.Rpid, 1, 20, ReplyType);
+            if (res.ok && res.items.Count > 0)
+            {
+                // 保留原有热门内联回复并与拉取的回复按 rpid 去重合并，再按热门推送优先级重排，绝不丢弃高赞热评
+                var merged = new List<CommentItem>(item.Replies.Count + res.items.Count);
+                var seen = new HashSet<long>();
+                foreach (var existing in item.Replies)
+                    if (existing.Rpid <= 0 || seen.Add(existing.Rpid)) merged.Add(existing);
+                foreach (var r in res.items)
+                    if (r.Rpid <= 0 || seen.Add(r.Rpid)) merged.Add(r);
+
+                item.Replies.Clear();
+                foreach (var r in CommentItem.OrderRepliesByHotPriority(merged))
+                    item.Replies.Add(r);
+                item.SyncPreviewReplies(prioritizeHot: true);
+            }
+            if (!ReferenceEquals(Item, item)) return;
+            _expandedAll = true;
+            RenderReplies(item);
         }
-        _expandedAll = true;
-        RenderReplies(item);
+        catch (Exception ex) { CoreHost.ReportError(ex); }
     }
 
     private void OnCommentRightTapped(object sender, RightTappedRoutedEventArgs e)

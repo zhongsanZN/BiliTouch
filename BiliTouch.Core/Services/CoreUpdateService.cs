@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -29,10 +30,21 @@ public sealed record CoreUpdateInfo(
     bool IsPrerelease = false)
 {
     public bool HasSetup => !string.IsNullOrWhiteSpace(SetupUrl);
-    public string SetupFileName =>
-        RuntimeInformation.ProcessArchitecture == Architecture.Arm64
-            ? $"BiliTouch-{Version.Major}.{Version.Minor}.{Version.Build}-setup-arm64.exe"
-            : $"BiliTouch-{Version.Major}.{Version.Minor}.{Version.Build}-setup.exe";
+    public string SetupFileName
+    {
+        get
+        {
+            var build = Math.Max(0, Version.Build);
+            var core = Version.Revision > 0
+                ? $"{Version.Major}.{Version.Minor}.{build}.{Version.Revision}"
+                : $"{Version.Major}.{Version.Minor}.{build}";
+            var pre = CoreUpdateService.ExtractPrereleaseSuffix(TagName);
+            var verPart = string.IsNullOrEmpty(pre) ? core : $"{core}-{pre}";
+            return RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? $"BiliTouch-{verPart}-setup-arm64.exe"
+                : $"BiliTouch-{verPart}-setup.exe";
+        }
+    }
 
     public string DisplayLabel
     {
@@ -82,8 +94,7 @@ public static class CoreUpdateService
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
         var info = ParseReleaseElement(doc.RootElement);
         if (info == null) return null;
-        if (!TryParseVersion(currentVersionText, out var current)) current = new Version(0, 0, 0);
-        return info.Version > current ? info : null;
+        return CompareVersionStrings(info.TagName, currentVersionText) > 0 ? info : null;
     }
 
     /// <summary>
@@ -107,7 +118,7 @@ public static class CoreUpdateService
             if (info != null) list.Add(info);
         }
 
-        list.Sort((a, b) => b.Version.CompareTo(a.Version));
+        list.Sort((a, b) => CompareVersionStrings(b.TagName, a.TagName));
         return list;
     }
 
@@ -163,7 +174,7 @@ public static class CoreUpdateService
         var dir = Path.Combine(string.IsNullOrEmpty(AppPaths.DataDir) ? Path.Combine(Path.GetTempPath(), "BiliTouch") : AppPaths.DataDir, "updates");
         Directory.CreateDirectory(dir);
         var finalPath = Path.Combine(dir, info.SetupFileName);
-        var tmpPath = finalPath + ".part";
+        var tmpPath = AtomicFile.BuildTempPath(finalPath);
 
         // 已有完整且哈希匹配的缓存包时直接复用，避免重复下载
         if (File.Exists(finalPath) && !string.IsNullOrEmpty(info.SetupSha256))
@@ -181,58 +192,67 @@ public static class CoreUpdateService
             endpoints.Add(($"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/assets/{info.SetupAssetId}", true));
 
         Exception? lastErr = null;
-        for (var attempt = 0; attempt < 3; attempt++)
+        var committed = false;
+        try
         {
-            var (url, useOctet) = endpoints[attempt % endpoints.Count];
-            try
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                if (useOctet)
+                var (url, useOctet) = endpoints[attempt % endpoints.Count];
+                try
                 {
-                    req.Headers.Accept.Clear();
-                    req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
-                }
-
-                using var resp = await DownloadHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                if (resp.StatusCode is HttpStatusCode.GatewayTimeout or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable)
-                    throw new HttpRequestException($"GitHub 下载节点临时超时 ({(int)resp.StatusCode})");
-                resp.EnsureSuccessStatusCode();
-
-                var total = resp.Content.Headers.ContentLength ?? info.SetupSize;
-                long done = 0;
-
-                await using (var src = await resp.Content.ReadAsStreamAsync(ct))
-                await using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-                {
-                    var buf = new byte[81920];
-                    int read;
-                    while ((read = await src.ReadAsync(buf, ct)) > 0)
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    if (useOctet)
                     {
-                        await dst.WriteAsync(buf.AsMemory(0, read), ct);
-                        done += read;
-                        if (total > 0) progress?.Report(Math.Clamp((double)done / total, 0, 1));
+                        req.Headers.Accept.Clear();
+                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
                     }
-                }
 
-                if (!string.IsNullOrEmpty(info.SetupSha256) && !await VerifySha256Async(tmpPath, info.SetupSha256, ct))
+                    using var resp = await DownloadHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                    if (resp.StatusCode is HttpStatusCode.GatewayTimeout or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable)
+                        throw new HttpRequestException($"GitHub 下载节点临时超时 ({(int)resp.StatusCode})");
+                    resp.EnsureSuccessStatusCode();
+
+                    var total = resp.Content.Headers.ContentLength ?? info.SetupSize;
+                    long done = 0;
+
+                    await using (var src = await resp.Content.ReadAsStreamAsync(ct))
+                    await using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    {
+                        var buf = new byte[81920];
+                        int read;
+                        while ((read = await src.ReadAsync(buf, ct)) > 0)
+                        {
+                            await dst.WriteAsync(buf.AsMemory(0, read), ct);
+                            done += read;
+                            if (total > 0) progress?.Report(Math.Clamp((double)done / total, 0, 1));
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(info.SetupSha256) && !await VerifySha256Async(tmpPath, info.SetupSha256, ct))
+                    {
+                        AtomicFile.TryDelete(tmpPath);
+                        throw new InvalidOperationException("安装包 SHA-256 校验失败，文件可能已损坏");
+                    }
+
+                    File.Move(tmpPath, finalPath, overwrite: true);
+                    committed = true;
+                    progress?.Report(1.0);
+                    return finalPath;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && attempt < 2)
                 {
-                    try { File.Delete(tmpPath); } catch { }
-                    throw new InvalidOperationException("安装包 SHA-256 校验失败，文件可能已损坏");
+                    lastErr = ex;
+                    AtomicFile.TryDelete(tmpPath);
+                    await Task.Delay(1000 * (attempt + 1), ct);
                 }
+            }
 
-                File.Move(tmpPath, finalPath, overwrite: true);
-                progress?.Report(1.0);
-                return finalPath;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException && attempt < 2)
-            {
-                lastErr = ex;
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                await Task.Delay(1000 * (attempt + 1), ct);
-            }
+            throw lastErr ?? new InvalidOperationException("安装包下载失败");
         }
-
-        throw lastErr ?? new InvalidOperationException("安装包下载失败");
+        finally
+        {
+            if (!committed) AtomicFile.TryDelete(tmpPath);
+        }
     }
 
     private static async Task<bool> VerifySha256Async(string filePath, string expectedSha256, CancellationToken ct)
@@ -244,8 +264,9 @@ public static class CoreUpdateService
 
     /// <summary>
     /// 启动 Inno Setup 静默安装/回退并在安装结束后自动拉起目标主程序：
-    /// - 先 ping 等待当前进程完全退出释放文件锁；
-    /// - 回退至 v0.3.x 时优先拉起安装目录内的 BiliTouch.exe（若用户取消 UAC 则回落拉起当前 exe，绝不消失）。
+    /// - 通过 PowerShell -EncodedCommand 传递参数，彻底规避 cmd.exe 环境变量展开与特殊字符引号注入；
+    /// - 精确等待当前进程 PID 退出后再执行安装器，避免文件锁冲突，并移除冗余的 /RESTARTAPPLICATIONS 防双开；
+    /// - 回退至 v0.3.x 时在安装完成后再按 ProgramFiles → 同目录 → 当前进程回落判定，兼容便携路径回退。
     /// </summary>
     public static void LaunchSilentUpgradeAndExit(string installerPath, Action exitApp, bool isRollbackToLegacy = false)
     {
@@ -254,27 +275,120 @@ public static class CoreUpdateService
         var programFilesExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BiliTouch", "BiliTouch.exe");
         var siblingLegacyExe = string.IsNullOrEmpty(currentDir) ? "" : Path.Combine(currentDir, "BiliTouch.exe");
 
-        var preferredAfterExe = isRollbackToLegacy
-            ? (File.Exists(programFilesExe) ? programFilesExe : (!string.IsNullOrEmpty(siblingLegacyExe) ? siblingLegacyExe : currentExe))
-            : currentExe;
+        static string PsQuote(string value) => "'" + (value ?? "").Replace("'", "''") + "'";
 
-        var args = "/SILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART /SP-";
-        var launchClause = string.Equals(preferredAfterExe, currentExe, StringComparison.OrdinalIgnoreCase)
-            ? $"if exist \"{currentExe}\" start \"\" \"{currentExe}\""
-            : $"if exist \"{preferredAfterExe}\" (start \"\" \"{preferredAfterExe}\") else if exist \"{programFilesExe}\" (start \"\" \"{programFilesExe}\") else if exist \"{currentExe}\" (start \"\" \"{currentExe}\")";
+        var script = string.Join("\n", new[]
+        {
+            $"$pidToWait = {Environment.ProcessId}",
+            $"$installer = {PsQuote(installerPath)}",
+            "$installerArgs = @('/SILENT','/SUPPRESSMSGBOXES','/CLOSEAPPLICATIONS','/NORESTART','/SP-')",
+            $"$currentExe = {PsQuote(currentExe)}",
+            $"$programFilesExe = {PsQuote(programFilesExe)}",
+            $"$siblingLegacyExe = {PsQuote(siblingLegacyExe)}",
+            $"$isLegacy = {(isRollbackToLegacy ? "$true" : "$false")}",
+            "try { Wait-Process -Id $pidToWait -Timeout 30 -ErrorAction SilentlyContinue } catch {}",
+            "Start-Sleep -Milliseconds 400",
+            "if ($installer -and (Test-Path -LiteralPath $installer)) {",
+            "    try { Start-Process -FilePath $installer -ArgumentList $installerArgs -Wait } catch {}",
+            "}",
+            "$candidates = if ($isLegacy) { @($programFilesExe, $siblingLegacyExe, $currentExe) } else { @($currentExe) }",
+            "foreach ($exe in $candidates) {",
+            "    if ($exe -and (Test-Path -LiteralPath $exe)) {",
+            "        try { Start-Process -FilePath $exe; break } catch {}",
+            "    }",
+            "}"
+        });
 
-        var cmd = $"/c ping -n 3 127.0.0.1 >nul & start \"\" /wait \"{installerPath}\" {args} & {launchClause}";
-        Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false });
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        Process.Start(new ProcessStartInfo("powershell.exe")
+        {
+            Arguments = $"-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}",
+            CreateNoWindow = true,
+            UseShellExecute = false
+        });
         exitApp();
     }
 
     public static bool TryParseVersion(string raw, out Version version)
+        => TryParseSemVer(raw, out version, out _);
+
+    public static bool TryParseSemVer(string? raw, out Version normalizedVersion, out string prerelease)
     {
-        version = new Version(0, 0, 0);
+        normalizedVersion = new Version(0, 0, 0);
+        prerelease = "";
         if (string.IsNullOrWhiteSpace(raw)) return false;
+
         var clean = raw.Trim().TrimStart('v', 'V');
+        var plus = clean.IndexOf('+');
+        if (plus >= 0) clean = clean[..plus];
+
         var dash = clean.IndexOf('-');
-        if (dash >= 0) clean = clean[..dash];
-        return Version.TryParse(clean, out version!);
+        if (dash >= 0)
+        {
+            prerelease = clean[(dash + 1)..].Trim();
+            clean = clean[..dash];
+        }
+
+        if (!Version.TryParse(clean, out var parsed) || parsed == null)
+            return false;
+
+        var build = Math.Max(0, parsed.Build);
+        normalizedVersion = parsed.Revision > 0
+            ? new Version(parsed.Major, parsed.Minor, build, parsed.Revision)
+            : new Version(parsed.Major, parsed.Minor, build);
+        return true;
+    }
+
+    public static int CompareVersionStrings(string? left, string? right)
+    {
+        var lOk = TryParseSemVer(left, out var lv, out var lPre);
+        var rOk = TryParseSemVer(right, out var rv, out var rPre);
+        if (!lOk && !rOk) return 0;
+        if (!lOk) return -1;
+        if (!rOk) return 1;
+
+        var cmp = lv.CompareTo(rv);
+        if (cmp != 0) return cmp;
+
+        var lStable = string.IsNullOrEmpty(lPre);
+        var rStable = string.IsNullOrEmpty(rPre);
+        if (lStable && rStable) return 0;
+        if (lStable) return 1;
+        if (rStable) return -1;
+
+        var lParts = lPre.Split('.');
+        var rParts = rPre.Split('.');
+        var len = Math.Min(lParts.Length, rParts.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var lNumOk = int.TryParse(lParts[i], out var lNum);
+            var rNumOk = int.TryParse(rParts[i], out var rNum);
+            if (lNumOk && rNumOk)
+            {
+                cmp = lNum.CompareTo(rNum);
+                if (cmp != 0) return cmp;
+            }
+            else if (lNumOk != rNumOk)
+            {
+                return lNumOk ? -1 : 1;
+            }
+            else
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(lParts[i], rParts[i]);
+                if (cmp != 0) return cmp;
+            }
+        }
+        return lParts.Length.CompareTo(rParts.Length);
+    }
+
+    internal static string ExtractPrereleaseSuffix(string? raw)
+    {
+        if (!TryParseSemVer(raw, out _, out var pre) || string.IsNullOrEmpty(pre)) return "";
+        var sb = new StringBuilder(pre.Length);
+        foreach (var c in pre)
+        {
+            if (char.IsLetterOrDigit(c) || c == '.' || c == '-') sb.Append(c);
+        }
+        return sb.ToString();
     }
 }

@@ -154,6 +154,8 @@ public sealed partial class SearchPage : Page
 
     // ---- 居中可展开 SearchCard（与 HomePage 视觉与交互完全统一） ----
 
+    public bool IsSearchCardOpen => _searchCardOpen;
+
     private void OpenSearchCard()
     {
         if (_searchCardOpen) return;
@@ -161,13 +163,12 @@ public sealed partial class SearchPage : Page
         SearchCard.Width = Math.Min(520, Math.Max(300, ActualWidth - 48));
         SearchInputRing.Opacity = 1;
         SearchScrim.Visibility = Visibility.Visible;
-        SearchContentBox.Visibility = Visibility.Visible;
-        SearchContentBox.Opacity = 1;
         RebuildHistoryChips();
+        SyncSearchDropdownMode();
         _ = FetchSuggestionsAsync(SearchKeywordBox.Text.Trim());
     }
 
-    private void CloseSearchCard()
+    public void CloseSearchCard()
     {
         if (!_searchCardOpen) return;
         _searchCardOpen = false;
@@ -176,6 +177,32 @@ public sealed partial class SearchPage : Page
         SearchContentBox.Opacity = 0;
         SearchContentBox.Visibility = Visibility.Collapsed;
         SearchScrim.Visibility = Visibility.Collapsed;
+    }
+
+    private void SyncSearchDropdownMode()
+    {
+        if (!_searchCardOpen) return;
+        var typing = !string.IsNullOrWhiteSpace(SearchKeywordBox.Text);
+        if (typing)
+        {
+            HistorySection.Visibility = Visibility.Collapsed;
+            EmptyDropdownHint.Visibility = Visibility.Collapsed;
+            SuggestionsDivider.Visibility = Visibility.Collapsed;
+            var hasSuggestions = SuggestionsList.Children.Count > 0;
+            SuggestionsSection.Visibility = hasSuggestions ? Visibility.Visible : Visibility.Collapsed;
+            SearchContentBox.Visibility = hasSuggestions ? Visibility.Visible : Visibility.Collapsed;
+            SearchContentBox.Opacity = hasSuggestions ? 1 : 0;
+        }
+        else
+        {
+            SuggestionsSection.Visibility = Visibility.Collapsed;
+            SuggestionsDivider.Visibility = Visibility.Collapsed;
+            var hasHistory = CoreSvc.SearchHistory.Items.Count > 0;
+            HistorySection.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+            EmptyDropdownHint.Visibility = hasHistory ? Visibility.Collapsed : Visibility.Visible;
+            SearchContentBox.Visibility = Visibility.Visible;
+            SearchContentBox.Opacity = 1;
+        }
     }
 
     private void UpdateSearchBoxControls()
@@ -218,17 +245,18 @@ public sealed partial class SearchPage : Page
         {
             SuggestionsSection.Visibility = Visibility.Collapsed;
             SuggestionsList.Children.Clear();
-            EmptyDropdownHint.Visibility = HistorySection.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+            SyncSearchDropdownMode();
             return;
         }
 
+        SyncSearchDropdownMode();
         _suggestCts = new CancellationTokenSource();
         var ct = _suggestCts.Token;
         try
         {
             await Task.Delay(140, ct);
             var list = await CoreSvc.Api.GetSearchSuggestionsAsync(kw, ct);
-            if (ct.IsCancellationRequested || !_searchCardOpen) return;
+            if (ct.IsCancellationRequested || !_searchCardOpen || !string.Equals(SearchKeywordBox.Text.Trim(), kw, StringComparison.Ordinal)) return;
             SuggestionsList.Children.Clear();
             foreach (var sug in list.Take(6))
             {
@@ -244,10 +272,7 @@ public sealed partial class SearchPage : Page
                 btn.Click += (_, _) => RunSearch(term);
                 SuggestionsList.Children.Add(btn);
             }
-            SuggestionsSection.Visibility = SuggestionsList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            EmptyDropdownHint.Visibility = SuggestionsSection.Visibility != Visibility.Visible && HistorySection.Visibility != Visibility.Visible
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            SyncSearchDropdownMode();
         }
         catch { }
     }
@@ -262,7 +287,7 @@ public sealed partial class SearchPage : Page
     {
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInside(focused, SearchCard))
+            if (XamlRoot != null && FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused && IsInside(focused, SearchCard))
                 return;
             CloseSearchCard();
         });
@@ -361,12 +386,16 @@ public sealed partial class SearchPage : Page
 
     // ---- 5 类全量搜索加载（视频 / 直播间 / 番剧 / 用户 / 专栏） ----
 
+    private readonly int[] _tabLoadGen = new int[5];
+
     private async Task LoadTabAsync(int tabIdx, bool reset)
     {
-        if (string.IsNullOrWhiteSpace(_keyword)) return;
-        if (_loading[tabIdx]) return;
-        if (!reset && !_hasMore[tabIdx]) return;
+        var kw = _keyword;
+        if (string.IsNullOrWhiteSpace(kw)) return;
+        // 仅拦截同词翻页重复加载；新搜索词(reset=true)始终递增代际并覆盖旧请求，绝不吞掉快速切词
+        if (!reset && (_loading[tabIdx] || !_hasMore[tabIdx])) return;
 
+        var myGen = ++_tabLoadGen[tabIdx];
         var kind = tabIdx switch
         {
             1 => ContentKind.Live,
@@ -383,7 +412,7 @@ public sealed partial class SearchPage : Page
         {
             _pages[tabIdx] = 1;
             _hasMore[tabIdx] = true;
-            if (tabIdx is 0 or 1) wall.ShowLoading($"正在搜索「{_keyword}」…");
+            if (tabIdx is 0 or 1) wall.ShowLoading($"正在搜索「{kw}」…");
             if (tabIdx == 2) { _bangumi.Clear(); BangumiEmptyText.Visibility = Visibility.Collapsed; BangumiLoading.IsActive = true; BangumiLoading.Visibility = Visibility.Visible; }
             if (tabIdx == 3) { UserListStack.Children.Clear(); UserEmptyText.Visibility = Visibility.Collapsed; UserLoading.IsActive = true; UserLoading.Visibility = Visibility.Visible; }
             if (tabIdx == 4) { ArticleListStack.Children.Clear(); ArticleEmptyText.Visibility = Visibility.Collapsed; ArticleLoading.IsActive = true; ArticleLoading.Visibility = Visibility.Visible; }
@@ -395,7 +424,8 @@ public sealed partial class SearchPage : Page
 
         try
         {
-            var data = await CoreSvc.Api.SearchAsync(_keyword, _pages[tabIdx], kind);
+            var data = await CoreSvc.Api.SearchAsync(kw, _pages[tabIdx], kind);
+            if (myGen != _tabLoadGen[tabIdx]) return;
             _hasMore[tabIdx] = data.HasMore;
             _pages[tabIdx]++;
             _loaded[tabIdx] = true;
@@ -439,11 +469,14 @@ public sealed partial class SearchPage : Page
         }
         finally
         {
-            _loading[tabIdx] = false;
-            if (tabIdx is 0 or 1) wall.SetLoadingMore(false);
-            if (tabIdx == 2) { BangumiLoading.IsActive = false; BangumiLoading.Visibility = Visibility.Collapsed; }
-            if (tabIdx == 3) { UserLoading.IsActive = false; UserLoading.Visibility = Visibility.Collapsed; }
-            if (tabIdx == 4) { ArticleLoading.IsActive = false; ArticleLoading.Visibility = Visibility.Collapsed; }
+            if (myGen == _tabLoadGen[tabIdx])
+            {
+                _loading[tabIdx] = false;
+                if (tabIdx is 0 or 1) wall.SetLoadingMore(false);
+                if (tabIdx == 2) { BangumiLoading.IsActive = false; BangumiLoading.Visibility = Visibility.Collapsed; }
+                if (tabIdx == 3) { UserLoading.IsActive = false; UserLoading.Visibility = Visibility.Collapsed; }
+                if (tabIdx == 4) { ArticleLoading.IsActive = false; ArticleLoading.Visibility = Visibility.Collapsed; }
+            }
         }
     }
 

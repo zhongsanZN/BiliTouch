@@ -107,6 +107,14 @@ public sealed unsafe class LibMpvAudioPlayer : IDisposable
         lock (_gate)
         {
             if (_disposed || _mpv == IntPtr.Zero) return (0, 0, true, true);
+            // 非阻塞排空 libmpv 内部事件队列，防止长时播放导致事件队列堆积
+            for (var i = 0; i < 16; i++)
+            {
+                var evPtr = LibMpvNative.mpv_wait_event(_mpv, 0);
+                if (evPtr == IntPtr.Zero) break;
+                var ev = *(LibMpvNative.MpvEvent*)evPtr;
+                if (ev.EventId == LibMpvNative.MPV_EVENT_NONE) break;
+            }
             double pos = 0;
             double dur = 0;
             int idle = 0;
@@ -118,7 +126,30 @@ public sealed unsafe class LibMpvAudioPlayer : IDisposable
             var isIdle = idle != 0;
             var isPaused = paused != 0;
             if (isIdle) _isPlaying = false;
-            return (Math.Max(0, pos), Math.Max(0, dur), isIdle, isPaused);
+            return (double.IsFinite(pos) ? Math.Max(0, pos) : 0, double.IsFinite(dur) ? Math.Max(0, dur) : 0, isIdle, isPaused);
+        }
+    }
+
+    public void DisposeInBackground()
+    {
+        IntPtr handle;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _isPlaying = false;
+            handle = _mpv;
+            _mpv = IntPtr.Zero;
+        }
+        if (handle != IntPtr.Zero)
+        {
+            try { LibMpvNative.CommandAsync(handle, "set", "pause", "yes"); } catch { }
+            try { LibMpvNative.CommandAsync(handle, "set", "mute", "yes"); } catch { }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { LibMpvNative.mpv_terminate_destroy(handle); }
+                catch (Exception ex) { CoreHost.ReportError(ex); }
+            });
         }
     }
 

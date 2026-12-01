@@ -20,6 +20,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Vortice.DXGI;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using Windows.UI;
 using WinRT.Interop;
@@ -71,9 +72,11 @@ public sealed partial class SettingsPage : Page
             WinUiThemeManager.ThemeChanged -= OnExternalThemeOrSkinChanged;
             WinUiThemeManager.SkinChanged -= OnExternalThemeOrSkinChanged;
             CoreFilterService.Instance.Changed -= RefreshFilterRulesUi;
+            CoreSvc.Session.AccountChanged -= OnAccountChanged;
             WinUiThemeManager.ThemeChanged += OnExternalThemeOrSkinChanged;
             WinUiThemeManager.SkinChanged += OnExternalThemeOrSkinChanged;
             CoreFilterService.Instance.Changed += RefreshFilterRulesUi;
+            CoreSvc.Session.AccountChanged += OnAccountChanged;
 
             if (_swipe == null)
             {
@@ -96,12 +99,20 @@ public sealed partial class SettingsPage : Page
             WinUiThemeManager.ThemeChanged -= OnExternalThemeOrSkinChanged;
             WinUiThemeManager.SkinChanged -= OnExternalThemeOrSkinChanged;
             CoreFilterService.Instance.Changed -= RefreshFilterRulesUi;
+            CoreSvc.Session.AccountChanged -= OnAccountChanged;
         };
+    }
+
+    private bool _suppressExternalThemeReload;
+
+    private void OnAccountChanged(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() => _ = RefreshAccountAndCacheStatsAsync());
     }
 
     private void OnExternalThemeOrSkinChanged()
     {
-        if (!_loading) LoadSettingsIntoUi();
+        if (!_loading && !_suppressExternalThemeReload) LoadSettingsIntoUi();
     }
 
     private void LoadSkinPreviews()
@@ -259,23 +270,57 @@ public sealed partial class SettingsPage : Page
         SelectByTag(FontBox, s.FontId == "BoBoHei" ? "JingNan" : s.FontId);
         TouchpadSensSlider.Value = Math.Clamp(s.TouchpadFeedSensitivity, SettingsStore.TouchpadSensitivityMin, SettingsStore.TouchpadSensitivityMax);
         TouchpadSensSlider.Header = $"触控板滚动灵敏度 ({(int)TouchpadSensSlider.Value}%)";
+        TouchpadEnhancedBtn.IsChecked = !s.PlayerTouchpadWebStyle;
+        TouchpadWebBtn.IsChecked = s.PlayerTouchpadWebStyle;
+        MouseClickPauseBtn.IsChecked = !s.PlayerMouseClickTogglesControls;
+        MouseClickControlsBtn.IsChecked = s.PlayerMouseClickTogglesControls;
         SelectByTag(UiAdapterBox, s.UiAdapterId);
 
         FilterTitleBox.Text = CoreFilterService.Instance.TitleKeyword;
         FilterUpBox.Text = CoreFilterService.Instance.UpKeyword;
         RefreshFilterRulesUi();
 
-        // ---- 播放：解码 / 增强 / 画质 / 缓冲 / CDN / 弹幕 / SponsorBlock ----
+        // ---- 播放：解码 / 增强 / HDR与色彩 / 画质 / 全景声 / 缓冲 / CDN / 弹幕 / SponsorBlock ----
         SelectByTag(DecoderAdapterBox, s.DecoderAdapterId);
         VideoEnhExpToggle.IsOn = s.ExperimentalVideoEnhancement;
         VideoEnhSubPanel.Visibility = s.ExperimentalVideoEnhancement ? Visibility.Visible : Visibility.Collapsed;
         VideoEnhActiveToggle.IsOn = s.VideoEnhancementActive;
-        EnhAutoVendorBtn.IsChecked = s.VideoEnhancementMode != "视频处理器缩放";
-        EnhScalerBtn.IsChecked = s.VideoEnhancementMode == "视频处理器缩放";
-        VideoEnhHdrToggle.IsOn = s.VideoEnhancementHdr;
+        var normEnhMode = SettingsStore.NormalizeVideoEnhancementMode(s.VideoEnhancementMode);
+        EnhHwAutoBtn.IsChecked = normEnhMode == "显卡硬件VSR";
+        EnhNvidiaVsrBtn.IsChecked = normEnhMode == "NVIDIA_VSR";
+        EnhIntelVsrBtn.IsChecked = normEnhMode == "INTEL_VSR";
+        EnhAutoVendorBtn.IsChecked = normEnhMode == "自动厂商增强";
+        EnhScalerBtn.IsChecked = normEnhMode == "视频处理器缩放";
+        EnhEwaOnlyBtn.IsChecked = normEnhMode == "仅EWA超分";
+        EnhSplineOnlyBtn.IsChecked = normEnhMode == "仅Spline36超分";
+        EnhCustomBtn.IsChecked = normEnhMode == "自定义超分";
+        VideoEnhHwVsrPanel.Visibility = normEnhMode is "显卡硬件VSR" or "NVIDIA_VSR" or "INTEL_VSR" ? Visibility.Visible : Visibility.Collapsed;
+        var normVsrScale = SettingsStore.NormalizeHardwareVsrScale(s.HardwareVsrScale);
+        HwVsrScale15Btn.IsChecked = normVsrScale < 1.75;
+        HwVsrScale20Btn.IsChecked = normVsrScale >= 1.75;
+        VideoEnhCustomPanel.Visibility = normEnhMode == "自定义超分" ? Visibility.Visible : Visibility.Collapsed;
+        SelectByTag(CustomScalerBox, SettingsStore.NormalizeScalerAlgorithm(s.VideoScalerAlgorithm));
+        CustomCasToggle.IsOn = s.VideoCasSharpen;
+        CustomDebandToggle.IsOn = s.VideoDeband;
+
+        SelectByTag(HdrOutputModeBox, SettingsStore.NormalizeHdrOutputMode(s.HdrOutputMode));
+        SelectByTag(ToneMapAlgoBox, SettingsStore.NormalizeToneMappingAlgorithm(s.HdrToneMappingAlgorithm));
+        HdrComputePeakToggle.IsOn = s.HdrComputePeak;
+        NvidiaTrueHdrToggle.IsOn = s.NvidiaTrueHdrEnabled;
+        HdrPeakNitsSlider.Value = s.HdrTargetPeakNits <= 0 ? 0 : Math.Clamp(s.HdrTargetPeakNits, 100, 1500);
+        UpdateHdrPeakSliderHeader();
+        var iccMode = SettingsStore.NormalizeIccProfileMode(s.IccProfileMode);
+        IccOffBtn.IsChecked = iccMode == "Off";
+        IccAutoBtn.IsChecked = iccMode == "Auto";
+        IccCustomBtn.IsChecked = iccMode == "Custom";
+        IccCustomRow.Visibility = iccMode == "Custom" ? Visibility.Visible : Visibility.Collapsed;
+        PopulateSystemIccProfiles(s.IccProfilePath);
+        RefreshDisplayColorStatus();
 
         SelectByTag(QualityBox, s.PreferredQualityQn.ToString());
         SelectByTag(AudioBox, s.PreferredAudioQuality.ToString());
+        SelectByTag(AudioOutputModeBox, SettingsStore.NormalizeAudioOutputMode(s.AudioOutputMode));
+        RefreshAudioDiagnosticsUi();
         BufAutoBtn.IsChecked = s.AutoBufferPolicy;
         BufManualBtn.IsChecked = !s.AutoBufferPolicy;
         NetworkCachingSlider.Value = Math.Clamp(s.NetworkCachingMs, SettingsStore.NetworkCachingMinMs, SettingsStore.NetworkCachingMaxMs);
@@ -326,6 +371,7 @@ public sealed partial class SettingsPage : Page
         CacheLocationText.Text = AppPaths.DownloadDir;
         DataDirText.Text = AppPaths.DataDir;
         AutoUpdateToggle.IsOn = s.AutoCheckUpdate;
+        AppVersionSubtitleText.Text = $"{App.VersionText} · WinUI 3 原生版";
         RuntimeInfoText.Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture} · Windows App SDK 自包含 · libmpv D3D11 + Win2D";
 
         _loading = false;
@@ -549,35 +595,55 @@ public sealed partial class SettingsPage : Page
 
     private void ApplySkinCard(string skinId)
     {
-        WinUiThemeManager.SetSkin(skinId, SkinEffectsToggle.IsOn, SkinAccentToggle.IsOn);
-        UpdateSkinCardBorders();
-        LoadAccentControls();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            WinUiThemeManager.SetSkin(skinId, SkinEffectsToggle.IsOn, SkinAccentToggle.IsOn);
+            UpdateSkinCardBorders();
+            LoadAccentControls();
+        }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnSkinOptionToggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
-        WinUiThemeManager.SetSkin(CoreSvc.Settings.SkinId, SkinEffectsToggle.IsOn, SkinAccentToggle.IsOn);
-        LoadAccentControls();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            WinUiThemeManager.SetSkin(CoreSvc.Settings.SkinId, SkinEffectsToggle.IsOn, SkinAccentToggle.IsOn);
+            LoadAccentControls();
+        }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnThemeSegChecked(object sender, RoutedEventArgs e)
     {
         if (_loading || sender is not RadioButton { Tag: string tag }) return;
-        if (Enum.TryParse<AppTheme>(tag, out var mode)) WinUiThemeManager.SetThemeMode(mode);
+        if (Enum.TryParse<AppTheme>(tag, out var mode))
+        {
+            _suppressExternalThemeReload = true;
+            try { WinUiThemeManager.SetThemeMode(mode); }
+            finally { _suppressExternalThemeReload = false; }
+        }
     }
 
     private void OnAccentModeChecked(object sender, RoutedEventArgs e)
     {
         if (_loading || sender is not RadioButton { Tag: string tag }) return;
-        if (tag == "bili") WinUiThemeManager.SetAccentHex("");
-        else if (tag == "system") WinUiThemeManager.SetAccentHex(WinUiThemeManager.AccentSystemSentinel);
-        else
+        _suppressExternalThemeReload = true;
+        try
         {
-            var c = ColorPalette.SelectedColor;
-            WinUiThemeManager.SetAccentHex($"#{c.R:X2}{c.G:X2}{c.B:X2}");
+            if (tag == "bili") WinUiThemeManager.SetAccentHex("");
+            else if (tag == "system") WinUiThemeManager.SetAccentHex(WinUiThemeManager.AccentSystemSentinel);
+            else
+            {
+                var c = ColorPalette.SelectedColor;
+                WinUiThemeManager.SetAccentHex($"#{c.R:X2}{c.G:X2}{c.B:X2}");
+            }
+            LoadAccentControls();
         }
-        LoadAccentControls();
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnPaletteColorChanged(Color color)
@@ -586,15 +652,23 @@ public sealed partial class SettingsPage : Page
         var hex = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
         AccentPreviewBox.Background = new SolidColorBrush(color);
         CustomHexBox.Text = hex;
-        WinUiThemeManager.SetAccentHex(hex);
+        // 拖动期间禁止重入 LoadSettingsIntoUi（避免 120Hz 重建色块并抹掉 HSV 色相），且仅内存预览、松手再落盘
+        _suppressExternalThemeReload = true;
+        try { WinUiThemeManager.SetAccentHex(hex, persist: false); }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnPaletteColorCommitted(Color color)
     {
         if (_loading) return;
         var hex = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
-        WinUiThemeManager.SetAccentHex(hex);
-        LoadAccentControls();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            WinUiThemeManager.SetAccentHex(hex, persist: true);
+            LoadAccentControls();
+        }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnApplyCustomHexClick(object sender, RoutedEventArgs e)
@@ -606,14 +680,24 @@ public sealed partial class SettingsPage : Page
             AppShell.ShowToast("请输入有效的 6 位十六进制颜色，如 #FB7299");
             return;
         }
-        WinUiThemeManager.SetAccentHex(raw.ToUpperInvariant());
-        LoadAccentControls();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            WinUiThemeManager.SetAccentHex(raw.ToUpperInvariant());
+            LoadAccentControls();
+        }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnResetAccentClick(object sender, RoutedEventArgs e)
     {
-        WinUiThemeManager.SetAccentHex("");
-        LoadAccentControls();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            WinUiThemeManager.SetAccentHex("");
+            LoadAccentControls();
+        }
+        finally { _suppressExternalThemeReload = false; }
         AppShell.ShowToast("已恢复默认 B 站粉主题色");
     }
 
@@ -622,7 +706,9 @@ public sealed partial class SettingsPage : Page
         if (_loading || sender is not RadioButton { Tag: string tag }) return;
         if (Enum.TryParse<BackdropMaterial>(tag, out var mat))
         {
-            WinUiThemeManager.SetBackdrop(mat);
+            _suppressExternalThemeReload = true;
+            try { WinUiThemeManager.SetBackdrop(mat); }
+            finally { _suppressExternalThemeReload = false; }
             AcrylicOpacityPanel.Visibility = mat == BackdropMaterial.Acrylic ? Visibility.Visible : Visibility.Collapsed;
         }
     }
@@ -630,11 +716,16 @@ public sealed partial class SettingsPage : Page
     private void OnAcrylicOpacityChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_loading) return;
-        CoreSvc.Settings.SetAcrylicOpacityLight((int)AcrylicLightSlider.Value);
-        CoreSvc.Settings.SetAcrylicOpacityDark((int)AcrylicDarkSlider.Value);
-        AcrylicLightSlider.Header = $"浅色亚克力不透明度 ({CoreSvc.Settings.AcrylicOpacityLight}%)";
-        AcrylicDarkSlider.Header = $"深色亚克力不透明度 ({CoreSvc.Settings.AcrylicOpacityDark}%)";
-        WinUiThemeManager.ApplyAll();
+        _suppressExternalThemeReload = true;
+        try
+        {
+            CoreSvc.Settings.SetAcrylicOpacityLight((int)AcrylicLightSlider.Value);
+            CoreSvc.Settings.SetAcrylicOpacityDark((int)AcrylicDarkSlider.Value);
+            AcrylicLightSlider.Header = $"浅色亚克力不透明度 ({CoreSvc.Settings.AcrylicOpacityLight}%)";
+            AcrylicDarkSlider.Header = $"深色亚克力不透明度 ({CoreSvc.Settings.AcrylicOpacityDark}%)";
+            WinUiThemeManager.ApplyAll();
+        }
+        finally { _suppressExternalThemeReload = false; }
     }
 
     private void OnUiScaleChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -702,6 +793,18 @@ public sealed partial class SettingsPage : Page
         CoreSvc.Settings.SetTouchpadFeedSensitivity(val);
     }
 
+    private void OnTouchpadPlayerStyleChecked(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton { Tag: string tag }) return;
+        CoreSvc.Settings.UpdatePlayerPointerPreferences(touchpadWebStyle: tag == "web");
+    }
+
+    private void OnMouseClickBehaviorChecked(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton { Tag: string tag }) return;
+        CoreSvc.Settings.UpdatePlayerPointerPreferences(mouseClickTogglesControls: tag == "controls");
+    }
+
     private void OnUiAdapterChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading || UiAdapterBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
@@ -738,14 +841,205 @@ public sealed partial class SettingsPage : Page
         VideoEnhSubPanel.Visibility = VideoEnhExpToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
         CoreSvc.Settings.UpdateVideoEnhancement(
             experimental: VideoEnhExpToggle.IsOn,
-            active: VideoEnhActiveToggle.IsOn,
-            hdr: VideoEnhHdrToggle.IsOn);
+            active: VideoEnhActiveToggle.IsOn);
     }
 
     private void OnVideoEnhModeChecked(object sender, RoutedEventArgs e)
     {
         if (_loading || sender is not RadioButton { Tag: string tag }) return;
+        VideoEnhHwVsrPanel.Visibility = tag is "显卡硬件VSR" or "NVIDIA_VSR" or "INTEL_VSR" ? Visibility.Visible : Visibility.Collapsed;
+        VideoEnhCustomPanel.Visibility = tag == "自定义超分" ? Visibility.Visible : Visibility.Collapsed;
         CoreSvc.Settings.UpdateVideoEnhancement(mode: tag);
+    }
+
+    private void OnHwVsrScaleChecked(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton { Tag: string tag }) return;
+        if (double.TryParse(tag, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var scale))
+            CoreSvc.Settings.UpdateVideoEnhancement(hardwareVsrScale: scale);
+    }
+
+    private void OnVideoEnhCustomChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || CustomScalerBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        CoreSvc.Settings.UpdateVideoEnhancement(scaler: tag);
+    }
+
+    private void OnVideoEnhCustomToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.UpdateVideoEnhancement(
+            casSharpen: CustomCasToggle.IsOn,
+            deband: CustomDebandToggle.IsOn);
+    }
+
+    // ---- 独立 HDR / 杜比视界与显示器 ICC 色彩管理 ----
+
+    private void RefreshDisplayColorStatus()
+    {
+        try
+        {
+            var hwnd = App.MainWindow != null ? WindowNative.GetWindowHandle(App.MainWindow) : IntPtr.Zero;
+            var info = WinUiDisplayColorHelper.QueryDisplayForWindow(hwnd);
+            DisplayColorStatusText.Text = info.SummaryText;
+        }
+        catch
+        {
+            DisplayColorStatusText.Text = "无法读取显示器 DXGI 色彩状态";
+        }
+    }
+
+    private void PopulateSystemIccProfiles(string selectedPath)
+    {
+        var prevLoading = _loading;
+        _loading = true;
+        try
+        {
+            IccProfileBox.Items.Clear();
+            var profiles = WinUiDisplayColorHelper.EnumerateSystemIccProfiles();
+            ComboBoxItem? matched = null;
+            foreach (var p in profiles)
+            {
+                var item = new ComboBoxItem { Content = p.DisplayName, Tag = p.FilePath };
+                IccProfileBox.Items.Add(item);
+                if (!string.IsNullOrWhiteSpace(selectedPath) && string.Equals(p.FilePath, selectedPath, StringComparison.OrdinalIgnoreCase))
+                    matched = item;
+            }
+            if (matched == null && !string.IsNullOrWhiteSpace(selectedPath) && File.Exists(selectedPath))
+            {
+                matched = new ComboBoxItem { Content = $"{Path.GetFileName(selectedPath)}（外部文件）", Tag = selectedPath };
+                IccProfileBox.Items.Insert(0, matched);
+            }
+            IccProfileBox.SelectedItem = matched;
+            UpdateIccActivePathLabel(selectedPath);
+        }
+        finally
+        {
+            _loading = prevLoading;
+        }
+    }
+
+    private void UpdateIccActivePathLabel(string? path)
+    {
+        var show = CoreSvc.Settings.IccProfileMode == "Custom" && !string.IsNullOrWhiteSpace(path);
+        IccActivePathText.Text = show ? $"当前色彩文件：{path}" : "";
+        IccActivePathText.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateHdrPeakSliderHeader()
+    {
+        var v = (int)HdrPeakNitsSlider.Value;
+        HdrPeakNitsSlider.Header = v <= 0
+            ? "目标峰值亮度（自动读取显示器峰值）"
+            : $"目标峰值亮度（手动 {v} nits）";
+    }
+
+    private void OnRefreshDisplayColorClick(object sender, RoutedEventArgs e)
+    {
+        RefreshDisplayColorStatus();
+        PopulateSystemIccProfiles(CoreSvc.Settings.IccProfilePath);
+        AppShell.ShowToast("已刷新显示器色彩状态与系统 ICC 列表");
+    }
+
+    private void OnColorSettingSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        var mode = (HdrOutputModeBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        var algo = (ToneMapAlgoBox.SelectedItem as ComboBoxItem)?.Tag?.ToString();
+        CoreSvc.Settings.UpdateColorSettings(hdrOutputMode: mode, toneMapAlgo: algo);
+    }
+
+    private void OnColorSettingToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.UpdateColorSettings(computePeak: HdrComputePeakToggle.IsOn, nvidiaTrueHdr: NvidiaTrueHdrToggle.IsOn);
+    }
+
+    private void OnHdrPeakSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateHdrPeakSliderHeader();
+        var v = (int)HdrPeakNitsSlider.Value;
+        CoreSvc.Settings.UpdateColorSettings(targetPeakNits: v);
+    }
+
+    private void OnIccModeChecked(object sender, RoutedEventArgs e)
+    {
+        if (_loading || sender is not RadioButton { Tag: string tag }) return;
+        IccCustomRow.Visibility = tag == "Custom" ? Visibility.Visible : Visibility.Collapsed;
+        CoreSvc.Settings.UpdateColorSettings(iccMode: tag);
+        UpdateIccActivePathLabel(CoreSvc.Settings.IccProfilePath);
+    }
+
+    private void OnIccProfileSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || IccProfileBox.SelectedItem is not ComboBoxItem { Tag: string path }) return;
+        CoreSvc.Settings.UpdateColorSettings(iccMode: "Custom", iccPath: path);
+        UpdateIccActivePathLabel(path);
+    }
+
+    private async void OnBrowseIccClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".icc");
+            picker.FileTypeFilter.Add(".icm");
+            if (App.MainWindow != null)
+                InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(App.MainWindow));
+            var file = await picker.PickSingleFileAsync();
+            if (file == null || string.IsNullOrWhiteSpace(file.Path)) return;
+            CoreSvc.Settings.UpdateColorSettings(iccMode: "Custom", iccPath: file.Path);
+            IccCustomBtn.IsChecked = true;
+            IccCustomRow.Visibility = Visibility.Visible;
+            PopulateSystemIccProfiles(file.Path);
+            AppShell.ShowToast($"已应用色彩文件：{Path.GetFileName(file.Path)}");
+        }
+        catch (Exception ex)
+        {
+            AppShell.ShowToast($"选择色彩文件失败：{ex.Message}");
+        }
+    }
+
+    // ---- 音频输出模式与杜比全景声链路诊断 ----
+
+    private void OnAudioOutputModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || AudioOutputModeBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        CoreSvc.Settings.UpdateAudioOutputSettings(mode: tag);
+    }
+
+    private void RefreshAudioDiagnosticsUi()
+    {
+        try
+        {
+            var report = WinUiAudioDiagnostics.InspectAudioChain();
+            AudioDiagHeadlineText.Text = report.SummaryHeadline;
+            AudioDiagDetailText.Text = report.DetailedReport;
+        }
+        catch (Exception ex)
+        {
+            AudioDiagHeadlineText.Text = "音频诊断失败";
+            AudioDiagDetailText.Text = ex.Message;
+        }
+    }
+
+    private void OnRefreshAudioDiagClick(object sender, RoutedEventArgs e)
+    {
+        RefreshAudioDiagnosticsUi();
+        AppShell.ShowToast("已完成本机杜比全景声链路检测");
+    }
+
+    private void OnCopyAudioDiagClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dp = new DataPackage();
+            dp.SetText($"{AudioDiagHeadlineText.Text}\r\n{AudioDiagDetailText.Text}");
+            Clipboard.SetContent(dp);
+            AppShell.ShowToast("已复制音频链路诊断报告");
+        }
+        catch { }
     }
 
     private void OnQualityChanged(object sender, SelectionChangedEventArgs e)
@@ -1028,7 +1322,7 @@ public sealed partial class SettingsPage : Page
             Content = new ScrollViewer { MaxHeight = 420, Content = panel },
             CloseButtonText = "我知道了"
         };
-        await dlg.ShowAsync();
+        await WinUiDialogService.ShowAsync(dlg, XamlRoot);
     }
 
     private void OnPlayLocalProbeClick(object sender, RoutedEventArgs e)
@@ -1104,16 +1398,19 @@ public sealed partial class SettingsPage : Page
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
 
         var (ok, _, msg) = MigrationBackupService.RestoreBackup(backupId, App.VersionText);
         if (ok)
         {
-            CoreSvc.Settings.Load();
+            CoreSvc.Settings.ReloadFromDisk();
             CoreSvc.Session.Load();
             CoreSvc.SearchHistory.Load();
+            DynamicSeenStore.Reload();
             CoreFilterService.Instance.Reload();
+            WinUiScale.SetPercent(CoreSvc.Settings.UiScalePercent);
             WinUiThemeManager.ApplyAll();
+            WinUiThemeManager.NotifySkinChanged();
             LoadSettingsIntoUi();
         }
         RefreshBackupSnapshotsUi();
@@ -1224,12 +1521,13 @@ public sealed partial class SettingsPage : Page
 
         var restoreBackup = RollbackRestoreBackupCheck.IsChecked == true ? MigrationBackupService.GetLatestPreMigrationBackup() : null;
         var confirmText = $"准备将 BiliTouch 回退安装至 {target.TagName}（{target.SetupFileName}）：\n\n"
-            + "• 回退前会自动备份当前 v0.4.0 配置快照，不会丢失数据；\n"
+            + $"• 回退前会自动备份当前 v{App.VersionText} 配置快照，不会丢失数据；\n"
             + (restoreBackup != null
                 ? $"• 将自动还原升级前配置快照「{restoreBackup.BackupId}」；\n"
                 : "• 保留当前配置目录（不覆写用户数据）；\n")
             + "• 下载完成后校验 SHA-256 并静默运行目标版本安装程序，完成后自动重启。\n\n确认继续回退吗？";
 
+        _rollbackBusy = true;
         var dlg = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -1239,9 +1537,12 @@ public sealed partial class SettingsPage : Page
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary)
+        {
+            _rollbackBusy = false;
+            return;
+        }
 
-        _rollbackBusy = true;
         BtnRollbackInstall.IsEnabled = false;
         BtnLoadRollbackList.IsEnabled = false;
         RollbackVersionBox.IsEnabled = false;
@@ -1250,8 +1551,8 @@ public sealed partial class SettingsPage : Page
 
         try
         {
-            // 1. 先自动留存一份 0.4.0 状态快照
-            RollbackStatusText.Text = "正在备份当前 0.4.0 配置状态…";
+            // 1. 先自动留存一份当前版本状态快照
+            RollbackStatusText.Text = $"正在备份当前 v{App.VersionText} 配置状态…";
             MigrationBackupService.CreateBackup($"回退至 {target.TagName} 前自动备份", App.VersionText, target.TagName, isPreMigration: false, customPrefix: "pre-rollback");
             RefreshBackupSnapshotsUi();
 
@@ -1266,16 +1567,19 @@ public sealed partial class SettingsPage : Page
                 })),
                 CancellationToken.None);
 
-            // 3. 如勾选，在启动安装器前还原 pre-0.4.0 备份配置
+            // 3. 如勾选，在启动安装器前还原 pre-0.4.0 备份配置并冻结写盘（防止退出 Flush 把 0.4.0 配置覆盖回去）
             if (restoreBackup != null)
             {
                 RollbackStatusText.Text = $"正在还原升级前备份 {restoreBackup.BackupId}…";
-                MigrationBackupService.RestoreBackup(restoreBackup.BackupId, App.VersionText);
+                var restoreRes = MigrationBackupService.RestoreBackup(restoreBackup.BackupId, App.VersionText, createSafetyBackup: false);
+                if (!restoreRes.ok)
+                    throw new InvalidOperationException($"升级前配置还原失败：{restoreRes.message}");
+                CoreSvc.Settings.FreezeForExit();
             }
 
             RollbackStatusText.Text = $"校验通过，正在启动 {target.TagName} 安装程序…";
             var isLegacy = target.Version < new Version(0, 4, 0);
-            CoreUpdateService.LaunchSilentUpgradeAndExit(installerPath, () => Application.Current.Exit(), isRollbackToLegacy: isLegacy);
+            CoreUpdateService.LaunchSilentUpgradeAndExit(installerPath, () => WinUiTrayService.Instance.RequestExit(), isRollbackToLegacy: isLegacy);
         }
         catch (Exception ex)
         {

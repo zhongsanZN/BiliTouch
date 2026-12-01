@@ -9,7 +9,9 @@
     <controls:ScaleLayoutHost x:Name="UiScaleHost">
     <Grid x:Name="RootGrid"
           Background="{StaticResource BiliAppBackgroundBrush}"
-          SizeChanged="OnRootSizeChanged">
+          SizeChanged="OnRootSizeChanged"
+          PreviewKeyDown="OnRootPreviewKeyDown"
+          PreviewKeyUp="OnRootPreviewKeyUp">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />

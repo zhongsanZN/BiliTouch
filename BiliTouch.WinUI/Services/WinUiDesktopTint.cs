@@ -67,26 +67,31 @@ public static class WinUiDesktopTint
 
             using var fs = File.OpenRead(path);
             using var ras = fs.AsRandomAccessStream();
-            var decoder = BitmapDecoder.CreateAsync(ras).AsTask().GetAwaiter().GetResult();
-            var origW = decoder.PixelWidth;
-            var origH = decoder.PixelHeight;
-            if (origW == 0 || origH == 0) return Color.FromArgb(0, 0, 0, 0);
-
-            var targetW = Math.Min(origW, (uint)SampleSize);
-            var targetH = Math.Max(1u, (uint)Math.Round(origH * (double)targetW / origW));
-            var transform = new BitmapTransform
+            // 放入线程池执行 WinRT 异步解码，避免在 UI 线程同步阻塞 GetAwaiter().GetResult() 引发启动/换壁纸掉帧
+            var (buf, ok) = Task.Run(async () =>
             {
-                ScaledWidth = targetW,
-                ScaledHeight = targetH,
-                InterpolationMode = BitmapInterpolationMode.Fant
-            };
-            var data = decoder.GetPixelDataAsync(
-                BitmapPixelFormat.Bgra8,
-                BitmapAlphaMode.Ignore,
-                transform,
-                ExifOrientationMode.IgnoreExifOrientation,
-                ColorManagementMode.DoNotColorManage).AsTask().GetAwaiter().GetResult();
-            var buf = data.DetachPixelData();
+                var decoder = await BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
+                var origW = decoder.PixelWidth;
+                var origH = decoder.PixelHeight;
+                if (origW == 0 || origH == 0) return (Array.Empty<byte>(), false);
+
+                var targetW = Math.Min(origW, (uint)SampleSize);
+                var targetH = Math.Max(1u, (uint)Math.Round(origH * (double)targetW / origW));
+                var transform = new BitmapTransform
+                {
+                    ScaledWidth = targetW,
+                    ScaledHeight = targetH,
+                    InterpolationMode = BitmapInterpolationMode.Fant
+                };
+                var data = await decoder.GetPixelDataAsync(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Ignore,
+                    transform,
+                    ExifOrientationMode.IgnoreExifOrientation,
+                    ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+                return (data.DetachPixelData(), true);
+            }).GetAwaiter().GetResult();
+            if (!ok) return Color.FromArgb(0, 0, 0, 0);
 
             long r = 0, g = 0, b = 0;
             var n = 0;

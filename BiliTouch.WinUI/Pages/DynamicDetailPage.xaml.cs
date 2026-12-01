@@ -340,6 +340,13 @@ public sealed partial class DynamicDetailPage : Page
         InlineImageHost.Visibility = Visibility.Collapsed;
     }
 
+    public bool TryCloseInlineImage()
+    {
+        if (InlineImageHost.Visibility != Visibility.Visible) return false;
+        CloseInlineImage();
+        return true;
+    }
+
     private void OnCloseInlineImageClick(object sender, RoutedEventArgs e) => CloseInlineImage();
 
     private void OnPageKeyDown(object sender, KeyRoutedEventArgs e)

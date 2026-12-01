@@ -744,6 +744,12 @@ public class CommentItem : System.ComponentModel.INotifyPropertyChanged
     /// </summary>
     public bool IsUp { get; set; }
 
+    /// <summary>UP 主是否赞过这条评论（接口 up_action.like → 展示「UP主觉得很赞」并提升预览推送优先级）</summary>
+    public bool IsUpLiked { get; set; }
+
+    /// <summary>UP 主是否回复过这条主评论（接口 up_action.reply）</summary>
+    public bool HasUpReply { get; set; }
+
     /// <summary>
     /// 这条是不是**置顶评论**(UP 主置顶 / 管理员置顶)。
     ///
@@ -1015,14 +1021,28 @@ public class CommentItem : System.ComponentModel.INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 把 <see cref="PreviewReplies"/> 同步成 <see cref="Replies"/> 的前几条。
+    /// 按 B 站楼中楼热门推送优先级排序：UP 主回复最优先 → UP 主觉得很赞次优先 → 高赞热门回复降序 → 发布时间倒序。
+    /// </summary>
+    public static IEnumerable<CommentItem> OrderRepliesByHotPriority(IEnumerable<CommentItem> replies) =>
+        replies
+            .OrderByDescending(static r => r.IsUp ? 1 : 0)
+            .ThenByDescending(static r => r.IsUpLiked ? 1 : 0)
+            .ThenByDescending(static r => r.LikeCount)
+            .ThenByDescending(static r => r.Ctime)
+            .ThenByDescending(static r => r.Rpid);
+
+    /// <summary>
+    /// 把 <see cref="PreviewReplies"/> 同步成 <see cref="Replies"/> 的前几条（默认按热门回复优先级推送）。
     /// 列表方框只展示预览, 详情页/自动补全只动 <see cref="Replies"/>;
     /// 发表回复后重新拉了第一页时, 用这个方法把预览也刷新一下。
     /// </summary>
-    public void SyncPreviewReplies(int max = 3)
+    public void SyncPreviewReplies(int max = 3, bool prioritizeHot = true)
     {
         PreviewReplies.Clear();
-        foreach (var r in Replies.Take(max)) PreviewReplies.Add(r);
+        var source = prioritizeHot && Replies.Count > 1
+            ? OrderRepliesByHotPriority(Replies)
+            : Replies;
+        foreach (var r in source.Take(max)) PreviewReplies.Add(r);
         Raise(nameof(HasUnshownPreviewReplies));
         Raise(nameof(ReplyBoxText));
     }
@@ -1860,6 +1880,26 @@ public class AppSettings
     /// 老配置里没有这个字段(值为 0), 兼容处理见 SettingsStore.Load。
     /// </summary>
     public int DisclaimerVersion { get; set; }
+
+    // ----------------- v0.4.1 独立画质 / HDR / ICC / 全景声 / 触控板交互设置 -----------------
+    public string VideoScalerAlgorithm { get; set; } = "ewa_lanczossharp";
+    public bool VideoCasSharpen { get; set; } = true;
+    public bool VideoDeband { get; set; } = true;
+    public double HardwareVsrScale { get; set; } = 2.0;
+    public bool NvidiaTrueHdrEnabled { get; set; }
+
+    public string HdrOutputMode { get; set; } = "Auto";
+    public string HdrToneMappingAlgorithm { get; set; } = "spline";
+    public bool? HdrComputePeak { get; set; }
+    public int HdrTargetPeakNits { get; set; }
+    public string IccProfileMode { get; set; } = "Off";
+    public string IccProfilePath { get; set; } = "";
+
+    public string AudioOutputMode { get; set; } = "Auto";
+    public string AudioOutputDevice { get; set; } = "auto";
+
+    public bool PlayerTouchpadWebStyle { get; set; }
+    public bool PlayerMouseClickTogglesControls { get; set; }
 }
 
 /// <summary>
@@ -2645,7 +2685,6 @@ public class DynamicComment
     public string Text { get; set; } = "";
     public long LikeCount { get; set; }
     public bool IsUp { get; set; }
-
     public string LikeText => LikeCount > 0
         ? (LikeCount >= 10_000 ? (LikeCount / 10_000.0).ToString("0.#") + "万" : LikeCount.ToString())
         : "";

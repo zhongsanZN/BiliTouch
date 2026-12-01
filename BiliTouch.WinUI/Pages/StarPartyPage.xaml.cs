@@ -22,7 +22,7 @@ namespace BiliTouch.WinUI.Pages;
 /// 支持精选首页、自研作品、社区同人筛选、原生作品详情浮层、内置截图灯箱、WebView2 内嵌游戏试玩台、
 /// libmpv 纯音频星引擎 OST 播放器（原生支持 .ogg / .mp3）以及 B 站 BV/专栏/UP 主/短链无缝原生路由。
 /// </summary>
-public sealed partial class StarPartyPage : Page
+public sealed partial class StarPartyPage : Page, IEmbeddedPageLifecycle
 {
     private XteamSiteData? _data;
     private XteamProjectDetail? _currentDetail;
@@ -31,6 +31,8 @@ public sealed partial class StarPartyPage : Page
     private bool _loadedOnce;
     private bool _syncingTabs;
     private int _detailGen;
+    private int _gameLaunchGen;
+    private bool _popped;
     private readonly TaskCompletionSource<bool> _initialLoadTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // 原生 OST 音频播放器（基于 libmpv 纯音频管线，支持 .ogg / .mp3）
@@ -53,7 +55,12 @@ public sealed partial class StarPartyPage : Page
         _syncingTabs = false;
 
         ScreenshotGallery.CloseRequested += () => ScreenshotGallery.Visibility = Visibility.Collapsed;
-        AudioProgressSlider.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => _audioScrubbing = true), true);
+        AudioProgressSlider.AddHandler(PointerPressedEvent, new PointerEventHandler((_, pe) =>
+        {
+            // 仅左键按下才进入拖动状态，防止右键点击后未捕获指针导致 _audioScrubbing 永久卡死
+            if (pe.GetCurrentPoint(AudioProgressSlider).Properties.IsLeftButtonPressed)
+                _audioScrubbing = true;
+        }), true);
 
         Loaded += async (_, _) =>
         {
@@ -79,6 +86,15 @@ public sealed partial class StarPartyPage : Page
             // 避免返回 StarPartyPage 后再次启动内嵌游戏触发 ObjectDisposedException。
             CloseEmbeddedGame(disposeWebView: false);
         };
+    }
+
+    /// <summary>MainWindow 弹出或清空嵌入页栈时确定性释放 WebView2 与 libmpv 音频句柄，彻底杜绝进程/音频泄漏。</summary>
+    public void OnEmbeddedPopped()
+    {
+        _popped = true;
+        _gameLaunchGen++;
+        DisposeAudioPlayer();
+        CloseEmbeddedGame(disposeWebView: true);
     }
 
     public Task<bool> WaitForInitialLoadAsync(int timeoutMs = 9000) =>
@@ -727,6 +743,7 @@ public sealed partial class StarPartyPage : Page
         _currentGameUrl = url;
         _currentGameTitle = string.IsNullOrWhiteSpace(title) ? "星创组同人游戏" : title;
         GameRunnerTitleText.Text = _currentGameTitle;
+        var launchGen = ++_gameLaunchGen;
         GameRunnerStatusText.Text = $"正在启动《{_currentGameTitle}》…";
         GameLoadingRing.IsActive = true;
         GameRunnerLoading.Visibility = Visibility.Visible;
@@ -743,6 +760,11 @@ public sealed partial class StarPartyPage : Page
                 {
                     if (GameWebView.CoreWebView2 == null)
                         await GameWebView.EnsureCoreWebView2Async();
+                    if (_popped)
+                    {
+                        try { GameWebView.Close(); } catch { }
+                        return;
+                    }
                     if (GameWebView.CoreWebView2 != null)
                     {
                         GameWebView.CoreWebView2.Profile.PreferredColorScheme =
@@ -758,7 +780,11 @@ public sealed partial class StarPartyPage : Page
                 }
                 finally { _gameWebViewInitializing = false; }
             }
-            GameWebView.CoreWebView2?.Navigate(url);
+            // 若等待 WebView2 初始化期间用户已关闭弹层/离开页面或已点开另一款游戏，改用最新目标或直接放弃，防止后台静默出声
+            if (_popped || GameRunnerOverlay.Visibility != Visibility.Visible) return;
+            var targetUrl = launchGen == _gameLaunchGen ? url : _currentGameUrl;
+            if (!string.IsNullOrWhiteSpace(targetUrl))
+                GameWebView.CoreWebView2?.Navigate(targetUrl);
         }
         catch (Exception ex)
         {
@@ -786,6 +812,7 @@ public sealed partial class StarPartyPage : Page
 
     private void CloseEmbeddedGame(bool disposeWebView)
     {
+        _gameLaunchGen++;
         GameLoadingRing.IsActive = false;
         GameRunnerOverlay.Visibility = Visibility.Collapsed;
         GameWebView.Visibility = Visibility.Collapsed;
@@ -797,9 +824,18 @@ public sealed partial class StarPartyPage : Page
         }
         catch { }
 
-        if (disposeWebView && _gameWebViewInitialized)
+        if (disposeWebView && (_gameWebViewInitialized || GameWebView.CoreWebView2 != null))
         {
             _gameWebViewInitialized = false;
+            try
+            {
+                if (GameWebView.CoreWebView2 != null)
+                {
+                    GameWebView.CoreWebView2.NavigationCompleted -= OnGameNavigationCompleted;
+                    GameWebView.CoreWebView2.NewWindowRequested -= OnGameNewWindowRequested;
+                }
+            }
+            catch { }
             try { GameWebView.Close(); } catch { }
         }
     }
@@ -1068,10 +1104,14 @@ public sealed partial class StarPartyPage : Page
     private void DisposeAudioPlayer()
     {
         StopAudioPlayback();
+        _audioScrubbing = false;
+        if (AudioPlayerBar != null) AudioPlayerBar.Visibility = Visibility.Collapsed;
+        if (BtnAudioToggle != null) BtnAudioToggle.Content = "▶";
         if (_audioPlayer != null)
         {
-            try { _audioPlayer.Dispose(); } catch { }
+            var player = _audioPlayer;
             _audioPlayer = null;
+            try { player.DisposeInBackground(); } catch { }
         }
     }
 

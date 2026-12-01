@@ -408,23 +408,30 @@ public sealed partial class DynamicCardControl : UserControl
     private async void OnLikeClick(object sender, RoutedEventArgs e)
     {
         var item = Item;
-        if (item == null || !item.CanLike) return;
+        if (item == null || !item.CanLike || item.IsLiking) return;
         if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
 
         item.IsLiking = true;
         var next = !item.IsLiked;
-        var res = await CoreSvc.Api.LikeDynamicAsync(item.Id, next);
-        item.IsLiking = false;
-        if (res.ok)
+        try
         {
-            item.IsLiked = next;
-            if (next) WinUiThemeAudio.PlayLike();
-            item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
-            RefreshActionCounts(item);
+            var res = await CoreSvc.Api.LikeDynamicAsync(item.Id, next);
+            if (res.ok)
+            {
+                item.IsLiked = next;
+                if (next) WinUiThemeAudio.PlayLike();
+                item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
+                if (ReferenceEquals(Item, item)) RefreshActionCounts(item);
+            }
+            else
+            {
+                AppShell.ShowToast($"点赞失败：{res.err}");
+            }
         }
-        else
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+        finally
         {
-            AppShell.ShowToast($"点赞失败：{res.err}");
+            item.IsLiking = false;
         }
     }
 

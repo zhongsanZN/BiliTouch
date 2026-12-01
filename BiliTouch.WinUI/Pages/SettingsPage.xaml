@@ -377,6 +377,38 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="播放器触控板手势风格" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="网页端逻辑将关闭视频区双指横滑拖进度与长按倍速防误触；双指捏合全屏、双指点按右键菜单始终保留" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <RadioButton x:Name="TouchpadEnhancedBtn" Content="触控增强" Tag="enhanced" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
+                                    <RadioButton x:Name="TouchpadWebBtn" Content="B站网页端" Tag="web" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="鼠标 / 触控板单击视频画面" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="选择点击视频画面的行为：网页端为单击暂停/双击全屏；防误停模式为单击显隐控制栏/双击暂停" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <RadioButton x:Name="MouseClickPauseBtn" Content="单击暂停 · 双击全屏" Tag="pause" GroupName="MouseClickSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnMouseClickBehaviorChecked" />
+                                    <RadioButton x:Name="MouseClickControlsBtn" Content="单击控制栏 · 双击暂停" Tag="controls" GroupName="MouseClickSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnMouseClickBehaviorChecked" />
+                                </StackPanel>
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="界面渲染显卡" FontSize="14" FontWeight="SemiBold" />
                                     <TextBlock Text="选择应用界面合成使用的 DXGI 图形适配器（下次启动生效）" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                                 </StackPanel>
@@ -460,7 +492,7 @@
                                             <TextBlock Text="实验性" FontSize="10.5" Foreground="{StaticResource BiliAccentTextBrush}" />
                                         </Border>
                                     </StackPanel>
-                                    <TextBlock Text="在 libmpv D3D11 GPU 管线中启用 EWA 超分、FidelityFX CAS 自适应锐化与去色带（播放中热切换即时生效）" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="在 libmpv D3D11 GPU 管线中启用显卡硬件 AI 超分（NVIDIA RTX VSR / Intel VSR）或着色器超分（EWA / Spline36 / FidelityFX CAS / 去色带），支持热切换" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <ToggleSwitch x:Name="VideoEnhExpToggle" Grid.Column="1" OffContent="" OnContent="" MinWidth="0" Toggled="OnVideoEnhChanged" />
                             </Grid>
@@ -470,17 +502,156 @@
                                     <TextBlock Text="起播时默认开启画质增强" FontSize="13.5" VerticalAlignment="Center" />
                                     <ToggleSwitch x:Name="VideoEnhActiveToggle" HorizontalAlignment="Right" OffContent="" OnContent="" MinWidth="0" Toggled="OnVideoEnhChanged" />
                                 </Grid>
-                                <Grid>
-                                    <TextBlock Text="增强方案" FontSize="13.5" VerticalAlignment="Center" />
-                                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="增强方案（可选显卡硬件 AI 超分、综合预设、单一纯超分或自由组合）" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                    <controls:WrapPanel HorizontalSpacing="6" VerticalSpacing="6">
+                                        <RadioButton x:Name="EnhHwAutoBtn" Content="显卡硬件 AI 超分（自动）" Tag="显卡硬件VSR" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                        <RadioButton x:Name="EnhNvidiaVsrBtn" Content="NVIDIA RTX VSR" Tag="NVIDIA_VSR" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                        <RadioButton x:Name="EnhIntelVsrBtn" Content="Intel VSR" Tag="INTEL_VSR" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
                                         <RadioButton x:Name="EnhAutoVendorBtn" Content="EWA + CAS 超分锐化" Tag="自动厂商增强" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
                                         <RadioButton x:Name="EnhScalerBtn" Content="Spline36 温和锐化" Tag="视频处理器缩放" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                        <RadioButton x:Name="EnhEwaOnlyBtn" Content="仅 EWA 纯超分" Tag="仅EWA超分" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                        <RadioButton x:Name="EnhSplineOnlyBtn" Content="仅 Spline36 纯缩放" Tag="仅Spline36超分" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                        <RadioButton x:Name="EnhCustomBtn" Content="自定义组合" Tag="自定义超分" GroupName="EnhModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnVideoEnhModeChecked" />
+                                    </controls:WrapPanel>
+                                </StackPanel>
+
+                                <StackPanel x:Name="VideoEnhHwVsrPanel" Spacing="8" Visibility="Collapsed" Padding="10,8" CornerRadius="6" Background="{StaticResource BiliCardBackgroundBrush}">
+                                    <Grid ColumnSpacing="14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="硬件 AI 超分倍率（d3d11vpp · 4K 源自动跳过倍增）" FontSize="13" VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                            <RadioButton x:Name="HwVsrScale15Btn" Content="1.5x 平衡" Tag="1.5" GroupName="HwVsrScaleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnHwVsrScaleChecked" />
+                                            <RadioButton x:Name="HwVsrScale20Btn" Content="2.0x 清晰（推荐）" Tag="2.0" GroupName="HwVsrScaleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnHwVsrScaleChecked" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="需开启 GPU 硬件加速并在显卡驱动面板中启用视频超分辨率（NVIDIA 控制面板 → 调整视频图像设置 → 超分辨率；Intel 显卡软件 → 视频超分辨率）。双显卡模式下选择 NVIDIA/Intel VSR 将在打开播放器时自动优选对应品牌解码显卡。" FontSize="11.5" Foreground="{StaticResource BiliTextTertiaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <StackPanel x:Name="VideoEnhCustomPanel" Spacing="10" Visibility="Collapsed" Padding="10,8" CornerRadius="6" Background="{StaticResource BiliCardBackgroundBrush}">
+                                    <Grid ColumnSpacing="14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="超分缩放算法" FontSize="13" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="CustomScalerBox" Grid.Column="1" Width="210" SelectionChanged="OnVideoEnhCustomChanged">
+                                            <ComboBoxItem Content="EWA LanczosSharp（高清晰超分）" Tag="ewa_lanczossharp" />
+                                            <ComboBoxItem Content="Spline36（柔和无振铃）" Tag="spline36" />
+                                            <ComboBoxItem Content="Lanczos（经典锐利）" Tag="lanczos" />
+                                            <ComboBoxItem Content="Mitchell（自然平滑）" Tag="mitchell" />
+                                            <ComboBoxItem Content="Bilinear（不超分，仅原始缩放）" Tag="bilinear" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid ColumnSpacing="20">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <ToggleSwitch x:Name="CustomCasToggle" Grid.Column="0" Header="FidelityFX CAS 自适应锐化" Toggled="OnVideoEnhCustomToggled" />
+                                        <ToggleSwitch x:Name="CustomDebandToggle" Grid.Column="1" Header="去色带（Deband）" Toggled="OnVideoEnhCustomToggled" />
+                                    </Grid>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 分节：HDR / 杜比视界与显示器色彩管理（与超分彻底解耦！） -->
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,2">
+                        <Border Width="3.5" Height="15" CornerRadius="2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="HDR / 杜比视界与色彩管理" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                        <StackPanel Spacing="14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="当前显示器状态" FontSize="13.5" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="DisplayColorStatusText" Text="正在读取显示器 HDR 与 ICC 信息…" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="刷新检测" Style="{StaticResource BiliTagChipStyle}" Padding="12,6" FontSize="12.5" VerticalAlignment="Center" Click="OnRefreshDisplayColorClick" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="HdrOutputModeBox" Grid.Column="0" Header="HDR / 杜比视界输出模式（独立于超分）" HorizontalAlignment="Stretch" SelectionChanged="OnColorSettingSelectionChanged">
+                                    <ComboBoxItem Content="自动（开 HDR 时 16-bit scRGB 直通，SDR 时动态映射）" Tag="Auto" />
+                                    <ComboBoxItem Content="HDR 原生直通（强制 16-bit Float scRGB）" Tag="Passthrough" />
+                                    <ComboBoxItem Content="HDR → SDR 色调映射（强制 8-bit SDR 输出）" Tag="ToneMap" />
+                                </ComboBox>
+                                <ComboBox x:Name="ToneMapAlgoBox" Grid.Column="1" Header="色调映射算法" HorizontalAlignment="Stretch" SelectionChanged="OnColorSettingSelectionChanged">
+                                    <ComboBoxItem Content="Spline（libplacebo 推荐，高光过渡最自然）" Tag="spline" />
+                                    <ComboBoxItem Content="BT.2446a（广播级标准）" Tag="bt.2446a" />
+                                    <ComboBoxItem Content="ST2094-40（动态元数据风格）" Tag="st2094-40" />
+                                    <ComboBoxItem Content="Hable（电影感高光滚降）" Tag="hable" />
+                                    <ComboBoxItem Content="Mobius（色彩保真）" Tag="mobius" />
+                                    <ComboBoxItem Content="Reinhard（平滑压缩）" Tag="reinhard" />
+                                    <ComboBoxItem Content="Clip（无压缩直截，仅校准屏幕）" Tag="clip" />
+                                </ComboBox>
+                            </Grid>
+
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ToggleSwitch x:Name="HdrComputePeakToggle" Grid.Column="0" Header="动态场景峰值检测" OffContent="关" OnContent="开（推荐）" Toggled="OnColorSettingToggled" />
+                                <Slider x:Name="HdrPeakNitsSlider" Grid.Column="1" Header="目标峰值亮度（自动读取显示器）" Minimum="0" Maximum="1500" StepFrequency="50" Value="0" ValueChanged="OnHdrPeakSliderChanged" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="NVIDIA RTX Video HDR（SDR → HDR 实时增强）" FontSize="13.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="仅 NVIDIA RTX 显卡支持（经 d3d11vpp 实时将 SDR 视频转为 HDR 输出，与超分相互独立；建议配合 HDR 原生直通或自动模式使用，并需在 NVIDIA 控制面板启用 RTX 视频 HDR）" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="NvidiaTrueHdrToggle" Grid.Column="1" OffContent="" OnContent="" MinWidth="0" Toggled="OnColorSettingToggled" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
+                            <StackPanel Spacing="10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="显示器色彩配置文件（ICC / ICM）" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="可选是否读取显示器色彩文件校色（HDR 直通下默认跳过 SDR ICC 防双重校色，手动选择文件则按指定文件生效）" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <RadioButton x:Name="IccOffBtn" Content="关闭" Tag="Off" GroupName="IccModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnIccModeChecked" />
+                                        <RadioButton x:Name="IccAutoBtn" Content="自动读取显示器" Tag="Auto" GroupName="IccModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnIccModeChecked" />
+                                        <RadioButton x:Name="IccCustomBtn" Content="手动选择文件" Tag="Custom" GroupName="IccModeSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnIccModeChecked" />
                                     </StackPanel>
                                 </Grid>
-                                <Grid>
-                                    <TextBlock Text="HDR 色调映射与动态对比度优化" FontSize="13.5" VerticalAlignment="Center" />
-                                    <ToggleSwitch x:Name="VideoEnhHdrToggle" HorizontalAlignment="Right" OffContent="" OnContent="" MinWidth="0" Toggled="OnVideoEnhChanged" />
+
+                                <Grid x:Name="IccCustomRow" ColumnSpacing="10" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="IccProfileBox" Grid.Column="0" HorizontalAlignment="Stretch" PlaceholderText="选择系统已安装的 .icc / .icm 色彩文件…" SelectionChanged="OnIccProfileSelectionChanged" />
+                                    <Button Grid.Column="1" Content="浏览本地文件…" Style="{StaticResource BiliTagChipStyle}" Padding="14,7" FontSize="12.5" VerticalAlignment="Center" Click="OnBrowseIccClick" />
                                 </Grid>
+                                <TextBlock x:Name="IccActivePathText" FontSize="11.5" Foreground="{StaticResource BiliTextTertiaryBrush}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -488,7 +659,7 @@
                     <!-- 分节：播放与网络线路 -->
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,2">
                         <Border Width="3.5" Height="15" CornerRadius="2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="播放与线路" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
+                        <TextBlock Text="播放、杜比全景声与线路" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
                     </StackPanel>
 
                     <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
@@ -500,6 +671,7 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <ComboBox x:Name="QualityBox" Grid.Column="0" Header="默认优先清晰度" HorizontalAlignment="Stretch" SelectionChanged="OnQualityChanged">
+                                    <ComboBoxItem Content="自动（最高可用，含 HDR / 杜比视界 / 8K）" Tag="0" />
                                     <ComboBoxItem Content="4K 超清" Tag="120" />
                                     <ComboBoxItem Content="1080P 60帧" Tag="116" />
                                     <ComboBoxItem Content="1080P 高码率" Tag="112" />
@@ -511,11 +683,32 @@
                                 <ComboBox x:Name="AudioBox" Grid.Column="1" Header="音质偏好" HorizontalAlignment="Stretch" SelectionChanged="OnAudioChanged">
                                     <ComboBoxItem Content="自动（优先 Hi-Res / 最高 AAC）" Tag="Auto" />
                                     <ComboBoxItem Content="Hi-Res 无损" Tag="HiRes" />
-                                    <ComboBoxItem Content="杜比全景声" Tag="Dolby" />
+                                    <ComboBoxItem Content="杜比全景声（需大会员与对应音轨）" Tag="Dolby" />
                                     <ComboBoxItem Content="192K 高品质" Tag="High" />
                                     <ComboBoxItem Content="132K 标准 / 省流" Tag="Standard" />
                                 </ComboBox>
                             </Grid>
+
+                            <ComboBox x:Name="AudioOutputModeBox" Header="音频输出模式（杜比全景声 / 空间音效适配）" HorizontalAlignment="Stretch" SelectionChanged="OnAudioOutputModeChanged">
+                                <ComboBoxItem Content="自动兼容（常规耳机/扬声器最稳妥，按系统混音通道输出）" Tag="Auto" />
+                                <ComboBoxItem Content="多声道 5.1 PCM 直出（不提前下混 2.0，直喂笔记本杜比扬声器/杜比耳机空间音效）" Tag="Multichannel51" />
+                                <ComboBoxItem Content="HDMI 源码直通（WASAPI 独占 E-AC-3/AC-3，功放/回音壁完整点亮杜比全景声）" Tag="SpdifBitstream" />
+                            </ComboBox>
+
+                            <!-- 杜比全景声链路自检卡片 -->
+                            <Border Padding="14,10" CornerRadius="8" Background="{StaticResource BiliControlFillDefaultBrush}">
+                                <StackPanel Spacing="6">
+                                    <Grid>
+                                        <TextBlock Text="本机杜比全景声 / 空间音频链路自检" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                            <Button Content="复制报告" Style="{StaticResource BiliSubtleButtonStyle}" Padding="10,4" FontSize="12" Click="OnCopyAudioDiagClick" />
+                                            <Button Content="重新检测" Style="{StaticResource BiliTagChipStyle}" Padding="10,4" FontSize="12" Click="OnRefreshAudioDiagClick" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="AudioDiagHeadlineText" Text="点击「重新检测」查看当前音频设备能力…" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource BiliAccentTextBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="AudioDiagDetailText" FontSize="11.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" LineHeight="18" IsTextSelectionEnabled="True" />
+                                </StackPanel>
+                            </Border>
 
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
@@ -841,7 +1034,7 @@
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="BiliTouch" FontSize="28" FontWeight="Bold" />
-                                <TextBlock Text="0.4.0 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
+                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.4.1 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
                                 <TextBlock Text="为触控而优化，让操作更顺手。" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
                                 <TextBlock Text="围绕触摸屏、精密触控板手势与原生 GPU 合成持续打磨的哔哩哔哩第三方客户端。"
                                            FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
@@ -996,7 +1189,7 @@
                                     </StackPanel>
                                 </Button>
 
-                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.0"
+                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.1"
                                            FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                             </StackPanel>
                         </Border>

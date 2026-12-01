@@ -27,6 +27,8 @@ public sealed partial class UserSpacePage : Page
 
     public WinUiHorizontalSwipe? SwipeHostController => _swipe;
 
+    private bool _loadedOnce;
+
     public UserSpacePage(long mid, string? name = null)
     {
         InitializeComponent();
@@ -58,6 +60,8 @@ public sealed partial class UserSpacePage : Page
                     () => _activeTab == 0 ? LoadVideosAsync(reset: true) : LoadDynamicsAsync());
             }
             UpdateTabIndicator();
+            if (_loadedOnce) return;
+            _loadedOnce = true;
             _ = LoadProfileAsync();
             _ = LoadVideosAsync(reset: true);
         };

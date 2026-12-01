@@ -296,16 +296,19 @@ public sealed partial class PlayerView
 
     private void SortRepliesInPlace(CommentItem root)
     {
-        if (root.Replies.Count < 2) return;
-        var ordered = _commentSort == 2
-            ? root.Replies.OrderByDescending(r => r.Ctime).ThenByDescending(r => r.Rpid).ToList()
-            : root.Replies.OrderByDescending(r => r.LikeCount).ThenByDescending(r => r.Ctime).ThenByDescending(r => r.Rpid).ToList();
-        for (var i = 0; i < ordered.Count; i++)
+        var prioritizeHot = _commentSort != 2;
+        if (root.Replies.Count >= 2)
         {
-            var idx = root.Replies.IndexOf(ordered[i]);
-            if (idx != i) root.Replies.Move(idx, i);
+            var ordered = prioritizeHot
+                ? CommentItem.OrderRepliesByHotPriority(root.Replies).ToList()
+                : root.Replies.OrderByDescending(r => r.Ctime).ThenByDescending(r => r.Rpid).ToList();
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var idx = root.Replies.IndexOf(ordered[i]);
+                if (idx != i) root.Replies.Move(idx, i);
+            }
         }
-        root.SyncPreviewReplies();
+        root.SyncPreviewReplies(prioritizeHot: prioritizeHot);
     }
 
     private async Task AutoCompleteThreadRepliesAsync(CommentItem root)
@@ -365,6 +368,7 @@ public sealed partial class PlayerView
         try
         {
             var (_, _, more) = await CoreSvc.Api.GetReplyRepliesAsync(_activeAid, root.Rpid, pn: root.RepliesNextPage, ps: 20);
+            if (_disposed) return;
             root.RepliesNextPage++;
             var seen = new HashSet<long>(root.Replies.Select(x => x.Rpid));
             foreach (var r in more)
@@ -375,10 +379,11 @@ public sealed partial class PlayerView
             if (IsCommentDetailOpen && ReferenceEquals(_detailThreadRoot, root))
                 RebuildDetailRepliesUi(root);
         }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
         finally
         {
             root.IsLoadingReplies = false;
-            BtnMoreDetailReplies.IsEnabled = true;
+            if (!_disposed) BtnMoreDetailReplies.IsEnabled = true;
         }
     }
 
@@ -426,7 +431,11 @@ public sealed partial class PlayerView
                 if (closingRpid > 0)
                 {
                     var origin = CommentsStack.Children.OfType<CommentItemControl>().FirstOrDefault(c => c.Item?.Rpid == closingRpid);
-                    if (origin != null) FlashHighlightElement(origin);
+                    if (origin != null)
+                    {
+                        origin.Rebind();
+                        FlashHighlightElement(origin);
+                    }
                 }
             });
         }
@@ -438,13 +447,18 @@ public sealed partial class PlayerView
         {
             for (var i = 0; i < 2; i++)
             {
+                if (!fe.IsLoaded) return;
                 fe.Opacity = 0.35;
                 await Task.Delay(130);
+                if (!fe.IsLoaded) return;
                 fe.Opacity = 1.0;
                 await Task.Delay(130);
             }
         }
-        catch { fe.Opacity = 1.0; }
+        catch
+        {
+            try { fe.Opacity = 1.0; } catch { }
+        }
     }
 
     // ---- 原生评论图片展开方案（1:1 复刻 WPF PlayerWindow.CommentImages.cs） ----

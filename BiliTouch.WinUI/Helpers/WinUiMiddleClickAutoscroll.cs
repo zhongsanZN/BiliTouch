@@ -31,6 +31,7 @@ public sealed class WinUiMiddleClickAutoscroll : IDisposable
     private Point _anchorInHost;
     private Point _currentInHost;
     private bool _movedBeyondClick;
+    private bool _lockedMode;
     private double _targetV;
     private double _targetH;
     private long _lastTimestamp;
@@ -88,6 +89,7 @@ public sealed class WinUiMiddleClickAutoscroll : IDisposable
         _anchorInHost = e.GetCurrentPoint(_host).Position;
         _currentInHost = _anchorInHost;
         _movedBeyondClick = false;
+        _lockedMode = false;
         _targetV = sv.VerticalOffset;
         _targetH = sv.HorizontalOffset;
         _lastTimestamp = Stopwatch.GetTimestamp();
@@ -112,8 +114,19 @@ public sealed class WinUiMiddleClickAutoscroll : IDisposable
     {
         if (_activeSv == null) return;
         var props = e.GetCurrentPoint(_host).Properties;
-        if (props.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.MiddleButtonReleased && _movedBeyondClick)
-            End();
+        if (props.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.MiddleButtonReleased)
+        {
+            if (_movedBeyondClick)
+            {
+                End();
+            }
+            else
+            {
+                // WinUI 3 在 PointerReleased 后会自动触发 PointerCaptureLost；标记进入单击锁定模式，由根节点 PointerMoved 持续驱动滚动
+                _lockedMode = true;
+                _capturedPointer = null;
+            }
+        }
     }
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -123,7 +136,7 @@ public sealed class WinUiMiddleClickAutoscroll : IDisposable
 
     private void OnPointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
-        if (_activeSv != null) End();
+        if (_activeSv != null && !_lockedMode) End();
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)

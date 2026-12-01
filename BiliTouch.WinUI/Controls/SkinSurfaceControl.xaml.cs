@@ -26,13 +26,18 @@ public sealed partial class SkinSurfaceControl : UserControl
     public string Kind { get; set; } = "Rail";
 
     private readonly Dictionary<string, CanvasBitmap> _bitmaps = new(StringComparer.OrdinalIgnoreCase);
+    private string _loadedSkinId = "";
     private bool _resourcesReady;
+    private bool _disposed;
 
     public SkinSurfaceControl()
     {
         InitializeComponent();
         Loaded += (_, _) =>
         {
+            if (_disposed) return;
+            WinUiThemeManager.SkinChanged -= OnThemeOrSkinChanged;
+            WinUiThemeManager.ThemeChanged -= OnThemeOrSkinChanged;
             WinUiThemeManager.SkinChanged += OnThemeOrSkinChanged;
             WinUiThemeManager.ThemeChanged += OnThemeOrSkinChanged;
             UpdateVisibilityAndInvalidate();
@@ -44,44 +49,106 @@ public sealed partial class SkinSurfaceControl : UserControl
         };
     }
 
+    /// <summary>供次级窗口关闭时彻底释放 Win2D CanvasControl 与 GPU 位图资源，打破循环引用防止 VRAM 泄漏。</summary>
+    public void DisposeResources()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        WinUiThemeManager.SkinChanged -= OnThemeOrSkinChanged;
+        WinUiThemeManager.ThemeChanged -= OnThemeOrSkinChanged;
+        ReleaseBitmaps();
+        try
+        {
+            SurfaceCanvas.CreateResources -= OnCreateResources;
+            SurfaceCanvas.Draw -= OnDraw;
+            SurfaceCanvas.RemoveFromVisualTree();
+        }
+        catch { }
+    }
+
+    private void ReleaseBitmaps()
+    {
+        foreach (var bmp in _bitmaps.Values)
+        {
+            try { bmp.Dispose(); } catch { }
+        }
+        _bitmaps.Clear();
+        _loadedSkinId = "";
+        _resourcesReady = false;
+    }
+
     private void OnThemeOrSkinChanged()
     {
+        if (_disposed) return;
         UpdateVisibilityAndInvalidate();
     }
 
     public void UpdateVisibilityAndInvalidate()
     {
+        if (_disposed) return;
         var show = Kind == "Content"
             ? WinUiThemeManager.IsPhantomBlade
             : WinUiThemeManager.IsSkinEnabled;
         Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (Visibility == Visibility.Visible)
+        {
+            var curSkin = CoreSvc.Settings.SkinId ?? "";
+            if (!string.Equals(_loadedSkinId, curSkin, StringComparison.OrdinalIgnoreCase) && SurfaceCanvas.ReadyToDraw)
+            {
+                _ = LoadActiveSkinBitmapsAsync(SurfaceCanvas);
+            }
             SurfaceCanvas.Invalidate();
+        }
+        else if (_bitmaps.Count > 0)
+        {
+            // 主题关闭时主动释放未使用的 GPU 纹理，节省显存
+            ReleaseBitmaps();
+        }
     }
 
     private void OnCreateResources(CanvasControl sender, CanvasCreateResourcesEventArgs args)
     {
-        args.TrackAsyncAction(LoadAllSkinBitmapsAsync(sender).AsAsyncAction());
+        if (_disposed) return;
+        args.TrackAsyncAction(LoadActiveSkinBitmapsAsync(sender).AsAsyncAction());
     }
 
-    private async Task LoadAllSkinBitmapsAsync(CanvasControl sender)
+    /// <summary>仅按当前激活主题按需加载对应纹理（显存占用降为原全量加载的 1/3），换肤时自动释放旧纹理。</summary>
+    private async Task LoadActiveSkinBitmapsAsync(CanvasControl sender)
     {
-        foreach (var bmp in _bitmaps.Values) bmp.Dispose();
-        _bitmaps.Clear();
+        if (_disposed) return;
+        ReleaseBitmaps();
+
+        var skinId = CoreSvc.Settings.SkinId ?? "";
+        if (!WinUiThemeManager.IsSkinEnabled) return;
 
         var baseDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Skins");
-        await TryLoadAsync(sender, "StarParty/tail_bg", Path.Combine(baseDir, "StarParty", "tail_bg.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "StarParty/head_bg", Path.Combine(baseDir, "StarParty", "head_bg.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "HonkaiStarRail/tail_bg", Path.Combine(baseDir, "HonkaiStarRail", "tail_bg.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "HonkaiStarRail/head_bg", Path.Combine(baseDir, "HonkaiStarRail", "head_bg.jpg"), stripAlpha: false);
-        await TryLoadAsync(sender, "PhantomBladeZero/weave", Path.Combine(baseDir, "PhantomBladeZero", "weave.png"), stripAlpha: true);
-        await TryLoadAsync(sender, "PhantomBladeZero/foil", Path.Combine(baseDir, "PhantomBladeZero", "foil.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "PhantomBladeZero/divider", Path.Combine(baseDir, "PhantomBladeZero", "divider.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "PhantomBladeZero/paper", Path.Combine(baseDir, "PhantomBladeZero", "paper.png"), stripAlpha: false);
-        await TryLoadAsync(sender, "PhantomBladeZero/brush", Path.Combine(baseDir, "PhantomBladeZero", "brush.png"), stripAlpha: false);
+        if (WinUiThemeManager.IsPhantomBlade)
+        {
+            await TryLoadAsync(sender, "PhantomBladeZero/weave", Path.Combine(baseDir, "PhantomBladeZero", "weave.png"), stripAlpha: true);
+            await TryLoadAsync(sender, "PhantomBladeZero/foil", Path.Combine(baseDir, "PhantomBladeZero", "foil.png"), stripAlpha: false);
+            await TryLoadAsync(sender, "PhantomBladeZero/divider", Path.Combine(baseDir, "PhantomBladeZero", "divider.png"), stripAlpha: false);
+            await TryLoadAsync(sender, "PhantomBladeZero/paper", Path.Combine(baseDir, "PhantomBladeZero", "paper.png"), stripAlpha: false);
+            await TryLoadAsync(sender, "PhantomBladeZero/brush", Path.Combine(baseDir, "PhantomBladeZero", "brush.png"), stripAlpha: false);
+        }
+        else if (WinUiThemeManager.IsHonkaiStarRail)
+        {
+            await TryLoadAsync(sender, "HonkaiStarRail/tail_bg", Path.Combine(baseDir, "HonkaiStarRail", "tail_bg.png"), stripAlpha: false);
+            await TryLoadAsync(sender, "HonkaiStarRail/head_bg", Path.Combine(baseDir, "HonkaiStarRail", "head_bg.jpg"), stripAlpha: false);
+        }
+        else
+        {
+            await TryLoadAsync(sender, "StarParty/tail_bg", Path.Combine(baseDir, "StarParty", "tail_bg.png"), stripAlpha: false);
+            await TryLoadAsync(sender, "StarParty/head_bg", Path.Combine(baseDir, "StarParty", "head_bg.png"), stripAlpha: false);
+        }
 
+        if (_disposed)
+        {
+            ReleaseBitmaps();
+            return;
+        }
+        _loadedSkinId = skinId;
         _resourcesReady = true;
-        SurfaceCanvas.Invalidate();
+        try { sender.Invalidate(); } catch { }
     }
 
     private async Task TryLoadAsync(CanvasControl sender, string key, string path, bool stripAlpha)

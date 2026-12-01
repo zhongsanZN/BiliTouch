@@ -5,8 +5,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:BiliTouch.WinUI.Controls"
     Background="{StaticResource BiliAppBackgroundBrush}"
-    KeyDown="OnRootKeyDown"
-    KeyUp="OnRootKeyUp"
+    PreviewKeyDown="OnRootPreviewKeyDown"
+    PreviewKeyUp="OnRootPreviewKeyUp"
     IsTabStop="True">
 
     <Grid x:Name="LayoutRoot" SizeChanged="OnLayoutRootSizeChanged">
@@ -177,6 +177,7 @@
             <Grid x:Name="VideoStageHost" Grid.Row="0" Grid.Column="0" Background="Black" SizeChanged="OnVideoStageSizeChanged">
                 <Grid x:Name="VideoStage"
                       Background="Black"
+                      RightTapped="OnStageRightTapped"
                       PointerPressed="OnStagePointerPressed"
                       PointerMoved="OnStagePointerMoved"
                       PointerReleased="OnStagePointerReleased"
@@ -305,17 +306,34 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 右上硬件遥测徽标（按 I 键切换） -->
+                    <!-- 左上详细视频统计信息面板（按 I 键或右键/触控板双指点按切换，1:1 对齐 B 站网页端） -->
                     <Border x:Name="StatsBadge"
                             Visibility="Collapsed"
-                            HorizontalAlignment="Right"
+                            HorizontalAlignment="Left"
                             VerticalAlignment="Top"
-                            Margin="10"
-                            Padding="8,4"
-                            CornerRadius="6"
-                            Background="#99000000"
-                            IsHitTestVisible="False">
-                        <TextBlock x:Name="OverlayBadgeText" Text="libmpv D3D11 · Win2D" Foreground="#E6FFFFFF" FontSize="10.5" FontFamily="Consolas" />
+                            Margin="14"
+                            Padding="12,10"
+                            MaxWidth="420"
+                            CornerRadius="8"
+                            Background="#CC101218"
+                            BorderBrush="#33FFFFFF"
+                            BorderThickness="1">
+                        <StackPanel Spacing="6">
+                            <Grid>
+                                <TextBlock Text="视频统计信息" Foreground="White" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+                                    <Button Content="复制" Style="{StaticResource BiliPlayerTextBtnStyle}" MinWidth="0" MinHeight="22" Padding="8,2" FontSize="11" Foreground="#D8FFFFFF" Click="OnCopyStatsClick" />
+                                    <Button Content="×" Style="{StaticResource BiliPlayerTextBtnStyle}" MinWidth="0" MinHeight="22" Padding="7,1" FontSize="12" Foreground="#D8FFFFFF" Click="OnCloseStatsClick" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="OverlayBadgeText"
+                                       Text="libmpv D3D11 · Win2D"
+                                       Foreground="#E6FFFFFF"
+                                       FontSize="11"
+                                       FontFamily="Consolas, Segoe UI"
+                                       LineHeight="16"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
                     </Border>
 
                     <!-- ============ 底部沉浸渐变播控栏 ============ -->

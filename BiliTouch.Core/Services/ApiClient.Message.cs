@@ -62,8 +62,9 @@ public partial class ApiClient
                     if (talker <= 0) continue; // 系统会话可能没有 talker_id, 跳过
 
                     var atTime = GetLong(s, "session_ts");
-                    if(atTime>1000000000000)atTime/=1000000;
-                    if(atTime<=0)atTime=GetLong(s,"at_time");
+                    if (atTime > 100_000_000_000_000L) atTime /= 1_000_000L;       // 16 位微秒
+                    else if (atTime > 100_000_000_000L) atTime /= 1_000L;           // 13 位毫秒
+                    if (atTime <= 0) atTime = GetLong(s, "at_time");
                     var profile=MessageParser.Profile(s);
                     if(profile.name.Length==0 && s.TryGetProperty("last_msg",out var last))profile=MessageParser.Profile(last);
                     list.Add(new MsgSession

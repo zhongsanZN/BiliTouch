@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -131,14 +132,16 @@ public sealed partial class XteamService
     public const string BaseUrl = "https://xteamparty.com";
     private static readonly HttpClient Http = CreateClient();
 
-    private static XteamSiteData? _cachedSite;
-    private static readonly Dictionary<string, XteamProjectDetail> DetailCache = new(StringComparer.OrdinalIgnoreCase);
+    private static volatile XteamSiteData? _cachedSite;
+    private static readonly ConcurrentDictionary<string, XteamProjectDetail> DetailCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int DetailCacheCap = 128;
 
     private static HttpClient CreateClient()
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
         };
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", HttpDefaults.UserAgent);
@@ -183,11 +186,12 @@ public sealed partial class XteamService
             return (true, null, cached);
         try
         {
-            var req = new HttpRequestMessage(HttpMethod.Get, abs);
+            using var req = new HttpRequestMessage(HttpMethod.Get, abs);
             using var resp = await Http.SendAsync(req).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             var html = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
             var detail = ParseDetail(html, abs);
+            if (DetailCache.Count >= DetailCacheCap) DetailCache.Clear();
             DetailCache[abs] = detail;
             return (true, null, detail);
         }
@@ -557,11 +561,22 @@ public sealed partial class XteamService
 
     private static string ExtractText(string html, string pattern) => CleanText(MatchGroup(html, pattern));
 
+    private static readonly ConcurrentDictionary<string, Regex> PatternCache = new(StringComparer.Ordinal);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+
     private static string MatchGroup(string input, string pattern)
     {
         if (string.IsNullOrEmpty(input)) return "";
-        var m = Regex.Match(input, pattern, RegexOptions.Singleline);
-        return m.Success && m.Groups.Count > 1 ? m.Groups[1].Value : "";
+        try
+        {
+            var rx = PatternCache.GetOrAdd(pattern, static p => new Regex(p, RegexOptions.Singleline | RegexOptions.Compiled, RegexTimeout));
+            var m = rx.Match(input);
+            return m.Success && m.Groups.Count > 1 ? m.Groups[1].Value : "";
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "";
+        }
     }
 
     private static string CleanText(string? raw)
@@ -572,10 +587,10 @@ public sealed partial class XteamService
         return WhitespaceRegex().Replace(decoded, " ").Trim();
     }
 
-    [GeneratedRegex(@"<article class=""xcard[^""]*""[^>]*?(?:data-card-href=""(?<href>[^""]+)"")?[^>]*>.*?</article>", RegexOptions.Singleline)]
+    [GeneratedRegex(@"<article class=""xcard[^""]*""[^>]*?(?:data-card-href=""(?<href>[^""]+)"")?[^>]*>.*?</article>", RegexOptions.Singleline, matchTimeoutMilliseconds: 500)]
     private static partial Regex ArticleCardRegex();
 
-    [GeneratedRegex(@"<a\s+(?:[^>]*?\s)?class=""(?<cls>[^""]*)""[^>]*?href=""(?<href>[^""]+)""[^>]*>(?<text>.*?)</a>|<a\s+(?:[^>]*?\s)?href=""(?<href>[^""]+)""[^>]*?class=""(?<cls>[^""]*)""[^>]*>(?<text>.*?)</a>", RegexOptions.Singleline)]
+    [GeneratedRegex(@"<a\s+(?:[^>]*?\s)?class=""(?<cls>[^""]*)""[^>]*?href=""(?<href>[^""]+)""[^>]*>(?<text>.*?)</a>|<a\s+(?:[^>]*?\s)?href=""(?<href>[^""]+)""[^>]*?class=""(?<cls>[^""]*)""[^>]*>(?<text>.*?)</a>", RegexOptions.Singleline, matchTimeoutMilliseconds: 500)]
     private static partial Regex AnchorRegex();
 
     [GeneratedRegex(@"data-lightbox-src=""(?<src>[^""]+)""", RegexOptions.Singleline)]

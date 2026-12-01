@@ -109,10 +109,10 @@ public static class WinUiThemeManager
         ApplyAll();
     }
 
-    public static void SetAccentHex(string hex)
+    public static void SetAccentHex(string hex, bool persist = true)
     {
         CoreSvc.Settings.AccentColor = hex?.Trim() ?? "";
-        CoreSvc.Settings.Save();
+        if (persist) CoreSvc.Settings.Save();
         ApplyAll();
     }
 
@@ -124,8 +124,10 @@ public static class WinUiThemeManager
         CoreSvc.Settings.Save();
         if (!IsPhantomBlade || !effects) WinUiThemeAudio.Stop();
         ApplyAll();
-        SkinChanged?.Invoke();
+        SafeInvoke(SkinChanged);
     }
+
+    public static void NotifySkinChanged() => SafeInvoke(SkinChanged);
 
     public static void ApplyAll()
     {
@@ -141,7 +143,23 @@ public static class WinUiThemeManager
                 ApplyToWindow(w);
         }
 
-        ThemeChanged?.Invoke();
+        SafeInvoke(ThemeChanged);
+    }
+
+    private static void SafeInvoke(Action? evt)
+    {
+        if (evt == null) return;
+        foreach (var d in evt.GetInvocationList())
+        {
+            try
+            {
+                ((Action)d)();
+            }
+            catch
+            {
+                // 单个已销毁次级窗口/控件异常绝不阻断其余存活窗口刷新主题
+            }
+        }
     }
 
     public static void ApplyToWindow(Window window)

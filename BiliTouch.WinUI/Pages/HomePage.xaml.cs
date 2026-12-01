@@ -668,6 +668,8 @@ public sealed partial class HomePage : Page
         }
     }
 
+    public bool IsSearchOverlayOpen => _searchOpen;
+
     public async Task OpenSearchOverlayAsync()
     {
         if (_searchOpen) return;
@@ -678,13 +680,45 @@ public sealed partial class HomePage : Page
         SearchCard.Margin = new Thickness(0, 16, 0, 0);
         SearchCard.Width = EffectiveSearchCardW();
 
-        SearchContentBox.Visibility = Visibility.Visible;
-        SearchContentBox.Opacity = 1;
         SearchInputRing.Opacity = 1;
         RefreshSearchPlaceholder();
         RebuildSearchHistoryChips();
+        SyncSearchDropdownMode();
 
-        await EnsureHotSearchLoadedAsync();
+        if (string.IsNullOrWhiteSpace(SearchKeywordBox.Text))
+            await EnsureHotSearchLoadedAsync();
+        else
+            _ = TriggerSuggestionsForCurrentTextAsync();
+    }
+
+    private void SyncSearchDropdownMode()
+    {
+        if (!_searchOpen) return;
+        var typing = !string.IsNullOrWhiteSpace(SearchKeywordBox.Text);
+        if (typing)
+        {
+            // 输入关键词时隐藏热搜榜与历史词条，只保留与当前输入相关的联想建议，避免多余文字分散注意力
+            HotSearchSection.Visibility = Visibility.Collapsed;
+            HistorySection.Visibility = Visibility.Collapsed;
+            HistoryDivider.Visibility = Visibility.Collapsed;
+            SuggestionsDivider.Visibility = Visibility.Collapsed;
+
+            var hasSuggestions = SuggestionsList.Children.Count > 0;
+            SuggestionsSection.Visibility = hasSuggestions ? Visibility.Visible : Visibility.Collapsed;
+            SearchContentBox.Visibility = hasSuggestions ? Visibility.Visible : Visibility.Collapsed;
+            SearchContentBox.Opacity = hasSuggestions ? 1 : 0;
+        }
+        else
+        {
+            SuggestionsSection.Visibility = Visibility.Collapsed;
+            SuggestionsDivider.Visibility = Visibility.Collapsed;
+            HotSearchSection.Visibility = Visibility.Visible;
+            var hasHistory = CoreSvc.SearchHistory.Items.Count > 0;
+            HistorySection.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+            HistoryDivider.Visibility = hasHistory ? Visibility.Visible : Visibility.Collapsed;
+            SearchContentBox.Visibility = Visibility.Visible;
+            SearchContentBox.Opacity = 1;
+        }
     }
 
     public void CloseSearchOverlay()
@@ -787,16 +821,30 @@ public sealed partial class HomePage : Page
         {
             SuggestionsList.Children.Clear();
             SuggestionsSection.Visibility = Visibility.Collapsed;
+            SyncSearchDropdownMode();
+            if (_searchOpen) _ = EnsureHotSearchLoadedAsync();
             return;
         }
 
+        // 打字瞬间立即收起热搜榜与历史，保持专注
+        SyncSearchDropdownMode();
+        await TriggerSuggestionsForCurrentTextAsync();
+    }
+
+    private async Task TriggerSuggestionsForCurrentTextAsync()
+    {
+        var text = SearchKeywordBox.Text.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+
+        _suggestCts?.Cancel();
         _suggestCts = new CancellationTokenSource();
         var ct = _suggestCts.Token;
         try
         {
             await Task.Delay(160, ct);
             var list = await CoreSvc.Api.GetSearchSuggestionsAsync(text, ct);
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested || !string.Equals(SearchKeywordBox.Text.Trim(), text, StringComparison.Ordinal))
+                return;
             RebuildSuggestions(list);
         }
         catch { }
@@ -808,6 +856,7 @@ public sealed partial class HomePage : Page
         if (list == null || list.Count == 0)
         {
             SuggestionsSection.Visibility = Visibility.Collapsed;
+            SyncSearchDropdownMode();
             return;
         }
 
@@ -851,6 +900,7 @@ public sealed partial class HomePage : Page
         }
 
         SuggestionsSection.Visibility = Visibility.Visible;
+        SyncSearchDropdownMode();
     }
 
     private async Task EnsureHotSearchLoadedAsync()

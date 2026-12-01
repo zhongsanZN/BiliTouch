@@ -51,36 +51,77 @@ public static class WinUiImageCache
     public static int GetDecodeWidth(DependencyObject obj) => (int)obj.GetValue(DecodeWidthProperty);
     public static void SetDecodeWidth(DependencyObject obj, int value) => obj.SetValue(DecodeWidthProperty, value);
 
+    private static long _lastPruneTicks;
+    private const long MaxDiskCacheBytes = 256L * 1024 * 1024;
+
     private static async void OnUrlChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        var raw = e.NewValue as string ?? "";
-        var decodeW = GetDecodeWidth(d);
-
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            ApplySource(d, null);
-            return;
-        }
-
-        var normalized = NormalizeBiliImageUrl(raw, decodeW);
-        var localPath = await EnsureCachedAsync(normalized);
-        if (localPath == null) return;
-
-        // 防止容器虚拟化复用后把旧图贴到新条目上
-        if (GetUrl(d) != raw) return;
-
         try
         {
-            var isGif = localPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+            var raw = e.NewValue as string ?? "";
+            var decodeW = GetDecodeWidth(d);
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                ApplySource(d, null);
+                return;
+            }
+
+            var normalized = NormalizeBiliImageUrl(raw, decodeW);
+            // 若命中磁盘缓存直接同步贴图；否则先清空旧条目图片，防止虚拟化复用卡片在下载期间显示上一项的错图
+            var quickLocal = TryGetCachedLocalPath(normalized);
+            if (quickLocal == null)
+            {
+                ApplySource(d, null);
+                quickLocal = await EnsureCachedAsync(normalized);
+            }
+
+            // 防止容器虚拟化复用后或窗口已关闭时把旧图贴到新条目上
+            if (GetUrl(d) != raw) return;
+            if (quickLocal == null)
+            {
+                ApplySource(d, null);
+                return;
+            }
+
+            var isGif = quickLocal.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
             var bmp = new BitmapImage
             {
                 DecodePixelWidth = (!isGif && decodeW > 0) ? decodeW : 0,
                 DecodePixelType = DecodePixelType.Logical,
-                UriSource = new Uri(localPath)
+                UriSource = new Uri(quickLocal)
             };
             ApplySource(d, bmp);
         }
         catch { }
+    }
+
+    private static string? TryGetCachedLocalPath(string url)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            if (File.Exists(url)) return url;
+            var filePath = ResolveCacheFilePath(url);
+            return File.Exists(filePath) && new FileInfo(filePath).Length > 64 ? filePath : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string ResolveCacheFilePath(string url)
+    {
+        var cacheDir = Path.Combine(
+            string.IsNullOrEmpty(AppPaths.DataDir) ? Path.GetTempPath() : AppPaths.DataDir,
+            "imgcache");
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant()[..24];
+        var ext = url.Contains(".webp", StringComparison.OrdinalIgnoreCase) ? ".webp"
+            : url.Contains(".png", StringComparison.OrdinalIgnoreCase) ? ".png"
+            : url.Contains(".gif", StringComparison.OrdinalIgnoreCase) ? ".gif"
+            : ".jpg";
+        return Path.Combine(cacheDir, hash + ext);
     }
 
     private static void ApplySource(DependencyObject d, ImageSource? src)
@@ -125,27 +166,31 @@ public static class WinUiImageCache
         if (string.IsNullOrWhiteSpace(url)) return null;
         if (File.Exists(url)) return url;
 
-        var cacheDir = Path.Combine(
-            string.IsNullOrEmpty(AppPaths.DataDir) ? Path.GetTempPath() : AppPaths.DataDir,
-            "imgcache");
-        Directory.CreateDirectory(cacheDir);
-
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant()[..24];
-        var ext = url.Contains(".webp", StringComparison.OrdinalIgnoreCase) ? ".webp"
-            : url.Contains(".png", StringComparison.OrdinalIgnoreCase) ? ".png"
-            : url.Contains(".gif", StringComparison.OrdinalIgnoreCase) ? ".gif"
-            : ".jpg";
-        var filePath = Path.Combine(cacheDir, hash + ext);
-        if (File.Exists(filePath) && new FileInfo(filePath).Length > 64) return filePath;
+        var filePath = ResolveCacheFilePath(url);
+        var cacheDir = Path.GetDirectoryName(filePath)!;
+        try { Directory.CreateDirectory(cacheDir); } catch { }
+        try
+        {
+            if (File.Exists(filePath) && new FileInfo(filePath).Length > 64) return filePath;
+        }
+        catch { }
 
         var task = InFlight.GetOrAdd(url, _ => DownloadToCacheAsync(url, filePath));
-        try { return await task; }
-        finally { InFlight.TryRemove(url, out _); }
+        try
+        {
+            return await task;
+        }
+        finally
+        {
+            // 按精确 (key, task) 对移除，绝不误删其他并发调用者新创建的在飞任务
+            InFlight.TryRemove(new KeyValuePair<string, Task<string?>>(url, task));
+        }
     }
 
     private static async Task<string?> DownloadToCacheAsync(string url, string filePath)
     {
         await Gate.WaitAsync().ConfigureAwait(false);
+        var tmp = AtomicFile.BuildTempPath(filePath);
         try
         {
             if (File.Exists(filePath) && new FileInfo(filePath).Length > 64) return filePath;
@@ -153,13 +198,53 @@ public static class WinUiImageCache
             if (!resp.IsSuccessStatusCode) return null;
             var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
             if (bytes.Length < 32) return null;
-            var tmp = filePath + ".tmp";
             await File.WriteAllBytesAsync(tmp, bytes).ConfigureAwait(false);
             File.Move(tmp, filePath, overwrite: true);
+            MaybePruneDiskCacheInBackground(Path.GetDirectoryName(filePath)!);
             return filePath;
         }
         catch { return null; }
-        finally { Gate.Release(); }
+        finally
+        {
+            AtomicFile.TryDelete(tmp);
+            Gate.Release();
+        }
+    }
+
+    private static void MaybePruneDiskCacheInBackground(string cacheDir)
+    {
+        var now = Environment.TickCount64;
+        var prev = Interlocked.Read(ref _lastPruneTicks);
+        if (now - prev < 10 * 60 * 1000) return;
+        if (Interlocked.CompareExchange(ref _lastPruneTicks, now, prev) != prev) return;
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var di = new DirectoryInfo(cacheDir);
+                if (!di.Exists) return;
+                var files = di.GetFiles("*", SearchOption.TopDirectoryOnly);
+                long total = 0;
+                foreach (var f in files) total += f.Length;
+                if (total <= MaxDiskCacheBytes) return;
+
+                Array.Sort(files, (a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+                var target = (long)(MaxDiskCacheBytes * 0.8);
+                foreach (var f in files)
+                {
+                    if (total <= target) break;
+                    try
+                    {
+                        var len = f.Length;
+                        f.Delete();
+                        total -= len;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        });
     }
 
     public static async Task<(bool ok, string? savedPath, string? err)> SaveImageToPicturesAsync(string? url, string prefix = "BiliTouch")

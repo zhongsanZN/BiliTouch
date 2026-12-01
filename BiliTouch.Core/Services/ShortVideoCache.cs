@@ -107,16 +107,19 @@ public static class ShortVideoCache
     /// </summary>
     private const string FormatVersion = "v6";
 
-    /// <summary>缓存键: 同一视频的不同清晰度是两份文件(切清晰度要重新合)</summary>
-    private static string KeyOf(string bvid, int qn, AudioQuality audio) => $"{FormatVersion}_{bvid}_{qn}_{(int)audio}";
+    /// <summary>缓存键: 同一视频的不同分P(cid)与清晰度是独立文件</summary>
+    private static string KeyOf(string bvid, long cid, int qn, AudioQuality audio) =>
+        cid > 0
+            ? $"{FormatVersion}_{bvid}_{cid}_{qn}_{(int)audio}"
+            : $"{FormatVersion}_{bvid}_{qn}_{(int)audio}";
 
     /// <summary>取已合流好的本地文件; 没有(或在写入中)返回 null</summary>
-    public static string? TryGet(string bvid, int qn, AudioQuality audio = AudioQuality.Auto)
+    public static string? TryGet(string bvid, int qn, AudioQuality audio = AudioQuality.Auto, long cid = 0)
     {
         try
         {
             if (string.IsNullOrEmpty(bvid) || qn <= 0) return null;
-            var path = Path.Combine(Dir, KeyOf(bvid, qn, audio) + ".mp4");
+            var path = Path.Combine(Dir, KeyOf(bvid, cid, qn, audio) + ".mp4");
             if (!File.Exists(path)) return null;
             // 长度为 0 的一律当没有: 合流是"先写 .tmp 再改名", 正常不会出现这种文件,
             // 出现就说明被外力打断了, 宁可重下也不要拿它去喂播放器
@@ -144,19 +147,24 @@ public static class ShortVideoCache
     /// </summary>
     /// <param name="progress">下载进度 0~1(按"已下字节 / 按码率估算的总字节"算, 估算有偏差,
     /// 所以到 1 之后还可能要等合流那一下 —— 那步是纯拷贝, 很快)</param>
-    public static async Task<PrepareResult> PrepareAsync(string bvid, int qn, DashStreams spec,
+    public static Task<PrepareResult> PrepareAsync(string bvid, int qn, DashStreams spec,
+        CancellationToken ct, IProgress<double>? progress = null)
+        => PrepareAsync(bvid, 0, qn, spec, ct, progress);
+
+    public static async Task<PrepareResult> PrepareAsync(string bvid, long cid, int qn, DashStreams spec,
         CancellationToken ct, IProgress<double>? progress = null)
     {
         if (!WorthCaching(spec)) return new PrepareResult(null, false);
 
-        var key = KeyOf(bvid, qn, spec.SelectedAudioQuality);
+        var key = KeyOf(bvid, cid, qn, spec.SelectedAudioQuality);
         var final = Path.Combine(Dir, key + ".mp4");
-        var vPart = Path.Combine(Dir, key + ".v.part");
-        var aPart = Path.Combine(Dir, key + ".a.part");
+        // 每次调用使用唯一临时前缀，彻底避免取消/重入并发读写同一 .v.part/.a.part 互相踩踏或误删
+        var nonce = Guid.NewGuid().ToString("N")[..8];
+        var vPart = Path.Combine(Dir, $"{key}.{nonce}.v.part");
+        var aPart = Path.Combine(Dir, $"{key}.{nonce}.a.part");
 
-        // 已经有就直接用(含"上一次任务刚写完但播放器还没用上"的情况) ——
-        // 不先查一次的话, 每次 Prepare 都会白下几十兆再白合一遍
-        var existing = TryGet(bvid, qn, spec.SelectedAudioQuality);
+        // 已经有就直接用(含"上一次任务刚写完但播放器还没用上"的情况)
+        var existing = TryGet(bvid, qn, spec.SelectedAudioQuality, cid);
         if (existing != null)
         {
             progress?.Report(1);
@@ -213,7 +221,6 @@ public static class ShortVideoCache
         {
             TryDelete(vPart);
             TryDelete(aPart);
-            TryDelete(final + ".tmp");
             Prune();
         }
     }
@@ -286,9 +293,9 @@ public static class ShortVideoCache
             foreach (var f in kept)
             {
                 if (count <= MaxFiles && total <= MaxTotalBytes) break;
+                if (!TryDelete(f.FullName)) continue;
                 total -= f.Length;
                 count--;
-                TryDelete(f.FullName);
             }
         }
         catch

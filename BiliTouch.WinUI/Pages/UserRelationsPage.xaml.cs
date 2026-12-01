@@ -10,17 +10,24 @@ public sealed partial class UserRelationsPage : Page
 {
     private readonly long _mid;
     private readonly bool _followers;
+    private bool _loadedOnce;
 
     public UserRelationsPage(long mid, bool showFollowers)
     {
         InitializeComponent();
         _mid = mid;
         _followers = showFollowers;
-        Loaded += (_, _) => _ = LoadAsync();
+        Loaded += (_, _) =>
+        {
+            if (_loadedOnce) return;
+            _loadedOnce = true;
+            _ = LoadAsync();
+        };
     }
 
     private async Task LoadAsync()
     {
+        UsersStack.Children.Clear();
         LoadingRing.IsActive = true;
         try
         {

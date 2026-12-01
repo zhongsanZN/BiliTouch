@@ -81,6 +81,8 @@ public sealed class SkinGlyphControl : Grid
 
         Loaded += (_, _) =>
         {
+            WinUiThemeManager.SkinChanged -= Refresh;
+            WinUiThemeManager.ThemeChanged -= Refresh;
             WinUiThemeManager.SkinChanged += Refresh;
             WinUiThemeManager.ThemeChanged += Refresh;
             Refresh();
@@ -99,6 +101,7 @@ public sealed class SkinGlyphControl : Grid
 
     public void Refresh()
     {
+        if (!IsLoaded && XamlRoot == null) return;
         var active = WinUiThemeManager.IsPhantomBlade;
         if (_fallback != null)
             _fallback.Visibility = active ? Visibility.Collapsed : Visibility.Visible;

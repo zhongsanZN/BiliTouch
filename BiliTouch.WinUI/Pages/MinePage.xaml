@@ -208,7 +208,8 @@
 
                         <ItemsRepeater x:Name="MyVideosRepeater"
                                        Margin="-8,0,-8,0"
-                                       ElementPrepared="OnMyVideoElementPrepared">
+                                       ElementPrepared="OnMyVideoElementPrepared"
+                                       ElementClearing="OnMyVideoElementClearing">
                             <ItemsRepeater.Layout>
                                 <UniformGridLayout x:Name="MyVideosLayout"
                                                    Orientation="Horizontal"

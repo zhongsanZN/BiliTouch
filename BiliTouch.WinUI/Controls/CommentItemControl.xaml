@@ -141,6 +141,16 @@
                                    Foreground="{StaticResource BiliTextTertiaryBrush}" />
                     </Button>
 
+                    <Border x:Name="UpLikedBadge"
+                            Visibility="Collapsed"
+                            CornerRadius="3"
+                            Padding="5,1"
+                            Margin="8,0,0,0"
+                            Background="{StaticResource BiliAccentSoftFillBrush}"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="UP主觉得很赞" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource BiliAccentTextBrush}" />
+                    </Border>
+
                     <TextBlock x:Name="LocationText"
                                FontSize="11"
                                Margin="10,1,0,0"

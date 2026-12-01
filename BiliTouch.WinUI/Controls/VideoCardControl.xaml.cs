@@ -300,15 +300,23 @@ public sealed partial class VideoCardControl : UserControl
         var miDownloadCover = new MenuFlyoutItem { Text = "下载封面到本地", Icon = new FontIcon { Glyph = "\uE896" } };
         miDownloadCover.Click += async (_, _) =>
         {
-            if (string.IsNullOrWhiteSpace(item.Cover)) return;
-            var cached = await WinUiImageCache.EnsureCachedAsync(WinUiImageCache.NormalizeBiliImageUrl(item.Cover, 0));
-            if (cached == null) { AppShell.ShowToast("封面下载失败"); return; }
-            var destDir = AppPaths.DownloadDir;
-            Directory.CreateDirectory(destDir);
-            var ext = Path.GetExtension(cached);
-            var file = Path.Combine(destDir, $"cover_{item.Bvid}_{DateTime.Now:yyyyMMddHHmmss}{ext}");
-            File.Copy(cached, file, overwrite: true);
-            AppShell.ShowToast($"封面已保存至 {Path.GetFileName(file)}");
+            try
+            {
+                if (string.IsNullOrWhiteSpace(item.Cover)) return;
+                var cached = await WinUiImageCache.EnsureCachedAsync(WinUiImageCache.NormalizeBiliImageUrl(item.Cover, 0));
+                if (cached == null) { AppShell.ShowToast("封面下载失败"); return; }
+                var destDir = AppPaths.DownloadDir;
+                Directory.CreateDirectory(destDir);
+                var ext = Path.GetExtension(cached);
+                var file = Path.Combine(destDir, $"cover_{item.Bvid}_{DateTime.Now:yyyyMMddHHmmss}{ext}");
+                File.Copy(cached, file, overwrite: true);
+                AppShell.ShowToast($"封面已保存至 {Path.GetFileName(file)}");
+            }
+            catch (Exception ex)
+            {
+                CoreHost.ReportError(ex);
+                AppShell.ShowToast($"封面保存失败：{ex.Message}");
+            }
         };
         flyout.Items.Add(miDownloadCover);
 

@@ -81,6 +81,9 @@ public sealed class CdnService
     private DateTime _cachedAt = DateTime.MinValue;
     private string? _failedManualId;
     private DateTime _failedManualUntil = DateTime.MinValue;
+    private string? _verifiedManualId;
+    private DateTime _verifiedManualAt = DateTime.MinValue;
+    private int _manualProbing;
     private string? _lastReport;
 
     /// <summary>最近一轮测速冠军的吞吐(字节/秒); 没测过为 0。给 BufferPolicy 自动档用</summary>
@@ -142,8 +145,11 @@ public sealed class CdnService
         {
             _cachedBestHost = null;
             _cachedAt = DateTime.MinValue;
+            _failedManualId = null;
+            _failedManualUntil = DateTime.MinValue;
+            _verifiedManualId = null;
+            _verifiedManualAt = DateTime.MinValue;
             // 吞吐也一起作废: BufferPolicy 会据此回落 1000 兜底, 与"没测过"同义。
-            // (设置页改线路模式后旧吞吐属于另一条线路的排名, 留着会误导自动档。)
             _lastMeasuredBytesPerSecond = 0;
         }
     }
@@ -192,20 +198,45 @@ public sealed class CdnService
                 if (manualUrl != null)
                 {
                     var capturedTarget = target!;
-                    _ = Task.Run(async () =>
+                    bool needProbe;
+                    lock (_gate)
                     {
-                        var (ok, _, _) = await ProbeAsync(manualUrl!).ConfigureAwait(false);
-                        if (ok) return;
-                        // 指定的这家拉不动(实测个别 CDN 会 403): 标记熔断窗口并预热测速,
-                        // 让下一条视频真正改走最快线路。
-                        lock (_gate)
+                        needProbe = !string.Equals(_verifiedManualId, capturedTarget.Id, StringComparison.Ordinal)
+                            || (DateTime.UtcNow - _verifiedManualAt) > TimeSpan.FromMinutes(3);
+                    }
+                    if (needProbe && Interlocked.CompareExchange(ref _manualProbing, 1, 0) == 0)
+                    {
+                        _ = Task.Run(async () =>
                         {
-                            _failedManualId = capturedTarget.Id;
-                            _failedManualUntil = DateTime.UtcNow + TimeSpan.FromMinutes(5);
-                            _lastReport = $"{DateTime.Now:HH:mm:ss} 指定的 {capturedTarget.Name} 不可用, 下一条起将自动改用最快线路";
-                        }
-                        WarmUpInBackground(pool);
-                    });
+                            try
+                            {
+                                var (ok, _, _) = await ProbeAsync(manualUrl!).ConfigureAwait(false);
+                                if (ok)
+                                {
+                                    lock (_gate)
+                                    {
+                                        _verifiedManualId = capturedTarget.Id;
+                                        _verifiedManualAt = DateTime.UtcNow;
+                                    }
+                                    return;
+                                }
+                                // 指定的这家拉不动(实测个别 CDN 会 403): 标记熔断窗口并预热测速,
+                                // 让下一条视频与音轨同步改走最快线路。
+                                lock (_gate)
+                                {
+                                    _failedManualId = capturedTarget.Id;
+                                    _failedManualUntil = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+                                    _verifiedManualId = null;
+                                    _lastReport = $"{DateTime.Now:HH:mm:ss} 指定的 {capturedTarget.Name} 不可用, 下一条起将自动改用最快线路";
+                                }
+                                WarmUpInBackground(pool);
+                            }
+                            finally
+                            {
+                                Interlocked.Exchange(ref _manualProbing, 0);
+                            }
+                        });
+                    }
                     return Task.FromResult(manualUrl);
                 }
             }
@@ -235,15 +266,31 @@ public sealed class CdnService
         if (settings.CdnMode == CdnSelectMode.Manual)
         {
             var target = CdnOption.ById(settings.CdnManualId);
-            var manualUrl = target == null ? null : TryBuildSwapped(pool, target.Host);
-            if (manualUrl != null) return manualUrl;
+            bool manualFailed;
+            lock (_gate)
+            {
+                manualFailed = target != null &&
+                    string.Equals(_failedManualId, target.Id, StringComparison.Ordinal) &&
+                    DateTime.UtcNow < _failedManualUntil;
+            }
+            if (!manualFailed)
+            {
+                var manualUrl = target == null ? null : TryBuildSwapped(pool, target.Host);
+                if (manualUrl != null) return manualUrl;
+            }
         }
 
-        // 自动: 用视频那次测速的赢家, 没测过就用兜底 CDN
-        var cached = CachedBest;
-        if (cached != null)
+        // 自动: 直接复用 _cachedBestHost（包含非预设列表的服务端原主机），确保音视频同源
+        string? cachedHost;
+        lock (_gate)
         {
-            var swapped = TryBuildSwapped(pool, cached.Host);
+            cachedHost = (_cachedBestHost != null && DateTime.UtcNow - _cachedAt <= CacheTtl)
+                ? _cachedBestHost
+                : null;
+        }
+        if (cachedHost != null)
+        {
+            var swapped = TryBuildSwapped(pool, cachedHost);
             if (swapped != null) return swapped;
         }
         return pool[0];

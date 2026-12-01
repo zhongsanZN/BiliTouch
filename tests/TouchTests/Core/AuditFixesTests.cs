@@ -711,7 +711,7 @@ internal static class AuditFixesTests
         fragsObj.GetType().GetMethod("Add")!.Invoke(fragsObj, new[] { frag });
 
         var buildStbl = remuxerType.GetMethod("BuildStbl", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var stbl = (byte[])buildStbl.Invoke(null, new object[] { track, 1024L })!;
+        var stbl = (byte[])buildStbl.Invoke(null, new object[] { track, 1024L, false })!;
 
         // 在 stbl 字节流里查找 "ctts" box
         var cttsIdx = -1;

@@ -232,14 +232,15 @@ public partial class ApiClient
     public async Task<(bool ok, string? err, List<EmotePackage> packages)> GetReplyEmotePanelAsync(
         string business = "reply", bool forceRefresh = false)
     {
-        var accountKey = SessionManager.Instance.Current.DedeUserID ?? "";
+        var biz = string.IsNullOrEmpty(business) ? "reply" : business;
+        var cacheKey = (SessionManager.Instance.Current.DedeUserID ?? "") + "|" + biz;
         lock (_emoteCacheGate)
         {
-            if (!forceRefresh && _cachedEmotePackages != null && _emoteCacheAccountKey == accountKey)
+            if (!forceRefresh && _cachedEmotePackages != null && _emoteCacheKey == cacheKey)
                 return (true, null, _cachedEmotePackages);
         }
 
-        var ps = new Dictionary<string, string> { ["business"] = business };
+        var ps = new Dictionary<string, string> { ["business"] = biz };
         var (code, msg, data) = await GetJsonAsync(
             "https://api.bilibili.com/x/emote/user/panel/web", ps,
             sign: false, referer: "https://www.bilibili.com/");
@@ -260,7 +261,7 @@ public partial class ApiClient
             // 未登录或账号接口返回空列表时，回退拉取公开基础包（1=小黄脸、4=颜文字），确保表情与颜文字面板始终完整可用
             var fallback = await GetJsonAsync(
                 "https://api.bilibili.com/x/emote/package",
-                new Dictionary<string, string> { ["business"] = business, ["ids"] = "1,4" },
+                new Dictionary<string, string> { ["business"] = biz, ["ids"] = "1,4" },
                 sign: false, referer: "https://www.bilibili.com/");
             if (fallback.code == 0 && fallback.data != null)
             {
@@ -271,7 +272,7 @@ public partial class ApiClient
         {
             _cachedEmotePackages = packages;
             _cachedEmoteLookup = lookup;
-            _emoteCacheAccountKey = accountKey;
+            _emoteCacheKey = cacheKey;
         }
         return (true, null, packages);
     }
@@ -381,12 +382,13 @@ public partial class ApiClient
     public void PopulateKnownEmotes(CommentItem? item)
     {
         if (item == null || string.IsNullOrEmpty(item.Content)) return;
+        // _cachedEmoteLookup 赋值后永不原地修改，锁内取不可变引用即可（O(1) 零分配）
         Dictionary<string, CommentEmote> snapshot;
         lock (_emoteCacheGate)
         {
-            if (_cachedEmoteLookup.Count == 0) return;
-            snapshot = new Dictionary<string, CommentEmote>(_cachedEmoteLookup, StringComparer.Ordinal);
+            snapshot = _cachedEmoteLookup;
         }
+        if (snapshot.Count == 0) return;
 
         var idx = 0;
         while (idx < item.Content.Length)
@@ -395,6 +397,9 @@ public partial class ApiClient
             if (open < 0) break;
             var close = item.Content.IndexOf(']', open + 1);
             if (close < 0) break;
+            // 若在 ']' 之前又遇到嵌套 '['（如 "[foo [大笑]"），从内层 '[' 起匹配
+            var innerOpen = item.Content.LastIndexOf('[', close - 1, close - open);
+            if (innerOpen > open) open = innerOpen;
             var token = item.Content[open..(close + 1)];
             if (!item.Emotes.ContainsKey(token) && snapshot.TryGetValue(token, out var emote))
                 item.Emotes[token] = emote;
@@ -715,12 +720,13 @@ public partial class ApiClient
             //   实测(data.top.upper.rpid=315658667873 在 replies 里搜不到)。
             //   ★ 放在 replies **之前**: 置顶本来就该排在最前面。
             //   ★ 两个都可能有值, 但语义上只应展示一条置顶, 所以 upper 优先、admin 兜底。
+            var prioritizeHot = mode != 2;
             if (after == null && data.Value.TryGetProperty("top", out var top) && top.ValueKind == JsonValueKind.Object)
             {
                 var topEl = TryObject(top, "upper") ?? TryObject(top, "admin");
                 if (topEl != null)
                 {
-                    var pinned = ParseComment(topEl.Value, withReplies: true, upperMid: upperMid);
+                    var pinned = ParseCommentCore(topEl.Value, withReplies: true, upperMid: upperMid, prioritizeHot: prioritizeHot);
                     pinned.IsPinned = true;
                     result.Add(pinned);
                 }
@@ -731,7 +737,7 @@ public partial class ApiClient
                 foreach (var e in arr.EnumerateArray())
                 {
                     if (e.ValueKind != JsonValueKind.Object) continue;
-                    result.Add(ParseComment(e, withReplies: true, upperMid: upperMid));
+                    result.Add(ParseCommentCore(e, withReplies: true, upperMid: upperMid, prioritizeHot: prioritizeHot));
                 }
             }
         }
@@ -809,6 +815,9 @@ public partial class ApiClient
     /// <param name="upperMid">本稿件 UP 主的 mid; 评论者 mid 与它相同就打 [UP] 标。
     /// 0 = 调用方拿不到(或不是从"稿件维度"取的), 此时谁都不打标。</param>
     private static CommentItem ParseComment(JsonElement e, bool withReplies, long upperMid = 0)
+        => ParseCommentCore(e, withReplies, upperMid, prioritizeHot: true);
+
+    private static CommentItem ParseCommentCore(JsonElement e, bool withReplies, long upperMid, bool prioritizeHot)
     {
         // 当前登录用户对这条评论的操作: 1 = 已赞(0 = 无)。未登录时恒为 0。
         // 2 = 已踩: 只在服务端确实会下发这个值时才成立, 见 CommentItem.IsDisliked 的说明。
@@ -842,6 +851,13 @@ public partial class ApiClient
 
         // UP 标: 评论者就是本稿件 UP 主本人
         item.IsUp = upperMid > 0 && item.Mid == upperMid;
+
+        // UP 主互动标记：up_action.like（UP主觉得很赞）/ up_action.reply（UP主回复了）
+        if (e.TryGetProperty("up_action", out var upAct) && upAct.ValueKind == JsonValueKind.Object)
+        {
+            item.IsUpLiked = upAct.TryGetProperty("like", out var ul) && ul.ValueKind == JsonValueKind.True;
+            item.HasUpReply = upAct.TryGetProperty("reply", out var ur) && ur.ValueKind == JsonValueKind.True;
+        }
 
         // IP 属地。接口给的是 `reply_control.location`, 形如 "IP属地：上海";
         // 它**本来就是带前缀的展示串**, 所以直接取用、不再自己拼"IP属地"。
@@ -919,16 +935,22 @@ public partial class ApiClient
             // 用户不点任何东西就能看见别人的回复内容
             if (e.TryGetProperty("replies", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
+                var parsedSubs = new List<CommentItem>();
                 foreach (var r in arr.EnumerateArray())
                 {
                     if (r.ValueKind != JsonValueKind.Object) continue;
-                    item.Replies.Add(ParseComment(r, withReplies: false, upperMid: upperMid));
+                    parsedSubs.Add(ParseCommentCore(r, withReplies: false, upperMid: upperMid, prioritizeHot: prioritizeHot));
                 }
+                var orderedSubs = prioritizeHot && parsedSubs.Count > 1
+                    ? CommentItem.OrderRepliesByHotPriority(parsedSubs)
+                    : parsedSubs;
+                foreach (var sub in orderedSubs)
+                    item.Replies.Add(sub);
             }
             // 服务端有时返回的 rcount 比实际内联的还少, 兜一下, 否则"展开"按钮会一直挂着
             if (item.ReplyCount < item.Replies.Count) item.ReplyCount = item.Replies.Count;
-            // 列表页方框只展示短预览; 详情页仍然用 Replies 看全部(见 PreviewReplies 的说明)
-            item.SyncPreviewReplies();
+            // 列表页方框按热门推送优先级展示短预览; 详情页仍然用 Replies 看全部
+            item.SyncPreviewReplies(prioritizeHot: prioritizeHot);
         }
 
         return item;

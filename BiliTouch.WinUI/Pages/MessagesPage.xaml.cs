@@ -74,8 +74,20 @@ public sealed partial class MessagesPage : Page
         _syncingTabs = false;
 
         CoreMessageUnreadService.Instance.Changed += OnUnreadChanged;
+        CoreSvc.Session.AccountChanged += OnAccountChanged;
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
+    }
+
+    private void OnAccountChanged(object? sender, EventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            EnsureAccountFresh();
+            UpdateTabTitles();
+            if (Visibility == Visibility.Visible)
+                _ = EnsureChannelLoadedAsync(_activeTab, force: true);
+        });
     }
 
     private void OnPageLoaded(object sender, RoutedEventArgs e)
@@ -689,10 +701,13 @@ public sealed partial class MessagesPage : Page
 
     // ---- 通知频道：回复与@(reply+at 合并) / 收到的喜欢 / 新增粉丝 ----
 
+    private readonly int[] _channelLoadGen = new int[4];
+
     private async Task LoadNotificationsAsync(int tabIndex, bool loadMore)
     {
         var state = _channelStates[tabIndex];
         if (state.Loading && loadMore) return;
+        var myGen = ++_channelLoadGen[tabIndex];
         state.Loading = true;
         SetError(null);
 
@@ -727,6 +742,7 @@ public sealed partial class MessagesPage : Page
                 var results = await Task.WhenAll(
                     FetchNoticeAsync(state, "reply", loadMore),
                     FetchNoticeAsync(state, "at", loadMore));
+                if (myGen != _channelLoadGen[tabIndex]) return;
                 KeepNoticeCursor(state, "reply", results[0].items, results[0].more);
                 KeepNoticeCursor(state, "at", results[1].items, results[1].more);
                 nextMore = results[0].more || results[1].more;
@@ -740,12 +756,15 @@ public sealed partial class MessagesPage : Page
             {
                 var kind = tabIndex == 3 ? "fans" : "like";
                 var res = await FetchNoticeAsync(state, kind, loadMore);
+                if (myGen != _channelLoadGen[tabIndex]) return;
                 fetched = res.items;
                 nextMore = res.more;
                 KeepNoticeCursor(state, kind, fetched, nextMore);
                 if (loadMore && res.ok && kind == "fans") state.FansPage++;
                 if (!res.ok) err = res.error ?? "消息加载失败";
             }
+
+            if (myGen != _channelLoadGen[tabIndex]) return;
 
             if (!string.IsNullOrWhiteSpace(err))
                 SetError(err);
@@ -922,7 +941,8 @@ public sealed partial class MessagesPage : Page
 
     private async Task SendDraftAsync()
     {
-        if (_sending || _activeSession == null) return;
+        var session = _activeSession;
+        if (_sending || session == null) return;
         var txt = DraftBox.Text.Trim();
         if (string.IsNullOrEmpty(txt)) return;
 
@@ -930,16 +950,20 @@ public sealed partial class MessagesPage : Page
         BtnSend.IsEnabled = false;
         try
         {
-            var res = await CoreSvc.Api.SendMsgAsync(_activeSession.TalkerId, txt);
+            var res = await CoreSvc.Api.SendMsgAsync(session.TalkerId, txt);
             if (res.ok)
             {
-                DraftBox.Text = "";
-                var item = new MsgItem { IsMine = true, Text = txt, TimeText = DateTime.Now.ToString("HH:mm") };
-                _threadMessages.Add(item);
-                MessagesStack.Children.Add(BuildMessageBubble(item));
-                _activeSession.Preview = txt;
-                ThreadScroller.UpdateLayout();
-                ThreadScroller.ChangeView(null, ThreadScroller.ScrollableHeight, null);
+                session.Preview = txt;
+                // 仅当用户仍停留在该会话时追加气泡并清空草稿，避免发送途中切会话/返回引发 NRE 或串会话
+                if (ReferenceEquals(_activeSession, session))
+                {
+                    DraftBox.Text = "";
+                    var item = new MsgItem { IsMine = true, Text = txt, TimeText = DateTime.Now.ToString("HH:mm") };
+                    _threadMessages.Add(item);
+                    MessagesStack.Children.Add(BuildMessageBubble(item));
+                    ThreadScroller.UpdateLayout();
+                    ThreadScroller.ChangeView(null, ThreadScroller.ScrollableHeight, null);
+                }
             }
             else
             {

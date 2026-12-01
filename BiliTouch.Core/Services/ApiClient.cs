@@ -71,7 +71,8 @@ public partial class ApiClient
     /// <summary>当前可用令牌数（诊断/测试用）</summary>
     internal static double RateTokensAvailable => RateLimiter.AvailableTokens;
 
-    private (string img, string sub)? _wbiKeys;
+    private sealed record WbiKeyPair(string Img, string Sub);
+    private volatile WbiKeyPair? _wbiKeys;
     private readonly SemaphoreSlim _wbiGate = new(1, 1);
     private readonly SemaphoreSlim _writeReadyGate = new(1, 1);
     private string? _buvid3;
@@ -87,10 +88,15 @@ public partial class ApiClient
     private readonly object _emoteCacheGate = new();
     private List<EmotePackage>? _cachedEmotePackages;
     private Dictionary<string, CommentEmote> _cachedEmoteLookup = new(StringComparer.Ordinal);
-    private string? _emoteCacheAccountKey;
+    private string? _emoteCacheKey;
 
-    /// <summary>上一次 GetJsonAsync 解析 JSON 失败时的原始响应体(见 -2 分支)。</summary>
-    private string? _lastNonJsonBody;
+    /// <summary>上一次 GetJsonAsync 解析 JSON 失败时的原始响应体(AsyncLocal 按异步调用链隔离，防并发覆盖)。</summary>
+    private readonly AsyncLocal<string?> _lastNonJsonBodyLocal = new();
+    private string? _lastNonJsonBody
+    {
+        get => _lastNonJsonBodyLocal.Value;
+        set => _lastNonJsonBodyLocal.Value = value;
+    }
 
     public ApiClient()
     {
@@ -126,11 +132,15 @@ public partial class ApiClient
             SignParams(ps, mixin);
         }
 
-        var fullUrl = url + "?" + string.Join("&",
-            ps.Select(kv => $"{kv.Key}={Enc(kv.Value)}"));
+        // 仅 WBI 签名请求需要过滤 !'()*（WBI 规范）；非 WBI 请求用标准 Uri.EscapeDataString 避免破坏含引号/括号的搜索词与翻页 JSON 游标
+        var fullUrl = ps.Count == 0
+            ? url
+            : url + "?" + string.Join("&",
+                ps.Select(kv => $"{kv.Key}={(sign ? Enc(kv.Value) : Uri.EscapeDataString(kv.Value))}"));
 
         // 在 try 外声明: JSON 解析失败时 catch 里要靠它判断是不是 HTML 风控页
         string text = "";
+        _lastNonJsonBody = null;
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, fullUrl);
@@ -153,16 +163,14 @@ public partial class ApiClient
             using (var doc = JsonDocument.Parse(text))
             {
                 var root = doc.RootElement;
-                code = root.TryGetProperty("code", out var c) ? c.GetInt32() : -999;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    _lastNonJsonBody = text;
+                    return (-2, "响应格式异常", null);
+                }
+                code = root.TryGetProperty("code", out var c) && c.TryGetInt32(out var parsedCode) ? parsedCode : -999;
                 msg = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
                     ? m.GetString() : null;
-                // Clone: 脱离 JsonDocument 生命周期, 否则返回的是悬空引用
-                //
-                // ★ payloadKey: 绝大多数接口把载荷放在根级 "data" 下, 但 **PGC 那套不是** ——
-                //   pgc/view/web/season 直接把内容放在根级 "result" 下, 压根没有 "data"。
-                //   对它照常取 "data" 会拿到 null, 而接口明明返回 code=0 / message=success,
-                //   表现就是"明明调通了却说什么都没拿到", 极难往接口本身头上想。
-                //   调用方按接口的形状传 "result" 即可(见 GetBangumiDetailAsync)。
                 data = root.TryGetProperty(payloadKey, out var d) &&
                        d.ValueKind != JsonValueKind.Null ? d.Clone() : null;
             }
@@ -250,7 +258,7 @@ public partial class ApiClient
         }
         if (keys == null) return null;
 
-        var combined = keys.Value.img + keys.Value.sub;
+        var combined = keys.Img + keys.Sub;
         var mixin = new StringBuilder(32);
         foreach (var i in MixinKeyEncTab)
         {
@@ -268,9 +276,10 @@ public partial class ApiClient
             // 注意: nav 接口未登录时返回 -101, 但 data 里仍带有 wbi 密钥, 不能判 code==0
             var (_, _, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/web-interface/nav", null).ConfigureAwait(false);
-            if (data == null) return;
+            if (data == null || data.Value.ValueKind != JsonValueKind.Object) return;
 
             if (data.Value.TryGetProperty("wbi_img", out var wi) &&
+                wi.ValueKind == JsonValueKind.Object &&
                 wi.TryGetProperty("img_url", out var iu) &&
                 wi.TryGetProperty("sub_url", out var su) &&
                 iu.ValueKind == JsonValueKind.String &&
@@ -278,7 +287,7 @@ public partial class ApiClient
             {
                 var img = NameOnly(iu.GetString()!);
                 var sub = NameOnly(su.GetString()!);
-                if (img.Length > 0 && sub.Length > 0) _wbiKeys = (img, sub);
+                if (img.Length > 0 && sub.Length > 0) _wbiKeys = new WbiKeyPair(img, sub);
             }
         }
         catch
@@ -447,8 +456,17 @@ public partial class ApiClient
     /// </summary>
     public void ResetBuvidCache()
     {
-        _buvid3 = null;
-        _buvid4 = null;
+        _buvidGate.Wait();
+        try
+        {
+            _buvid3 = null;
+            _buvid4 = null;
+            _writeReady = false;
+        }
+        finally
+        {
+            _buvidGate.Release();
+        }
     }
 
     /// <summary>
@@ -527,18 +545,15 @@ public partial class ApiClient
             //     Cookie 需要 buvid3 / buvid4 / b_nut
             //   payload 里的编号字段服务端只校验存在性, 用公开常量即可。
             // ★ 不需要登录态, 失败/无响应都不影响主流程。
+            if (string.IsNullOrEmpty(_buvid3)) return; // 尚无指纹（例如启动断网）时不置 _writeReady，待网络恢复后再激活
+
             try
             {
-                if (string.IsNullOrEmpty(_buvid3)) return;
-
                 var cookie = "buvid3=" + _buvid3;
                 if (!string.IsNullOrEmpty(_buvid4)) cookie += "; buvid4=" + _buvid4;
                 var bNut = SessionManager.Instance.Current.BNut;
                 if (!string.IsNullOrEmpty(bNut)) cookie += "; b_nut=" + bNut;
 
-                // payload: 设备特征。分辨率用真实屏幕, 其余用公开常量(服务端只验存在性)。
-                //   ★ 用 WinForms 的 Screen 而不是 WPF 的 SystemParameters: ApiClient 不依赖 WPF,
-                //     而这是一个可能在非 UI 线程上跑的 Service(探针/后台任务都直接调它)。
                 var res = ScreenRes();
                 var payload = "{\"3064\":1,\"5062\":\"" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                     + "\",\"03bf\":\"https%3A%2F%2Fwww.bilibili.com%2F\",\"39c8\":\"333.1007.fp.risk\""
@@ -554,16 +569,12 @@ public partial class ApiClient
                 {
                     ["payload"] = payload
                 });
-                using var _ = await SendThrottledAsync(req).ConfigureAwait(false);
+                using var resp = await SendThrottledAsync(req).ConfigureAwait(false);
+                if (resp != null) _writeReady = true;
             }
             catch
             {
-                // 预热失败不阻塞: 见方法注释
-            }
-            finally
-            {
-                // 完成一次尝试后再置位: 既保证并发写入等待首次激活完成, 又避免失败时反复重试
-                _writeReady = true;
+                // 预热失败不阻塞，也不永久置 _writeReady，后续恢复网络后可自动补激活
             }
         }
         finally

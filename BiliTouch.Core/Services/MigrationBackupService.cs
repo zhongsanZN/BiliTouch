@@ -97,7 +97,8 @@ public static class MigrationBackupService
                         sourceVersion: prevHint,
                         targetVersion: currentVersionText,
                         isPreMigration: true,
-                        customPrefix: "pre-0.4.0");
+                        customPrefix: "pre-0.4.0",
+                        flushCurrentSettings: false);
                     if (createdBackup != null)
                         state.Pre040BackupId = createdBackup.BackupId;
                 }
@@ -143,10 +144,18 @@ public static class MigrationBackupService
         string sourceVersion,
         string targetVersion = "",
         bool isPreMigration = false,
-        string? customPrefix = null)
+        string? customPrefix = null,
+        bool flushCurrentSettings = true)
     {
         if (string.IsNullOrWhiteSpace(AppPaths.DataDir) || !Directory.Exists(AppPaths.DataDir))
             return null;
+
+        // 备份前先刷盘（仅限非启动早期预迁移场景，避免在 Settings.Load 前把默认值写覆盖旧配置）
+        if (flushCurrentSettings)
+        {
+            try { SettingsStore.Instance.Flush(); } catch { }
+            try { DynamicSeenStore.Flush(); } catch { }
+        }
 
         var files = EnumerateUserDataFiles().ToList();
         var prefix = string.IsNullOrWhiteSpace(customPrefix)
@@ -249,7 +258,10 @@ public static class MigrationBackupService
         return ListBackups().FirstOrDefault(b => b.IsPreMigrationBackup);
     }
 
-    public static (bool ok, int restoredFiles, string message) RestoreBackup(string backupId, string currentVersionText)
+    public static (bool ok, int restoredFiles, string message) RestoreBackup(
+        string backupId,
+        string currentVersionText,
+        bool createSafetyBackup = true)
     {
         if (string.IsNullOrWhiteSpace(backupId))
             return (false, 0, "未指定要还原的备份快照");
@@ -260,23 +272,25 @@ public static class MigrationBackupService
 
         try
         {
-            // 还原前先自动留存一份安全快照，保证永不可逆丢失
-            CreateBackup($"还原 {backupId} 前自动保护", currentVersionText, "", isPreMigration: false, customPrefix: "pre-restore");
+            // 还原前先自动留存一份安全快照，保证永不可逆丢失（若调用方刚建过 pre-rollback 保护快照则可跳过重复创建）
+            if (createSafetyBackup)
+                CreateBackup($"还原 {backupId} 前自动保护", currentVersionText, "", isPreMigration: false, customPrefix: "pre-restore");
 
             var restored = 0;
-            foreach (var src in Directory.GetFiles(backupDir, "*.json"))
+            SettingsStore.Instance.ExecuteWithDiskLock(() =>
             {
-                var name = Path.GetFileName(src);
-                if (name.Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase)
-                    || name.Equals(StateFileName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var dst = Path.Combine(AppPaths.DataDir, name);
-                var bytes = File.ReadAllBytes(src);
-                var tmp = dst + ".restore.tmp";
-                File.WriteAllBytes(tmp, bytes);
-                File.Move(tmp, dst, overwrite: true);
-                restored++;
-            }
+                foreach (var src in Directory.GetFiles(backupDir, "*.json"))
+                {
+                    var name = Path.GetFileName(src);
+                    if (name.Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase)
+                        || name.Equals(StateFileName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var dst = Path.Combine(AppPaths.DataDir, name);
+                    var bytes = File.ReadAllBytes(src);
+                    AtomicFile.WriteAllBytes(dst, bytes);
+                    restored++;
+                }
+            }, discardPendingWrite: true);
 
             return restored > 0
                 ? (true, restored, $"已还原 {restored} 个配置文件（原状态已另存为保护备份）")
@@ -326,11 +340,5 @@ public static class MigrationBackupService
     }
 
     private static Version ParseVersionOrDefault(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return new Version(0, 0, 0);
-        var clean = raw.Trim().TrimStart('v', 'V');
-        var dash = clean.IndexOf('-');
-        if (dash >= 0) clean = clean[..dash];
-        return Version.TryParse(clean, out var v) ? v : new Version(0, 0, 0);
-    }
+        => CoreUpdateService.TryParseSemVer(raw, out var v, out _) ? v : new Version(0, 0, 0);
 }

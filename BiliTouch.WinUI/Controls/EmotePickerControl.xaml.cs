@@ -28,7 +28,11 @@ public sealed partial class EmotePickerControl : UserControl
     public EmotePickerControl()
     {
         InitializeComponent();
-        CoreSvc.Session.AccountChanged += OnAccountChanged;
+        Loaded += (_, _) =>
+        {
+            CoreSvc.Session.AccountChanged -= OnAccountChanged;
+            CoreSvc.Session.AccountChanged += OnAccountChanged;
+        };
         Unloaded += (_, _) => CoreSvc.Session.AccountChanged -= OnAccountChanged;
     }
 

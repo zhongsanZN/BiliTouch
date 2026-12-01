@@ -13,13 +13,19 @@ public sealed partial class BangumiPage : Page
     private readonly long _seasonId;
     private readonly long _epId;
     private BangumiDetail? _detail;
+    private bool _loadedOnce;
 
     public BangumiPage(long seasonId, long epId = 0)
     {
         InitializeComponent();
         _seasonId = seasonId;
         _epId = epId;
-        Loaded += (_, _) => _ = LoadAsync();
+        Loaded += (_, _) =>
+        {
+            if (_loadedOnce) return;
+            _loadedOnce = true;
+            _ = LoadAsync();
+        };
     }
 
     private async Task LoadAsync()
@@ -57,7 +63,7 @@ public sealed partial class BangumiPage : Page
                         Content = new TextBlock { Text = e.DisplayTitle, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 },
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Left,
-                        Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style,
+                        Style = Application.Current.Resources[_epId > 0 && e.EpId == _epId ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
                         IsEnabled = !string.IsNullOrWhiteSpace(e.Bvid)
                     };
                     btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
@@ -74,7 +80,8 @@ public sealed partial class BangumiPage : Page
 
     private void OnPlayFirstClick(object sender, RoutedEventArgs e)
     {
-        var ep = _detail?.Episodes.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Bvid));
+        var ep = (_epId > 0 ? _detail?.Episodes.FirstOrDefault(x => x.EpId == _epId && !string.IsNullOrWhiteSpace(x.Bvid)) : null)
+            ?? _detail?.Episodes.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Bvid));
         if (ep != null && _detail != null)
             AppShell.OpenBvid(ep.Bvid, $"{_detail.Title} {ep.DisplayTitle}", ep.Cid, ep.EpId);
     }

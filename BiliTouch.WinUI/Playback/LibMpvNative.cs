@@ -18,6 +18,7 @@ internal static unsafe class LibMpvNative
 
     public const int MPV_EVENT_NONE = 0;
     public const int MPV_EVENT_SHUTDOWN = 1;
+    public const int MPV_EVENT_LOG_MESSAGE = 2;
     public const int MPV_EVENT_START_FILE = 6;
     public const int MPV_EVENT_END_FILE = 7;
     public const int MPV_EVENT_FILE_LOADED = 8;
@@ -51,6 +52,15 @@ internal static unsafe class LibMpvNative
         public IntPtr Name;
         public int Format;
         public IntPtr Data;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MpvEventLogMessage
+    {
+        public IntPtr Prefix;
+        public IntPtr Level;
+        public IntPtr Text;
+        public int LogLevel;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -163,6 +173,33 @@ internal static unsafe class LibMpvNative
         }
     }
 
+    public static int CommandAsync(IntPtr mpv, params string[] args)
+    {
+        var ptrs = new IntPtr[args.Length + 1];
+        try
+        {
+            for (var i = 0; i < args.Length; i++)
+            {
+                var bytes = Encoding.UTF8.GetBytes(args[i] + "\0");
+                var mem = Marshal.AllocHGlobal(bytes.Length);
+                Marshal.Copy(bytes, 0, mem, bytes.Length);
+                ptrs[i] = mem;
+            }
+            ptrs[args.Length] = IntPtr.Zero;
+            fixed (IntPtr* p = ptrs)
+            {
+                return mpv_command_async(mpv, 0, (IntPtr)p);
+            }
+        }
+        finally
+        {
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (ptrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(ptrs[i]);
+            }
+        }
+    }
+
     public static string GetPropertyString(IntPtr mpv, string name)
     {
         var ptr = mpv_get_property_string(mpv, name);
@@ -232,11 +269,19 @@ internal static unsafe class LibMpvNative
     public static extern int mpv_command(IntPtr ctx, IntPtr args);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int mpv_command_async(IntPtr ctx, ulong replyUserdata, IntPtr args);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int mpv_observe_property(
         IntPtr ctx,
         ulong replyUserdata,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
         int format);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int mpv_request_log_messages(
+        IntPtr ctx,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string minLevel);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr mpv_wait_event(IntPtr ctx, double timeout);

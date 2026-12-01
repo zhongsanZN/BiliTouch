@@ -42,6 +42,8 @@ public sealed class PhantomHomeLogoControl : Grid
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        WinUiThemeManager.SkinChanged -= UpdateVisibilityAndInvalidate;
+        WinUiThemeManager.ThemeChanged -= UpdateVisibilityAndInvalidate;
         WinUiThemeManager.SkinChanged += UpdateVisibilityAndInvalidate;
         WinUiThemeManager.ThemeChanged += UpdateVisibilityAndInvalidate;
         UpdateVisibilityAndInvalidate();

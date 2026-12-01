@@ -20,4 +20,7 @@ public sealed record PlayerSmokeReport(
     double EnhancementMeanPixelDelta = 0,
     double EnhancementChangedPixelRatio = 0,
     string EnhancementGpuAdapter = "",
-    string EnhancementSummary = "");
+    string EnhancementSummary = "",
+    string InitialDetailedEnhancement = "",
+    string InitialOutputResolution = "",
+    string InitialColorInfo = "");

@@ -193,6 +193,96 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private void OnRootPreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Handled || RootGrid.XamlRoot == null) return;
+
+        // 1. 平板模式内置播放器打开时，全量转发给播放器隧道快捷键（Space/Enter/ESC/方向键/F/W/M/D/I/L）
+        if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer != null)
+        {
+            if (_embeddedPlayer.HandleWindowPreviewKeyDown(e))
+                return;
+        }
+
+        // 若当前存在打开的 Flyout / ContentDialog 弹窗（排除 ToolTip），交给弹窗自身处理
+        foreach (var p in VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot))
+        {
+            if (p.Child is ToolTip) continue;
+            return;
+        }
+
+        var alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        var isBackKey = e.Key == Windows.System.VirtualKey.GoBack
+            || (alt && e.Key == Windows.System.VirtualKey.Left);
+
+        if (e.Key == Windows.System.VirtualKey.Escape)
+        {
+            if (PartitionPanel.Visibility == Visibility.Visible)
+            {
+                HidePartitionPanel();
+                e.Handled = true;
+                return;
+            }
+            if (_activeNav == 0 && _homePage.IsSearchOverlayOpen)
+            {
+                _homePage.CloseSearchOverlay();
+                e.Handled = true;
+                return;
+            }
+            if (_activeNav == 5 && _searchPage != null && _searchPage.IsSearchCardOpen)
+            {
+                _searchPage.CloseSearchCard();
+                e.Handled = true;
+                return;
+            }
+            if (_embeddedStack.Count > 0 && _embeddedStack.Peek().Content is DynamicDetailPage dynDetail && dynDetail.TryCloseInlineImage())
+            {
+                e.Handled = true;
+                return;
+            }
+            // 输入框聚焦且不是上述搜索浮层时，ESC 先放开输入焦点而不是直接退页面
+            if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(RootGrid.XamlRoot) is TextBox or PasswordBox or RichEditBox)
+            {
+                return;
+            }
+            if (_embeddedStack.Count > 0)
+            {
+                OnEmbeddedBackClick(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (_activeNav == 5)
+            {
+                SelectNav(_prevNavBeforeSearch);
+                e.Handled = true;
+                return;
+            }
+        }
+        else if (isBackKey)
+        {
+            if (_embeddedStack.Count > 0)
+            {
+                OnEmbeddedBackClick(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (_activeNav == 5)
+            {
+                SelectNav(_prevNavBeforeSearch);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnRootPreviewKeyUp(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer != null)
+        {
+            _embeddedPlayer.HandleWindowPreviewKeyUp(e);
+        }
+    }
+
     private bool IsTabletPortrait => _posture == WinUiLayoutPosture.TabletPortrait;
 
     private DispatcherTimer? _prewarmTimer;
@@ -925,6 +1015,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void ShowTopLevelPage(UIElement targetPage)
     {
+        // 切换顶层页时清空全局横滑拖动标记，防止横滑中途点侧栏切换把 ShouldSuppressTap 卡死
+        WinUiHorizontalSwipe.ResetGlobalDragState();
         if (!PageHost.Children.Contains(targetPage))
             PageHost.Children.Add(targetPage);
 
@@ -1144,6 +1236,7 @@ public sealed partial class MainWindow : Window
 
     private void PushEmbeddedPage(string title, UIElement content)
     {
+        WinUiHorizontalSwipe.ResetGlobalDragState();
         HidePartitionPanel();
         _embeddedStack.Push((title, content));
         EmbeddedTitleText.Text = title;
@@ -1156,7 +1249,12 @@ public sealed partial class MainWindow : Window
 
     private void ClearEmbeddedPages()
     {
-        _embeddedStack.Clear();
+        while (_embeddedStack.Count > 0)
+        {
+            var popped = _embeddedStack.Pop();
+            if (popped.Content is IEmbeddedPageLifecycle lifecycle)
+                try { lifecycle.OnEmbeddedPopped(); } catch { }
+        }
         EmbeddedHost.Visibility = Visibility.Collapsed;
         EmbeddedContent.Content = null;
         PageHost.Visibility = Visibility.Visible;
@@ -1167,7 +1265,12 @@ public sealed partial class MainWindow : Window
         if (_embeddedStack.Count > 0 && _embeddedStack.Peek().Content is StarPartyPage starParty && starParty.TryStepBack())
             return;
 
-        if (_embeddedStack.Count > 0) _embeddedStack.Pop();
+        if (_embeddedStack.Count > 0)
+        {
+            var popped = _embeddedStack.Pop();
+            if (popped.Content is IEmbeddedPageLifecycle lifecycle)
+                try { lifecycle.OnEmbeddedPopped(); } catch { }
+        }
         if (_embeddedStack.Count > 0)
         {
             var top = _embeddedStack.Peek();
@@ -1349,7 +1452,7 @@ public sealed partial class MainWindow : Window
             CloseButtonText = "不同意，退出",
             DefaultButton = ContentDialogButton.Primary
         };
-        var res = await dlg.ShowAsync();
+        var res = await WinUiDialogService.ShowAsync(dlg, RootGrid.XamlRoot);
         if (res == ContentDialogResult.Primary)
         {
             CoreSvc.Settings.AcceptDisclaimer();
@@ -1467,7 +1570,7 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        var res = await dlg.ShowAsync();
+        var res = await WinUiDialogService.ShowAsync(dlg, RootGrid.XamlRoot);
         cts.Cancel();
         if (res == ContentDialogResult.Secondary && allowSkip)
         {
@@ -1531,7 +1634,7 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        var result = await dlg.ShowAsync();
+        var result = await WinUiDialogService.ShowAsync(dlg, RootGrid.XamlRoot);
         if (!manualPreview)
             MigrationBackupService.MarkMigrationPromptDismissed(App.VersionText);
 

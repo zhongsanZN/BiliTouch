@@ -13,6 +13,7 @@ public sealed class CoreMessageUnreadService : ObservableObject, IDisposable
     private Timer? _timer;
     private int _generation;
     private int _polling;
+    private int _pendingForceRefresh;
     private long _lastAttempt;
     private int _private, _reply, _at, _like;
 
@@ -58,24 +59,54 @@ public sealed class CoreMessageUnreadService : ObservableObject, IDisposable
     {
         if (!CoreSvc.Session.HasLogin)
         {
-            CoreHost.PostToUi(() => Apply(new(0, 0, 0, 0)));
+            var clearGen = Volatile.Read(ref _generation);
+            CoreHost.PostToUi(() =>
+            {
+                if (clearGen == Volatile.Read(ref _generation))
+                    Apply(new(0, 0, 0, 0));
+            });
             return;
         }
         if (!force && Environment.TickCount64 - _lastAttempt < 15_000) return;
-        if (Interlocked.CompareExchange(ref _polling, 1, 0) != 0) return;
+        if (Interlocked.CompareExchange(ref _polling, 1, 0) != 0)
+        {
+            // 若强制刷新（例如刚切换账号）撞上旧轮询在飞，登记补跑，绝不直接丢弃
+            if (force) Interlocked.Exchange(ref _pendingForceRefresh, 1);
+            return;
+        }
 
-        var gen = _generation;
-        _lastAttempt = Environment.TickCount64;
         try
         {
-            var snap = await CoreSvc.Api.GetMessageUnreadAsync().ConfigureAwait(false);
-            if (gen == _generation && CoreSvc.Session.HasLogin)
-                CoreHost.PostToUi(() => Apply(snap));
+            while (true)
+            {
+                Interlocked.Exchange(ref _pendingForceRefresh, 0);
+                if (!CoreSvc.Session.HasLogin) break;
+                var gen = Volatile.Read(ref _generation);
+                _lastAttempt = Environment.TickCount64;
+                try
+                {
+                    var snap = await CoreSvc.Api.GetMessageUnreadAsync().ConfigureAwait(false);
+                    if (gen == Volatile.Read(ref _generation) && CoreSvc.Session.HasLogin)
+                    {
+                        CoreHost.PostToUi(() =>
+                        {
+                            // UI 线程执行时二次核对代际号与登录态，防止旧账号未读数覆盖新账号角标
+                            if (gen == Volatile.Read(ref _generation) && CoreSvc.Session.HasLogin)
+                                Apply(snap);
+                        });
+                    }
+                }
+                catch { }
+
+                if (Interlocked.Exchange(ref _pendingForceRefresh, 0) == 0)
+                    break;
+            }
         }
-        catch { }
         finally
         {
             Interlocked.Exchange(ref _polling, 0);
+            if (Interlocked.Exchange(ref _pendingForceRefresh, 0) != 0)
+                _ = RefreshAsync(true);
         }
     }
 

@@ -89,8 +89,6 @@ public sealed class WinUiCommentText : UserControl
         _rawPlainText = text;
 
         var tertiary = prefixForeground ?? (Application.Current.Resources["BiliTextTertiaryBrush"] as Brush);
-        var mentionBrush = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
-
         if (!string.IsNullOrEmpty(prefix))
         {
             p.Inlines.Add(new Run
@@ -101,7 +99,94 @@ public sealed class WinUiCommentText : UserControl
             });
         }
 
+        AppendCommentBody(p, item, text);
+    }
+
+    /// <summary>
+    /// 渲染楼中楼预览回复：使用真实粉色圆角 UP 图标徽章（替代纯文本 [UP]），
+    /// 并支持 UP主赞 徽标、@提及高亮与表情渲染。
+    /// </summary>
+    public void RenderPreviewReply(CommentItem? sub, Brush? authorForeground = null)
+    {
+        _rtb.Blocks.Clear();
+        var p = new Paragraph();
+        _rtb.Blocks.Add(p);
+
+        if (sub == null)
+        {
+            _rawPlainText = "";
+            return;
+        }
+
+        var text = sub.Content ?? "";
+        _rawPlainText = text;
+        var authorBrush = authorForeground ?? (Application.Current.Resources["BiliTextSecondaryBrush"] as Brush);
+
+        if (!string.IsNullOrEmpty(sub.UserName))
+        {
+            p.Inlines.Add(new Run
+            {
+                Text = sub.UserName,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = authorBrush
+            });
+
+            if (sub.IsUp)
+            {
+                var upBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(3),
+                    Padding = new Thickness(4, 0, 4, 1),
+                    Margin = new Thickness(4, 0, 2, -2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Background = Application.Current.Resources["BiliUpBadgeBrush"] as Brush,
+                    Child = new TextBlock
+                    {
+                        Text = "UP",
+                        FontSize = 9,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+                    }
+                };
+                p.Inlines.Add(new InlineUIContainer { Child = upBadge });
+            }
+
+            if (sub.IsUpLiked && !sub.IsUp)
+            {
+                var upLikedPill = new Border
+                {
+                    CornerRadius = new CornerRadius(3),
+                    Padding = new Thickness(4, 0, 4, 1),
+                    Margin = new Thickness(4, 0, 2, -2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Background = Application.Current.Resources["BiliAccentSoftFillBrush"] as Brush,
+                    Child = new TextBlock
+                    {
+                        Text = "UP赞",
+                        FontSize = 9,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush
+                    }
+                };
+                p.Inlines.Add(new InlineUIContainer { Child = upLikedPill });
+            }
+
+            p.Inlines.Add(new Run
+            {
+                Text = sub.IsReplyToSomeone ? " " : "：",
+                FontWeight = FontWeights.SemiBold,
+                Foreground = authorBrush
+            });
+        }
+
+        AppendCommentBody(p, sub, text);
+    }
+
+    private void AppendCommentBody(Paragraph p, CommentItem? item, string text)
+    {
         if (string.IsNullOrEmpty(text)) return;
+
+        var mentionBrush = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
 
         // 兜底补全已知表情包字典（比如刚发出回显未附带 emote 字段时）
         if (item != null && text.Contains('['))

@@ -151,13 +151,22 @@ public static class DashRemuxer
                 offset += f.TotalSize;
             }
             var mdatPayload = offset;
+            var needLargeMdat = (mdatPayload + 8) > uint.MaxValue;
+            var mdatHeaderLen = needLargeMdat ? 16 : 8;
 
-            // 2) 占位偏移组一遍 moov, 只为拿长度
-            var moovProbe = BuildMoov(v, a, 0);
-            var mdatStart = v.Ftyp.Length + moovProbe.Length + 8;   // +8 是 mdat 自己的头
+            // 2) 占位偏移组一遍 moov；若单文件或任意分片偏移超 4 GiB，自动升级为 64 位 co64 + mdat largesize
+            var useCo64 = needLargeMdat;
+            var moovProbe = BuildMoov(v, a, 0, useCo64);
+            var mdatStart = (long)v.Ftyp.Length + moovProbe.Length + mdatHeaderLen;
+            if (!useCo64 && (mdatStart + mdatPayload) > uint.MaxValue)
+            {
+                useCo64 = true;
+                moovProbe = BuildMoov(v, a, 0, useCo64);
+                mdatStart = (long)v.Ftyp.Length + moovProbe.Length + mdatHeaderLen;
+            }
 
             // 3) 填真实偏移重建(moov 里没有长度依赖偏移值的东西, 两次长度必须相等)
-            var moov = BuildMoov(v, a, mdatStart);
+            var moov = BuildMoov(v, a, mdatStart, useCo64);
             if (moov.Length != moovProbe.Length)
             {
                 error = "内部错误: moov 两次构建长度不一致";
@@ -170,11 +179,22 @@ public static class DashRemuxer
                 dst.Write(v.Ftyp, 0, v.Ftyp.Length);
                 dst.Write(moov, 0, moov.Length);
 
-                // mdat: 先写头(用 total - 8 反推实际大小, 保证与实际写入一致)
-                var hdr = new byte[8];
-                WriteU32(hdr, 0, (uint)(mdatPayload + 8));
-                Encoding.ASCII.GetBytes("mdat").CopyTo(hdr, 4);
-                dst.Write(hdr, 0, 8);
+                // mdat: 超过 4 GiB 时按 ISO BMFF 规范写 16 字节扩展头 (size=1 + "mdat" + 64位 largesize)
+                if (needLargeMdat)
+                {
+                    var hdr = new byte[16];
+                    WriteU32(hdr, 0, 1);
+                    Encoding.ASCII.GetBytes("mdat").CopyTo(hdr, 4);
+                    WriteU64(hdr, 8, (ulong)(mdatPayload + 16));
+                    dst.Write(hdr, 0, 16);
+                }
+                else
+                {
+                    var hdr = new byte[8];
+                    WriteU32(hdr, 0, (uint)(mdatPayload + 8));
+                    Encoding.ASCII.GetBytes("mdat").CopyTo(hdr, 4);
+                    dst.Write(hdr, 0, 8);
+                }
 
                 foreach (var f in all) CopyBytes(f.Track.Fs, f.SrcDataStart, dst, f.TotalSize);
             }
@@ -521,7 +541,7 @@ public static class DashRemuxer
     /// 每条 trak 都是**原样搬过来**再替换掉 stbl、打几个补丁 —— 这样 hdlr/stsd/编解码参数
     /// 全部保持 B 站原样, 只把我们能算准的表换成新的。
     /// </summary>
-    private static byte[] BuildMoov(SourceTrack v, SourceTrack a, long mdatStart)
+    private static byte[] BuildMoov(SourceTrack v, SourceTrack a, long mdatStart, bool useCo64)
     {
         var vDurMovie = ToMovieScale(v, v.MediaDuration);
         var aDurMovie = ToMovieScale(a, a.MediaDuration);
@@ -531,8 +551,8 @@ public static class DashRemuxer
         if (v.MvhdVersion == 0) WriteU32(mvhd, v.MvhdDurationOffset, (uint)maxDur);
         else WriteU64(mvhd, v.MvhdDurationOffset, (ulong)maxDur);
 
-        var vtrak = BuildTrak(v, v.MediaDuration, vDurMovie, trackId: 1, mdatStart);
-        var atrak = BuildTrak(a, a.MediaDuration, aDurMovie, trackId: 2, mdatStart);
+        var vtrak = BuildTrak(v, v.MediaDuration, vDurMovie, trackId: 1, mdatStart, useCo64);
+        var atrak = BuildTrak(a, a.MediaDuration, aDurMovie, trackId: 2, mdatStart, useCo64);
 
         return MakeBox("moov", Concat(mvhd, vtrak, atrak, v.Udta));
     }
@@ -542,21 +562,24 @@ public static class DashRemuxer
             : (long)Math.Round(mediaDuration / (double)t.MdhdTimescale * t.MvhdTimescale);
 
     private static byte[] BuildTrak(SourceTrack t, long mediaDuration, long movieDuration,
-        int trackId, long mdatStart)
+        int trackId, long mdatStart, bool useCo64)
     {
-        var stbl = BuildStbl(t, mdatStart);
+        var stbl = BuildStbl(t, mdatStart, useCo64);
 
         var (stblOff, stblSize) = FindStblInTrak(t);
-        var trak = new byte[t.Trak.Length - stblSize + stbl.Length];
+        var stblDelta = stbl.Length - stblSize;
+        var trak = new byte[t.Trak.Length + stblDelta];
         Buffer.BlockCopy(t.Trak, 0, trak, 0, stblOff);
         Buffer.BlockCopy(stbl, 0, trak, stblOff, stbl.Length);
         Buffer.BlockCopy(t.Trak, stblOff + stblSize, trak, stblOff + stbl.Length,
             t.Trak.Length - stblOff - stblSize);
 
-        // 长度字段: trak / mdia / minf 都要跟着新 stbl 改(它们的起点都在 stbl 之前, 偏移没变)
+        // 长度字段: 按 stbl 增量精确修正原 mdia/minf 尺寸，避免吞并尾部兄弟 box（如 udta/edts）
         WriteU32(trak, 0, (uint)trak.Length);
-        if (t.MdiaSizeOffset >= 0) WriteU32(trak, t.MdiaSizeOffset, (uint)(trak.Length - t.MdiaSizeOffset));
-        if (t.MinfSizeOffset >= 0) WriteU32(trak, t.MinfSizeOffset, (uint)(trak.Length - t.MinfSizeOffset));
+        if (t.MdiaSizeOffset >= 0)
+            WriteU32(trak, t.MdiaSizeOffset, (uint)((long)ReadU32(t.Trak, t.MdiaSizeOffset) + stblDelta));
+        if (t.MinfSizeOffset >= 0)
+            WriteU32(trak, t.MinfSizeOffset, (uint)((long)ReadU32(t.Trak, t.MinfSizeOffset) + stblDelta));
 
         // track_id: 视频 1 / 音频 2(源文件里两边都是 1)
         if (t.TkhdIdOffset >= 0) WriteU32(trak, t.TkhdIdOffset, (uint)trackId);
@@ -609,8 +632,8 @@ public static class DashRemuxer
         throw new InvalidOperationException("trak 里找不到 stbl");
     }
 
-    /// <summary>新 stbl: stsd(原样) + stts + [ctts] + [stss] + stsc + stsz + stco</summary>
-    private static byte[] BuildStbl(SourceTrack t, long mdatStart)
+    /// <summary>新 stbl: stsd(原样) + stts + [ctts] + [stss] + stsc + stsz + stco/co64</summary>
+    private static byte[] BuildStbl(SourceTrack t, long mdatStart, bool useCo64)
     {
         var sampleCount = 0;
         foreach (var f in t.Frags) sampleCount += f.Samples.Count;
@@ -620,7 +643,7 @@ public static class DashRemuxer
         var needCtts = false;
         var stss = new List<uint>();
         var sizes = new uint[sampleCount];
-        var chunkOffsets = new List<uint>();
+        var chunkOffsets = new List<long>();
         var stsc = new List<(uint FirstChunk, uint SamplesPerChunk)>();
 
         var idx = 0;
@@ -631,7 +654,7 @@ public static class DashRemuxer
             if (stsc.Count == 0 || stsc[^1].SamplesPerChunk != (uint)f.Samples.Count)
                 stsc.Add((chunkNo, (uint)f.Samples.Count));
 
-            chunkOffsets.Add((uint)(mdatStart + f.OutOffset));
+            chunkOffsets.Add(mdatStart + f.OutOffset);
 
             foreach (var s in f.Samples)
             {
@@ -713,10 +736,20 @@ public static class DashRemuxer
         for (var i = 0; i < sampleCount; i++) WriteU32(sz, 8 + i * 4, sizes[i]);
         parts.Add(MakeFullBox("stsz", 0, sz));
 
-        var co = new byte[4 + chunkOffsets.Count * 4];
-        WriteU32(co, 0, (uint)chunkOffsets.Count);
-        for (var i = 0; i < chunkOffsets.Count; i++) WriteU32(co, 4 + i * 4, chunkOffsets[i]);
-        parts.Add(MakeFullBox("stco", 0, co));
+        if (useCo64)
+        {
+            var co = new byte[4 + chunkOffsets.Count * 8];
+            WriteU32(co, 0, (uint)chunkOffsets.Count);
+            for (var i = 0; i < chunkOffsets.Count; i++) WriteU64(co, 4 + i * 8, (ulong)chunkOffsets[i]);
+            parts.Add(MakeFullBox("co64", 0, co));
+        }
+        else
+        {
+            var co = new byte[4 + chunkOffsets.Count * 4];
+            WriteU32(co, 0, (uint)chunkOffsets.Count);
+            for (var i = 0; i < chunkOffsets.Count; i++) WriteU32(co, 4 + i * 4, (uint)chunkOffsets[i]);
+            parts.Add(MakeFullBox("stco", 0, co));
+        }
 
         return MakeBox("stbl", Concat(parts.ToArray()));
     }

@@ -32,6 +32,7 @@ public sealed class CoreLiveDanmakuClient : IDisposable
     private CancellationTokenSource? _cts;
     private volatile bool _running;
     private volatile bool _authenticated;
+    private readonly object _stateGate = new();
     private int _generation;
     private int _chatDispatchQueued;
     private long _lastWatchedTicks;
@@ -54,25 +55,38 @@ public sealed class CoreLiveDanmakuClient : IDisposable
     {
         if (roomId <= 0) return;
         Stop();
-        LastError = "";
-        _running = true;
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        var gen = _generation;
+        int gen;
+        CancellationToken token;
+        lock (_stateGate)
+        {
+            LastError = "";
+            _running = true;
+            _cts = new CancellationTokenSource();
+            token = _cts.Token;
+            gen = _generation;
+        }
         _ = Task.Run(() => RunAsync(roomId, gen, token));
     }
 
     public void Stop()
     {
-        Interlocked.Increment(ref _generation);
-        _authenticated = false;
-        _running = false;
-        try { _cts?.Cancel(); } catch { }
-        try { _socket?.Abort(); } catch { }
-        _socket = null;
-        _cts?.Dispose();
-        _cts = null;
-        RaiseConnection(false, _generation);
+        CancellationTokenSource? oldCts;
+        ClientWebSocket? oldSocket;
+        int gen;
+        lock (_stateGate)
+        {
+            gen = Interlocked.Increment(ref _generation);
+            _authenticated = false;
+            _running = false;
+            oldCts = _cts;
+            _cts = null;
+            oldSocket = _socket;
+            _socket = null;
+        }
+        try { oldCts?.Cancel(); } catch { }
+        try { oldSocket?.Abort(); } catch { }
+        // 延迟不立即 Dispose oldCts 可彻底避免 RunAsync 正在 CreateLinkedTokenSource 时抛 ObjectDisposedException，GC 会自动回收无句柄 CTS
+        RaiseConnection(false, gen);
     }
 
     public void Dispose() => Stop();
@@ -102,7 +116,11 @@ public sealed class CoreLiveDanmakuClient : IDisposable
                 ws.Options.SetRequestHeader("Origin", "https://live.bilibili.com");
                 var cookie = SessionManager.Instance.BuildCookieHeader();
                 if (cookie.Length > 0) ws.Options.SetRequestHeader("Cookie", cookie);
-                _socket = ws;
+                lock (_stateGate)
+                {
+                    if (ct.IsCancellationRequested || !_running || gen != _generation) break;
+                    _socket = ws;
+                }
                 await ws.ConnectAsync(new Uri(info.url), ct);
 
                 var uid = info.uid > 0
@@ -125,7 +143,10 @@ public sealed class CoreLiveDanmakuClient : IDisposable
             finally
             {
                 RaiseConnection(false, gen);
-                if (ReferenceEquals(_socket, ownedSocket)) _socket = null;
+                lock (_stateGate)
+                {
+                    if (ReferenceEquals(_socket, ownedSocket)) _socket = null;
+                }
             }
 
             if (ct.IsCancellationRequested || !_running || gen != _generation) break;
@@ -387,7 +408,12 @@ public sealed class CoreLiveDanmakuClient : IDisposable
 
     private void RaiseConnection(bool ok, int gen)
     {
-        _authenticated = ok;
+        lock (_stateGate)
+        {
+            // 旧房间/旧代际断开清理绝不能把新房间刚认证通过的 _authenticated 刷成 false
+            if (gen != _generation) return;
+            _authenticated = ok;
+        }
         DispatchUi(() => ConnectionChanged?.Invoke(ok), gen);
     }
 

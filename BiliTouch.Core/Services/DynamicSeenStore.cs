@@ -32,10 +32,11 @@ public static class DynamicSeenStore
 {
     private static string FilePath => Path.Combine(AppPaths.DataDir, "dynamic_seen.json");
 
+    private static readonly object _gate = new();
     private static Dictionary<long, string>? _map;
     private static bool _dirty;
 
-    private static Dictionary<long, string> Map => _map ??= Load();
+    private static Dictionary<long, string> MapLocked => _map ??= Load();
 
     private static Dictionary<long, string> Load()
     {
@@ -55,39 +56,55 @@ public static class DynamicSeenStore
         }
     }
 
+    /// <summary>备份还原后从磁盘重新加载基准。</summary>
+    public static void Reload()
+    {
+        lock (_gate)
+        {
+            _map = Load();
+            _dirty = false;
+        }
+    }
+
     /// <summary>取某个 UP 上次看到的最新一条动态的 bvid; 没有基准时返回 false</summary>
     public static bool TryGet(long mid, out string bvid)
     {
         if (mid <= 0) { bvid = ""; return false; }
-        return Map.TryGetValue(mid, out bvid!) && !string.IsNullOrEmpty(bvid);
+        lock (_gate)
+        {
+            return MapLocked.TryGetValue(mid, out bvid!) && !string.IsNullOrEmpty(bvid);
+        }
     }
 
     /// <summary>记下某个 UP 最新看到的动态(只改内存, 落盘见 <see cref="Flush"/>)</summary>
     public static void Set(long mid, string bvid)
     {
         if (mid <= 0 || string.IsNullOrEmpty(bvid)) return;
-        if (Map.TryGetValue(mid, out var old) && old == bvid) return;
-        Map[mid] = bvid;
-        _dirty = true;
+        lock (_gate)
+        {
+            var map = MapLocked;
+            if (map.TryGetValue(mid, out var old) && old == bvid) return;
+            map[mid] = bvid;
+            _dirty = true;
+        }
     }
 
     /// <summary>
-    /// 把这一批改动写回磁盘。
-    /// ★ 单独留一个 Flush 而不是让 Set 自己写: 首次加载会一次性给几十个 UP 建基准,
-    ///   每个都写一遍文件就是几十次磁盘 IO —— 批量处理完写一次即可。
-    /// ★ _dirty 在**写成功之后**才清: 放在 try 外面的话, 写盘失败(磁盘满/被占用/无权限)
-    ///   会把"还没落盘"这件事一起丢掉, 下一次 Set 之前不再有任何重试机会 ——
-    ///   表现是"红点这一整轮全白记了"。
+    /// 把这一批改动原子写回磁盘。
     /// </summary>
     public static void Flush()
     {
-        if (!_dirty) return;
-        if (string.IsNullOrEmpty(AppPaths.DataDir)) return;   // 同上: 宁可不存, 也不写到相对路径
+        if (string.IsNullOrEmpty(AppPaths.DataDir)) return;
+        string json;
+        lock (_gate)
+        {
+            if (!_dirty || _map == null) return;
+            json = JsonSerializer.Serialize(_map);
+        }
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDir);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(Map));
-            _dirty = false;
+            Helpers.AtomicFile.WriteAllText(FilePath, json);
+            lock (_gate) { _dirty = false; }
         }
         catch
         {

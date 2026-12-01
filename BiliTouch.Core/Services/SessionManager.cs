@@ -15,7 +15,26 @@ public class SessionManager
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
-    public Session Current { get; private set; } = new();
+    private volatile Session _current = new();
+    public Session Current
+    {
+        get => _current;
+        private set => _current = value;
+    }
+
+    private static Session CloneSession(Session src) => new()
+    {
+        SessData = src.SessData,
+        BiliJct = src.BiliJct,
+        DedeUserID = src.DedeUserID,
+        DedeUserIDCkMd5 = src.DedeUserIDCkMd5,
+        Buvid3 = src.Buvid3,
+        Buvid4 = src.Buvid4,
+        BNut = src.BNut,
+        Sid = src.Sid,
+        BuvidFp = src.BuvidFp,
+        Blsid = src.Blsid,
+    };
 
     /// <summary>
     /// 磁盘上的那一份是否已经读进内存了。
@@ -179,26 +198,28 @@ public class SessionManager
         }
     }
 
-    /// <summary>从 WebView2 读取到的 Cookie 集合更新会话(登录成功后调用)</summary>
+    /// <summary>从 WebView2 读取到的 Cookie 集合原子替换会话快照(登录成功后调用)，避免并发请求读到新旧混合凭据</summary>
     public void UpdateFromCookies(IReadOnlyDictionary<string, string> cookies)
     {
         string? Get(string name) => cookies.TryGetValue(name, out var v) ? v : null;
 
-        Current.SessData = Get("SESSDATA") ?? Current.SessData;
-        Current.BiliJct = Get("bili_jct") ?? Current.BiliJct;
-        Current.DedeUserID = Get("DedeUserID") ?? Current.DedeUserID;
-        Current.DedeUserIDCkMd5 = Get("DedeUserID__ckMd5") ?? Current.DedeUserIDCkMd5;
-        Current.Buvid3 = Get("buvid3") ?? Current.Buvid3;
-        Current.Buvid4 = Get("buvid4") ?? Current.Buvid4;
-        // ★★★ 写操作风控 Cookie(2026-11-12): 登录时浏览器里明明有, 这里以前直接丢了,
-        //   于是"换了扫码登录之后点赞报风控"。见 Models.Session 里那一段的说明。
-        //   用 ?? 保留旧值: 新一轮登录没带这几个键时不该把已有值清掉。
-        Current.BNut = Get("b_nut") ?? Current.BNut;
-        Current.Sid = Get("sid") ?? Current.Sid;
-        Current.BuvidFp = Get("buvid_fp") ?? Current.BuvidFp;
-        Current.Blsid = Get("b_lsid") ?? Current.Blsid;
-        Save();
+        lock (_ioGate)
+        {
+            var next = CloneSession(Current);
+            next.SessData = Get("SESSDATA") ?? next.SessData;
+            next.BiliJct = Get("bili_jct") ?? next.BiliJct;
+            next.DedeUserID = Get("DedeUserID") ?? next.DedeUserID;
+            next.DedeUserIDCkMd5 = Get("DedeUserID__ckMd5") ?? next.DedeUserIDCkMd5;
+            next.Buvid3 = Get("buvid3") ?? next.Buvid3;
+            next.Buvid4 = Get("buvid4") ?? next.Buvid4;
+            next.BNut = Get("b_nut") ?? next.BNut;
+            next.Sid = Get("sid") ?? next.Sid;
+            next.BuvidFp = Get("buvid_fp") ?? next.BuvidFp;
+            next.Blsid = Get("b_lsid") ?? next.Blsid;
+            Current = next;
+        }
         NotifyChanged();
+        Save();
     }
 
     /// <summary>
@@ -241,53 +262,66 @@ public class SessionManager
 
         if (string.IsNullOrEmpty(bNut) && string.IsNullOrEmpty(sid)) return;  // Profile 里也没有, 放弃
 
-        Current.BNut = bNut ?? Current.BNut;
-        Current.Sid = sid ?? Current.Sid;
-        Current.BuvidFp = Get("buvid_fp") ?? Current.BuvidFp;
-        Current.Blsid = Get("b_lsid") ?? Current.Blsid;
-        Save();
+        lock (_ioGate)
+        {
+            var next = CloneSession(Current);
+            next.BNut = bNut ?? next.BNut;
+            next.Sid = sid ?? next.Sid;
+            next.BuvidFp = Get("buvid_fp") ?? next.BuvidFp;
+            next.Blsid = Get("b_lsid") ?? next.Blsid;
+            Current = next;
+        }
         NotifyChanged();
+        Save();
     }
 
     public void SetBuvid3(string buvid3)
     {
-        if (!string.IsNullOrEmpty(Current.Buvid3)) return;
-        Current.Buvid3 = buvid3;
+        if (string.IsNullOrEmpty(buvid3)) return;
+        lock (_ioGate)
+        {
+            if (!string.IsNullOrEmpty(Current.Buvid3)) return;
+            var next = CloneSession(Current);
+            next.Buvid3 = buvid3;
+            Current = next;
+        }
         Save();
     }
 
-    /// <summary>
-    /// 强制覆盖设备指纹的第一半(buvid3)。**只有风控轮换指纹时该用**(见 ApiClient 的搜索降级链)
-    /// —— 常规路径必须走 <see cref="SetBuvid3"/>, 那里有"已有就不覆盖"的保护, 保证设备身份稳定。
-    /// </summary>
     public void ForceSetBuvid3(string buvid3)
     {
         if (string.IsNullOrEmpty(buvid3)) return;
-        Current.Buvid3 = buvid3;
+        lock (_ioGate)
+        {
+            var next = CloneSession(Current);
+            next.Buvid3 = buvid3;
+            Current = next;
+        }
         Save();
     }
 
-    /// <summary>
-    /// 记下设备指纹的第二半(buvid4)。
-    ///
-    /// ★ 和 buvid3 不同: **每次拿到新的都要覆盖存下来**, 不能像 SetBuvid3 那样"有就跳过"。
-    ///   因为 `x/frontend/finger/spi` 每次都给一对全新的(实测不回吐已有的), 我们启动时优先
-    ///   复用本地存的那份; 一旦又拿到新的(本地那份丢了/被清了), 就得把新的落盘,
-    ///   否则内存与磁盘会分叉 —— 下次启动又变成另一台设备。
-    /// </summary>
     public void SetBuvid4(string buvid4)
     {
         if (string.IsNullOrEmpty(buvid4)) return;
-        if (string.Equals(Current.Buvid4, buvid4, StringComparison.Ordinal)) return;
-        Current.Buvid4 = buvid4;
+        lock (_ioGate)
+        {
+            if (string.Equals(Current.Buvid4, buvid4, StringComparison.Ordinal)) return;
+            var next = CloneSession(Current);
+            next.Buvid4 = buvid4;
+            Current = next;
+        }
         Save();
     }
 
-    /// <summary>强制覆盖 buvid4, 与 <see cref="ForceSetBuvid3"/> 配套(风控轮换指纹用)。</summary>
     public void ForceSetBuvid4(string buvid4)
     {
         if (string.IsNullOrEmpty(buvid4)) return;
-        Current.Buvid4 = buvid4;
+        lock (_ioGate)
+        {
+            var next = CloneSession(Current);
+            next.Buvid4 = buvid4;
+            Current = next;
+        }
         Save();
     }
 
@@ -364,27 +398,26 @@ public class SessionManager
         NotifyChanged(forceAccountChange: true);
     }
 
-    /// <summary>构造请求用的 Cookie 头</summary>
+    /// <summary>构造请求用的 Cookie 头（基于单次原子快照读取，绝不拼出新旧混合凭据）</summary>
     public string BuildCookieHeader()
     {
+        var snap = Current;
         var parts = new List<string>();
         void Add(string? name, string? value)
         {
             if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(value))
                 parts.Add($"{name}={value}");
         }
-        Add("SESSDATA", Current.SessData);
-        Add("bili_jct", Current.BiliJct);
-        Add("DedeUserID", Current.DedeUserID);
-        Add("DedeUserID__ckMd5", Current.DedeUserIDCkMd5);
-        Add("buvid3", Current.Buvid3);
-        Add("buvid4", Current.Buvid4);
-        // ★ 写操作(点赞/投币/收藏)的风控 Cookie。Add 内部已过滤空值,
-        //   所以老配置/未登录时它们不在, 行为与加这几个字段之前完全一致。
-        Add("b_nut", Current.BNut);
-        Add("sid", Current.Sid);
-        Add("buvid_fp", Current.BuvidFp);
-        Add("b_lsid", Current.Blsid);
+        Add("SESSDATA", snap.SessData);
+        Add("bili_jct", snap.BiliJct);
+        Add("DedeUserID", snap.DedeUserID);
+        Add("DedeUserID__ckMd5", snap.DedeUserIDCkMd5);
+        Add("buvid3", snap.Buvid3);
+        Add("buvid4", snap.Buvid4);
+        Add("b_nut", snap.BNut);
+        Add("sid", snap.Sid);
+        Add("buvid_fp", snap.BuvidFp);
+        Add("b_lsid", snap.Blsid);
         return string.Join("; ", parts);
     }
 }

@@ -70,19 +70,30 @@ public sealed partial class PlayerWindow : Window
             OnXButtonDown);
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootHost);
 
+        RootHost.PreviewKeyDown += (_, e) => Player.HandleWindowPreviewKeyDown(e);
+        RootHost.PreviewKeyUp += (_, e) => Player.HandleWindowPreviewKeyUp(e);
         RootHost.Loaded += (_, _) =>
         {
             UpdateDragRects();
             _precisionTouchpad?.RefreshChildHooks();
+            Player.Focus(FocusState.Programmatic);
         };
         RootHost.SizeChanged += (_, _) => UpdateDragRects();
-        Activated += (_, _) => _precisionTouchpad?.RefreshChildHooks();
+        Activated += (_, args) =>
+        {
+            _precisionTouchpad?.RefreshChildHooks();
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+                Player.Focus(FocusState.Programmatic);
+        };
 
+        Player.WindowCloseRequested += () => RequestSeamlessClose();
         Player.FullscreenToggleRequested += OnFullscreenToggle;
         Player.PinTopToggleRequested += OnPinTopToggle;
         WinUiThemeManager.ThemeChanged += OnThemeChanged;
         Closed += (_, _) =>
         {
+            ++_windowSessionGen;
+            CancelPendingPreRender();
             WinUiThemeManager.ThemeChanged -= OnThemeChanged;
             WinUiScale.ScaleChanged -= OnUiScaleChanged;
             _middleClickAutoscroll?.Dispose();
@@ -114,11 +125,14 @@ public sealed partial class PlayerWindow : Window
         }
 
         _isClosingSeamless = true;
+        var closeGen = ++_windowSessionGen;
+        CancelPendingPreRender();
         Player.PauseForSeamlessClose();
 
         var started = Player.TriggerReturnMorphToMainWindow(
             onReadyToHideSource: () =>
             {
+                if (closeGen != _windowSessionGen) return;
                 try
                 {
                     WindowChromeHelper.SetCloaked(this, true);
@@ -127,7 +141,7 @@ public sealed partial class PlayerWindow : Window
                 }
                 catch { }
             },
-            onComplete: FinishReusableHide);
+            onComplete: () => FinishReusableHide(closeGen));
         if (started)
             return true;
 
@@ -137,6 +151,8 @@ public sealed partial class PlayerWindow : Window
 
     private void HideAndReuseImmediately()
     {
+        ++_windowSessionGen;
+        CancelPendingPreRender();
         _isClosingSeamless = false;
         _isReusableHidden = true;
         try
@@ -148,15 +164,26 @@ public sealed partial class PlayerWindow : Window
         Player.ResetForReuse();
     }
 
-    private void FinishReusableHide()
+    private void FinishReusableHide(int expectedGen)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        void Execute()
         {
+            // 若用户在收拢途中已迅速点开新视频（_windowSessionGen 已递进），绝不把新开的播放器窗口隐藏或清空
+            if (expectedGen != _windowSessionGen) return;
             _isClosingSeamless = false;
             _isReusableHidden = true;
-            try { AppWindow?.Hide(); } catch { }
+            try
+            {
+                WindowChromeHelper.SetCloaked(this, true);
+                AppWindow?.Hide();
+            }
+            catch { }
             Player.ResetForReuse();
-        });
+        }
+
+        // 在 UI 线程上直接同步执行，彻底消除 StopReturnMorph(invokeComplete: true) 后被延后一帧反杀新视频的竞态
+        if (DispatcherQueue.HasThreadAccess) Execute();
+        else DispatcherQueue.TryEnqueue(Execute);
     }
 
     /// <summary>将热保留窗口几何位置与最大化态精确对齐主窗口，准备一镜到底零跳变入场。</summary>
@@ -180,8 +207,27 @@ public sealed partial class PlayerWindow : Window
         }
     }
 
+    private int _windowSessionGen;
     private bool _preRenderCommitted;
     private Action? _onPreRenderCommitted;
+    private EventHandler<object>? _preRenderWaitHandler;
+    private DispatcherTimer? _preRenderFallbackTimer;
+
+    private void CancelPendingPreRender()
+    {
+        if (_preRenderWaitHandler != null)
+        {
+            CompositionTarget.Rendering -= _preRenderWaitHandler;
+            _preRenderWaitHandler = null;
+        }
+        if (_preRenderFallbackTimer != null)
+        {
+            _preRenderFallbackTimer.Stop();
+            _preRenderFallbackTimer = null;
+        }
+        _onPreRenderCommitted = null;
+        _preRenderCommitted = false;
+    }
 
     /// <summary>
     /// 零闪屏 DWMWA_CLOAK 后台预渲染：
@@ -190,6 +236,8 @@ public sealed partial class PlayerWindow : Window
     /// </summary>
     public void BeginCloakedPreRenderBehind(Window mainWindow, Action? onCommitted = null)
     {
+        var gen = ++_windowSessionGen;
+        CancelPendingPreRender();
         _isClosingSeamless = false;
         _preRenderCommitted = false;
         _onPreRenderCommitted = onCommitted;
@@ -204,31 +252,37 @@ public sealed partial class PlayerWindow : Window
 
         var ticks = 0;
         var done = false;
-        EventHandler<object>? waitRender = null;
-        DispatcherTimer? fallbackTimer = null;
 
         void CompleteCommit()
         {
-            if (done) return;
+            if (done || gen != _windowSessionGen) return;
             done = true;
-            if (waitRender != null) CompositionTarget.Rendering -= waitRender;
-            fallbackTimer?.Stop();
+            if (_preRenderWaitHandler != null)
+            {
+                CompositionTarget.Rendering -= _preRenderWaitHandler;
+                _preRenderWaitHandler = null;
+            }
+            if (_preRenderFallbackTimer != null)
+            {
+                _preRenderFallbackTimer.Stop();
+                _preRenderFallbackTimer = null;
+            }
             _preRenderCommitted = true;
             var cb = _onPreRenderCommitted;
             _onPreRenderCommitted = null;
             cb?.Invoke();
         }
 
-        waitRender = (_, _) =>
+        _preRenderWaitHandler = (_, _) =>
         {
             ticks++;
             if (ticks >= 2) CompleteCommit();
         };
-        CompositionTarget.Rendering += waitRender;
+        CompositionTarget.Rendering += _preRenderWaitHandler;
 
-        fallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-        fallbackTimer.Tick += (_, _) => CompleteCommit();
-        fallbackTimer.Start();
+        _preRenderFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _preRenderFallbackTimer.Tick += (_, _) => CompleteCommit();
+        _preRenderFallbackTimer.Start();
     }
 
     public void RunWhenPreRenderCommitted(Action action)
@@ -255,6 +309,7 @@ public sealed partial class PlayerWindow : Window
         Player.PlaySeamlessRevealSideGlide();
         WindowChromeHelper.BringToFrontAtomic(this);
         Activate();
+        Player.Focus(FocusState.Programmatic);
     }
 
     private void OnUiScaleChanged(double factor) =>
@@ -278,6 +333,9 @@ public sealed partial class PlayerWindow : Window
 
     public void RestoreAndActivate()
     {
+        ++_windowSessionGen;
+        CancelPendingPreRender();
+        _isClosingSeamless = false;
         _isReusableHidden = false;
         WindowChromeHelper.SetCloaked(this, false);
         if (AppWindow?.Presenter is OverlappedPresenter op)
@@ -289,6 +347,7 @@ public sealed partial class PlayerWindow : Window
         }
         AppWindow?.Show();
         Activate();
+        Player.Focus(FocusState.Programmatic);
     }
 
     public void PrepareSeamlessHandoffCover(ImageSource? coverImage, string? coverUrl, int videoWidth, int videoHeight, string? title = null)

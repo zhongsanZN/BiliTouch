@@ -130,7 +130,8 @@ public partial class ApiClient
                         var ps2 = new Dictionary<string, string>(ps) { ["voucher"] = token };
                         var (c2, _, d2) = await GetJsonAsync(
                             "https://api.bilibili.com/x/web-interface/wbi/search/type", ps2, sign: true);
-                        if (c2 == 0 && d2 != null && d2.Value.TryGetProperty("result", out var list2))
+                        if (c2 == 0 && d2 != null && d2.Value.ValueKind == JsonValueKind.Object &&
+                            d2.Value.TryGetProperty("result", out var list2) && list2.ValueKind == JsonValueKind.Array)
                         {
                             AppendSearchItems(result, list2, kind);
                             var got2 = CountSearchResults(result, kind);
@@ -290,11 +291,12 @@ public partial class ApiClient
     /// </summary>
     private async Task RotateBuvidAsync()
     {
+        await _buvidGate.WaitAsync().ConfigureAwait(false);
         try
         {
             var (code, _, data) = await GetJsonAsync(
-                "https://api.bilibili.com/x/frontend/finger/spi", null);
-            if (code != 0 || data == null) return;
+                "https://api.bilibili.com/x/frontend/finger/spi", null).ConfigureAwait(false);
+            if (code != 0 || data == null || data.Value.ValueKind != JsonValueKind.Object) return;
             var b3 = data.Value.TryGetProperty("b_3", out var b3v) && b3v.ValueKind == JsonValueKind.String
                 ? b3v.GetString() : null;
             var b4 = data.Value.TryGetProperty("b_4", out var b4v) && b4v.ValueKind == JsonValueKind.String
@@ -315,6 +317,10 @@ public partial class ApiClient
         catch
         {
             // 忽略: 拿不到新指纹就用旧的试最后一把
+        }
+        finally
+        {
+            _buvidGate.Release();
         }
     }
 

@@ -100,7 +100,11 @@ public sealed partial class MinePage : Page
         LaterWall.ExtraActionClicked += OnRemoveLaterItem;
         LaterWall.RetryRequested += () => _ = LoadLaterAsync();
 
-        CoreOfflineDownloadService.Instance.Changed += () => CoreHost.PostToUi(RefreshCacheUi);
+        CoreOfflineDownloadService.Instance.Changed += () => CoreHost.PostToUi(() =>
+        {
+            if (_activeTab == 4) RefreshCacheUi();
+            else _tabLoaded[4] = false;
+        });
         CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() =>
         {
             Array.Clear(_tabLoaded);
@@ -111,7 +115,7 @@ public sealed partial class MinePage : Page
         _cacheProgressTimer.Tick += (_, _) =>
         {
             if (_activeTab == 4 && !_cacheCompletedTab && ActiveCacheSource().Any(e => e.State == OfflineState.Downloading))
-                RefreshCacheUi();
+                UpdateCacheProgressInPlace();
         };
         Unloaded += (_, _) => _cacheProgressTimer?.Stop();
 
@@ -419,6 +423,12 @@ public sealed partial class MinePage : Page
             _realizedMyCards.Add(card);
             card.CoverHeight = _overviewCoverH;
         }
+    }
+
+    private void OnMyVideoElementClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
+    {
+        if (args.Element is VideoCardControl card)
+            _realizedMyCards.Remove(card);
     }
 
     private void OnCreationsClick(object sender, RoutedEventArgs e)
@@ -746,8 +756,26 @@ public sealed partial class MinePage : Page
         }
     }
 
+    private readonly List<(OfflineEntry Entry, TextBlock StatusText, ProgressBar? ProgressBar)> _cacheLiveBinders = new();
+
+    private void UpdateCacheProgressInPlace()
+    {
+        if (_cacheLiveBinders.Count == 0)
+        {
+            RefreshCacheUi();
+            return;
+        }
+        // 原地刷新下载进度条与文字，绝不每 550ms 清空重建整棵卡片视觉树（消除闪烁与点不中按钮/勾选框）
+        foreach (var (entry, statusTb, pb) in _cacheLiveBinders)
+        {
+            statusTb.Text = entry.StatusText;
+            if (pb != null) pb.Value = entry.Percent;
+        }
+    }
+
     private void RebuildCacheGrid(List<CacheGroup> groups, CacheGroup? activeGroup)
     {
+        _cacheLiveBinders.Clear();
         CacheCardsGrid.Children.Clear();
         CacheCardsGrid.ColumnDefinitions.Clear();
         CacheCardsGrid.RowDefinitions.Clear();
@@ -860,16 +888,19 @@ public sealed partial class MinePage : Page
                 Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush
             });
         }
-        infoStack.Children.Add(new TextBlock
+        var statusTb = new TextBlock
         {
             Text = grp.PreviewText,
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush
-        });
+        };
+        infoStack.Children.Add(statusTb);
         if (!grp.IsMulti && !grp.Primary.IsComplete)
         {
-            infoStack.Children.Add(new ProgressBar { Maximum = 100, Value = grp.Primary.Percent, Height = 4, Margin = new Thickness(0, 2, 0, 0) });
+            var pb = new ProgressBar { Maximum = 100, Value = grp.Primary.Percent, Height = 4, Margin = new Thickness(0, 2, 0, 0) };
+            infoStack.Children.Add(pb);
+            _cacheLiveBinders.Add((grp.Primary, statusTb, pb));
         }
 
         UIElement rightCtrl;
@@ -977,16 +1008,19 @@ public sealed partial class MinePage : Page
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush
         });
-        infoStack.Children.Add(new TextBlock
+        var statusTb = new TextBlock
         {
             Text = ep.StatusText,
             FontSize = 12,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush
-        });
+        };
+        infoStack.Children.Add(statusTb);
         if (!ep.IsComplete)
         {
-            infoStack.Children.Add(new ProgressBar { Maximum = 100, Value = ep.Percent, Height = 4, Margin = new Thickness(0, 2, 0, 0) });
+            var pb = new ProgressBar { Maximum = 100, Value = ep.Percent, Height = 4, Margin = new Thickness(0, 2, 0, 0) };
+            infoStack.Children.Add(pb);
+            _cacheLiveBinders.Add((ep, statusTb, pb));
         }
 
         UIElement rightCtrl;
@@ -1182,7 +1216,7 @@ public sealed partial class MinePage : Page
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
 
         foreach (var item in native)
             CoreOfflineDownloadService.Instance.Remove(item, deleteFile: true);

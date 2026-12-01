@@ -8,6 +8,7 @@ public sealed partial class RegionPage : Page
 {
     private readonly int _tid;
     private int _page = 1;
+    private bool _loadedOnce;
     private WinUiModuleGestures? _gestures;
 
     public RegionPage(int tid, string name)
@@ -20,6 +21,8 @@ public sealed partial class RegionPage : Page
         {
             if (_gestures == null && Content is Panel p)
                 _gestures = WinUiModuleGestures.Install(p, p, () => Wall.InnerScrollViewer, () => LoadAsync(reset: true));
+            if (_loadedOnce) return;
+            _loadedOnce = true;
             _ = LoadAsync(reset: true);
         };
     }

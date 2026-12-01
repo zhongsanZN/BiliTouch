@@ -183,6 +183,13 @@ public sealed class WinUiHorizontalSwipe
         _mounted = true;
     }
 
+    private readonly HashSet<UIElement> _configuredSubtrees = new();
+
+    public static void ResetGlobalDragState()
+    {
+        _anyDragging = false;
+    }
+
     private void OnHostLoaded(object sender, RoutedEventArgs e)
     {
         UpdateHostClipAndSlots(snapImmediate: true);
@@ -215,7 +222,7 @@ public sealed class WinUiHorizontalSwipe
 
         // 只锁定槽位整数宽度，绝不硬写槽位 Height（由禁用竖滚的 ScrollViewer 原生向下透传精确高度，彻底杜绝 DPI 小数引发 LayoutCycleException）
         var slotW = Math.Floor(w);
-        var widthChanged = Math.Abs(_pageWidth - slotW) >= 2.0;
+        var widthChanged = Math.Abs(_pageWidth - slotW) >= 0.5;
         if (!widthChanged && !snapImmediate) return;
 
         if (widthChanged)
@@ -315,7 +322,7 @@ public sealed class WinUiHorizontalSwipe
             _views[i].TranslationTransition = null;
             if (_views[i].Translation != Vector3.Zero)
                 _views[i].Translation = Vector3.Zero;
-            if (shouldShow)
+            if (shouldShow && _configuredSubtrees.Add(_views[i]))
                 ConfigureVerticalScrollViewersInSubtree(_views[i]);
         }
     }
@@ -384,13 +391,12 @@ public sealed class WinUiHorizontalSwipe
 
         if (wasProgrammatic)
         {
-            // 若代码跳转因系统动画微差未精确落到目标页，立即补正到精确目标，绝不倒退回中间页
+            // 若代码跳转因系统动画微差未精确落到目标页，先按 ScrollableWidth 钳位后再补正，绝不因越界空转把 MandatorySingle 锁死在 None
             var targetIdx = Math.Clamp((int)Math.Round(progTarget / _pageWidth), 0, _views.Count - 1);
-            var exactX = targetIdx * _pageWidth;
+            var exactX = Math.Min(targetIdx * _pageWidth, Math.Max(0, _pager.ScrollableWidth));
             if (Math.Abs(offset - exactX) > 1.5)
             {
                 _programmaticTargetX = exactX;
-                _pager.HorizontalSnapPointsType = SnapPointsType.None;
                 _pager.ChangeView(exactX, null, null, disableAnimation: true);
             }
             EnsureNeighborhoodVisible(Math.Clamp(_getIndex(), 0, _views.Count - 1));

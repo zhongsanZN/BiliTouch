@@ -127,15 +127,24 @@ public sealed class SponsorBlockService
         {
             if (owner)
             {
-                if (task.IsCompleted)
+                void FinishOwner(Task<IReadOnlyList<SponsorSegment>?> done)
                 {
-                    lock (_gate) _inflight.Remove(key);
+                    IReadOnlyList<SponsorSegment>? completed = done.Status == TaskStatus.RanToCompletion ? done.Result : null;
+                    lock (_gate)
+                    {
+                        _inflight.Remove(key);
+                        // 即使首个调用方的启动等待超时取消，后台已完成的查询结果仍应写入缓存，避免下次重复请求
+                        if (completed != null && !_cache.ContainsKey(key))
+                        {
+                            _cache[key] = completed;
+                            _order.Enqueue(key);
+                            while (_order.Count > CacheCap) _cache.Remove(_order.Dequeue());
+                        }
+                    }
                 }
-                else
-                {
-                    _ = task.ContinueWith(_ => { lock (_gate) _inflight.Remove(key); },
-                        CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-                }
+
+                if (task.IsCompleted) FinishOwner(task);
+                else _ = task.ContinueWith(FinishOwner, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
         }
 

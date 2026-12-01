@@ -46,30 +46,53 @@ public static class ImageDownloader
         var dir = AppPaths.DownloadDir;
         try { Directory.CreateDirectory(dir); } catch { /* 已存在或权限问题, 后面写入会报 */ }
 
-        var path = FileNameUtil.UniquePath(dir, baseName, ext, "image");
-
+        string? reservedPath = null;
         try
         {
+            byte[] bytes;
             // 1) 优先用本地缓存(封面显示时已落盘)
             var cacheFile = Path.Combine(AppPaths.CacheDir, Hashing.Md5Hex(url) + ".jpg");
             if (File.Exists(cacheFile))
             {
-                File.Copy(cacheFile, path, overwrite: false);
-                return path;
+                bytes = await File.ReadAllBytesAsync(cacheFile);
             }
-
-            // 2) 缓存没有就现下载
-            var bytes = await Http.GetByteArrayAsync(url);
+            else
+            {
+                // 2) 缓存没有就现下载（先拿到字节再原子占坑，避免下载期间并发重名互相误删）
+                bytes = await Http.GetByteArrayAsync(url);
+            }
             if (bytes.Length == 0) return null;
-            await File.WriteAllBytesAsync(path, bytes);
-            return path;
+
+            using var fs = CreateUniqueExclusiveFile(dir, baseName, ext, "image", out reservedPath);
+            await fs.WriteAsync(bytes);
+            return reservedPath;
         }
         catch
         {
-            // 写入失败时清掉可能产生的半截文件, 避免留下 0 字节的"损坏下载"
-            try { if (File.Exists(path)) File.Delete(path); } catch { /* 忽略 */ }
+            // 仅清理由本调用独占创建的新文件，绝不误删并发请求已保存的文件
+            if (!string.IsNullOrEmpty(reservedPath))
+                try { if (File.Exists(reservedPath)) File.Delete(reservedPath); } catch { /* 忽略 */ }
             return null;
         }
+    }
+
+    private static FileStream CreateUniqueExclusiveFile(string dir, string baseName, string ext, string fallback, out string path)
+    {
+        for (var attempt = 0; attempt < 32; attempt++)
+        {
+            var candidate = FileNameUtil.UniquePath(dir, attempt == 0 ? baseName : $"{baseName}_{attempt}", ext, fallback);
+            try
+            {
+                path = candidate;
+                return new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            }
+            catch (IOException) when (attempt < 31)
+            {
+                // 并发撞名，重试下一个唯一文件名
+            }
+        }
+        path = Path.Combine(dir, $"{fallback}_{Guid.NewGuid():N}{ext}");
+        return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
     }
 
     /// <summary>从 URL 猜扩展名。B 站的图多为 .jpg/.png/.webp, 猜不到就用 .jpg</summary>
