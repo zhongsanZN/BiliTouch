@@ -376,6 +376,24 @@ public sealed partial class VideoCardControl : UserControl
         };
         flyout.Items.Add(miBlockTitle);
 
+        var miOpenBrowser = new MenuFlyoutItem { Text = "在浏览器中打开", Icon = new FontIcon { Glyph = "\uE8A7" } };
+        miOpenBrowser.Click += (_, _) =>
+        {
+            var url = item.IsLive
+                ? $"https://live.bilibili.com/{item.RoomId}"
+                : $"https://www.bilibili.com/video/{item.Bvid}";
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                CoreHost.ReportError(ex);
+                AppShell.ShowToast($"无法打开浏览器：{ex.Message}");
+            }
+        };
+        flyout.Items.Add(miOpenBrowser);
+
         var miCopy = new MenuFlyoutItem { Text = "复制链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
         miCopy.Click += (_, _) =>
         {

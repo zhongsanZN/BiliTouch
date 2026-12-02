@@ -10,10 +10,10 @@
 ; ============================================================
 #define MyAppName "BiliTouch"
 #ifndef MyAppVersion
-#define MyAppVersion "0.4.1"
+#define MyAppVersion "0.4.2"
 #endif
 #ifndef MyFileVersion
-#define MyFileVersion "0.4.1.0"
+#define MyFileVersion "0.4.2.0"
 #endif
 #define MyAppPublisher "中三"
 #ifndef MyAppExeName

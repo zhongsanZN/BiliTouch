@@ -214,6 +214,26 @@ public sealed partial class BangumiCardControl : UserControl
         };
         flyout.Items.Add(miDownload);
 
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        var miOpenBrowser = new MenuFlyoutItem { Text = "在浏览器中打开", Icon = new FontIcon { Glyph = "\uE8A7" } };
+        miOpenBrowser.Click += (_, _) =>
+        {
+            var url = !string.IsNullOrWhiteSpace(item.Url)
+                ? item.Url
+                : $"https://www.bilibili.com/bangumi/play/ss{item.SeasonId}";
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                CoreHost.ReportError(ex);
+                AppShell.ShowToast($"无法打开浏览器：{ex.Message}");
+            }
+        };
+        flyout.Items.Add(miOpenBrowser);
+
         flyout.ShowAt(PosterHost);
     }
 }

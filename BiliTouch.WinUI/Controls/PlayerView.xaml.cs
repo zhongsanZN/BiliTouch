@@ -49,7 +49,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private string _activeBvid = "";
     private long _activeCid;
     private long _activeAid;
+    private long _activeEpId;
+    private string _activeRedirectUrl = "";
     private int _activeQn = 80;
+    private string? _activeVideoUrl;
+    private string? _activeAudioUrl;
+    private readonly List<string> _activeStreamBackups = new();
+    private readonly List<string> _activeAudioBackups = new();
+    private int _activeStreamBackupIndex;
+    private int _activeStreamTotalBackups;
+    private double _activeStreamStartSec;
+    private int _activeStreamSessionGen;
+    private int _activeStreamMyGen;
+    private string _activeStreamReferer = "";
     private List<(int qn, string desc)> _availableQualities = new();
     private List<AudioTrack> _availableAudioTracks = new();
     private AudioQuality _actualAudioQuality = AudioQuality.Auto;
@@ -554,9 +566,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
 
-        var alreadyPrebound = skipInternalMorph && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
-        _activeBvid = bvid;
+        var alreadyPrebound = skipInternalMorph && !string.IsNullOrWhiteSpace(bvid)
+            && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
+        _activeBvid = bvid ?? "";
         _activeCid = cid;
+        _activeEpId = epId;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
         _seasonEpisodes = null;
         if (!alreadyPrebound)
         {
@@ -581,6 +597,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _skippedSponsors.Clear();
         SponsorMarks.Children.Clear();
         EndOverlay.Visibility = Visibility.Collapsed;
+        HideErrorOverlay();
         CloseCommentPicture();
         CloseCommentDetail(restoreScroll: false);
         SetComposerOpen(false);
@@ -588,7 +605,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         if (!alreadyPrebound)
         {
-            TopTitleText.Text = string.IsNullOrWhiteSpace(title) ? $"正在加载 {bvid}..." : title;
+            var fallbackTitle = !string.IsNullOrWhiteSpace(bvid) ? $"正在加载 {bvid}..." : $"正在加载 ep{epId}...";
+            TopTitleText.Text = string.IsNullOrWhiteSpace(title) ? fallbackTitle : title;
             DetailTitleText.Text = TopTitleText.Text;
             ListenOverlayTitle.Text = TopTitleText.Text;
             TopPartText.Text = "";
@@ -596,11 +614,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         // 1. 若已在实时主窗口完成一镜到底交接（skipInternalMorph），保持 LoadingPoster 无缝承接直至首帧出画；
         //    否则（如播放器内点相关推荐）启动窗内轻盈共享元素飞跃。
-        var pendingAnchor = skipInternalMorph ? null : WinUiSeamlessTransition.PeekPending(bvid);
+        var pendingAnchor = skipInternalMorph || string.IsNullOrWhiteSpace(_activeBvid) ? null : WinUiSeamlessTransition.PeekPending(_activeBvid);
         if (pendingAnchor != null)
         {
             _seamlessRetryCount = 0;
-            ArmSeamlessEntry(bvid, pendingAnchor);
+            ArmSeamlessEntry(_activeBvid, pendingAnchor);
             HideLoadingOverlay();
         }
         else if (skipInternalMorph)
@@ -616,16 +634,40 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         try
         {
-            // 2. 并行/复用预拉稿件元数据
-            var (ok, err, detail) = preloadedDetail != null
-                ? await preloadedDetail
-                : await CoreSvc.Api.GetVideoAsync(bvid);
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            // 2. 并行/复用预拉稿件元数据（纯 ep_id 无 BV 的番剧剧集跳过 UGC view 接口直接走 PGC 播放链路）
+            bool ok = false;
+            string? err = null;
+            VideoDetail? detail = null;
+            if (!string.IsNullOrWhiteSpace(_activeBvid))
+            {
+                (ok, err, detail) = preloadedDetail != null
+                    ? await preloadedDetail
+                    : await CoreSvc.Api.GetVideoAsync(_activeBvid);
+                if (_disposed || sessionGen != _playbackSessionGen) return;
+            }
+
             if (!ok || detail == null)
             {
+                // 番剧/影视剧集若持有 epId，即使 UGC 稿件元数据接口不可用仍可走 PGC 播放链路
+                if (_activeEpId > 0)
+                {
+                    while (_seamlessRunning && !_seamlessFadingOut && !_disposed && sessionGen == _playbackSessionGen)
+                    {
+                        await Task.Delay(16);
+                        if (_disposed || sessionGen != _playbackSessionGen) return;
+                    }
+                    EnsureEngineInitialized();
+                    if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
+                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+                    if (_disposed || sessionGen != _playbackSessionGen) return;
+                    if (_activeCid > 0)
+                        _ = LoadDanmakuAsync(_activeBvid, _activeCid, 0, sessionGen);
+                    return;
+                }
+
                 StopSeamlessMorph(restoreUi: true);
                 HideLoadingOverlay();
-                ShowHud($"获取稿件信息失败：{err ?? "未知错误"}", "\uE783");
+                ShowErrorOverlay("获取稿件信息失败", err ?? "未知错误");
                 return;
             }
 
@@ -642,6 +684,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _detail = detail;
             _activeAid = detail.Aid;
             if (_activeCid <= 0) _activeCid = detail.Cid;
+            if (_activeEpId <= 0 && detail.RedirectEpId > 0) _activeEpId = detail.RedirectEpId;
+            if (!string.IsNullOrWhiteSpace(detail.RedirectUrl)) _activeRedirectUrl = detail.RedirectUrl;
 
             // 优先使用当前分 P 的 dimension（多 P 视频每 P 宽高可能不同），其次稿件主 dimension，并锁定为元数据权威值
             var activePage = detail.Pages.FirstOrDefault(p => p.Cid == _activeCid);
@@ -654,14 +698,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 BindDetailMetadata(detail);
             _preboundDetailBvid = "";
 
-            await OpenStreamAsync(bvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+            await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
             if (_disposed || sessionGen != _playbackSessionGen) return;
 
-            _ = LoadDanmakuAsync(bvid, _activeCid, detail.DurationSec, sessionGen);
+            _ = LoadDanmakuAsync(_activeBvid, _activeCid, detail.DurationSec, sessionGen);
             _ = LoadInteractionStateAsync(detail, sessionGen);
-            _ = LoadSubtitlesAsync(bvid, _activeCid, detail.Aid, sessionGen);
-            _ = LoadSponsorBlockAsync(bvid, _activeCid, sessionGen);
-            _ = LoadRelatedAsync(bvid, sessionGen);
+            _ = LoadSubtitlesAsync(_activeBvid, _activeCid, detail.Aid, sessionGen);
+            _ = LoadSponsorBlockAsync(_activeBvid, _activeCid, sessionGen);
+            _ = LoadRelatedAsync(_activeBvid, sessionGen);
             _ = LoadEpisodesAsync(detail, sessionGen);
             if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
                 _ = LoadCommentsAsync(reset: true);
@@ -672,7 +716,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             CoreHost.ReportError(ex);
             StopSeamlessMorph(restoreUi: true);
             HideLoadingOverlay();
-            ShowHud($"起播异常：{ex.Message}", "\uE783");
+            ShowErrorOverlay("视频起播异常", ex.Message);
         }
     }
 
@@ -687,6 +731,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeBvid = "";
         _activeCid = 0;
         _activeAid = 0;
+        _activeEpId = 0;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
         _detail = null;
         _seasonEpisodes = null;
         _subtitleTracks.Clear();
@@ -695,6 +742,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _skippedSponsors.Clear();
         SponsorMarks.Children.Clear();
         EndOverlay.Visibility = Visibility.Collapsed;
+        HideErrorOverlay();
         TopTitleText.Text = title ?? IOPath.GetFileName(path);
         DetailTitleText.Text = TopTitleText.Text;
         ListenOverlayTitle.Text = TopTitleText.Text;
@@ -727,6 +775,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         _activeBvid = entry.Bvid;
         _activeCid = entry.Cid;
+        _activeEpId = 0;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
         _seasonEpisodes = null;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
@@ -734,6 +785,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _skippedSponsors.Clear();
         SponsorMarks.Children.Clear();
         EndOverlay.Visibility = Visibility.Collapsed;
+        HideErrorOverlay();
         TopTitleText.Text = entry.Title;
         DetailTitleText.Text = entry.Title;
         ListenOverlayTitle.Text = entry.Title;
@@ -765,14 +817,43 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private void ClearStreamFailoverState()
+    {
+        _activeVideoUrl = null;
+        _activeAudioUrl = null;
+        _activeStreamBackups.Clear();
+        _activeAudioBackups.Clear();
+        _activeStreamBackupIndex = 0;
+        _activeStreamTotalBackups = 0;
+        _activeStreamStartSec = 0;
+        _activeStreamSessionGen = 0;
+        _activeStreamMyGen = 0;
+        _activeStreamReferer = "";
+    }
+
     private async Task OpenStreamAsync(string bvid, long cid, int preferredQn, double startSec, int? expectedSessionGen = null)
     {
         var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         var myStreamGen = ++_streamGen;
         if (_disposed || _engine == null) return;
+        ClearStreamFailoverState();
+        HideErrorOverlay();
         ShowLoadingOverlay("正在获取视频流…");
 
-        var play = await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, CoreSvc.Settings.PreferredAudioQuality);
+        var isPgc = _activeEpId > 0;
+        var play = isPgc
+            ? await CoreSvc.Api.GetPgcPlayUrlAsync(_activeEpId, cid, preferredQn, CoreSvc.Settings.PreferredAudioQuality)
+            : await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, CoreSvc.Settings.PreferredAudioQuality);
+
+        // 若 PGC 接口偶发受限但持有有效 BV + CID，再尝试一次普通 UGC 接口兜底
+        if ((!play.ok || string.IsNullOrEmpty(play.url))
+            && isPgc && !string.IsNullOrWhiteSpace(bvid) && cid > 0)
+        {
+            var ugcFallback = await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, CoreSvc.Settings.PreferredAudioQuality);
+            if (ugcFallback.ok && !string.IsNullOrEmpty(ugcFallback.url))
+                play = ugcFallback;
+        }
+
         var eng = _engine;
         if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
             return;
@@ -780,7 +861,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!play.ok || string.IsNullOrEmpty(play.url))
         {
             HideLoadingOverlay();
-            ShowHud($"取流失败：{play.err ?? "无法获取播放地址"}", "\uE783");
+            ShowErrorOverlay("无法获取播放地址", play.err ?? "该视频可能为番剧/充电专属/互动视频或受权限限制，可尝试在浏览器中打开");
             return;
         }
 
@@ -790,18 +871,58 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _actualAudioQuality = play.actualAudio;
         QualityText.Text = QualityLabel(_activeQn);
 
+        // 缓存主/备 CDN 线路（最多 4 组），供 OnErrorOccurred 主线路 403/断流时无感自动切换重试
+        _activeVideoUrl = play.url;
+        _activeAudioUrl = play.audioUrl;
+        if (play.backups != null)
+        {
+            foreach (var bu in play.backups)
+            {
+                if (!string.IsNullOrWhiteSpace(bu)
+                    && !string.Equals(bu, play.url, StringComparison.Ordinal)
+                    && !_activeStreamBackups.Contains(bu))
+                {
+                    _activeStreamBackups.Add(bu);
+                    if (_activeStreamBackups.Count >= 4) break;
+                }
+            }
+        }
+        var matchedAudioTrack = _availableAudioTracks.FirstOrDefault(t => string.Equals(t.Url, play.audioUrl, StringComparison.Ordinal));
+        if (matchedAudioTrack?.BackupUrls != null)
+        {
+            foreach (var abu in matchedAudioTrack.BackupUrls)
+            {
+                if (!string.IsNullOrWhiteSpace(abu)
+                    && !string.Equals(abu, play.audioUrl, StringComparison.Ordinal)
+                    && !_activeAudioBackups.Contains(abu))
+                {
+                    _activeAudioBackups.Add(abu);
+                    if (_activeAudioBackups.Count >= 4) break;
+                }
+            }
+        }
+        _activeStreamBackupIndex = 0;
+        _activeStreamTotalBackups = Math.Max(_activeStreamBackups.Count, _activeAudioBackups.Count);
+        _activeStreamStartSec = startSec;
+        _activeStreamSessionGen = sessionGen;
+        _activeStreamMyGen = myStreamGen;
+        _activeStreamReferer = isPgc
+            ? $"https://www.bilibili.com/bangumi/play/ep{_activeEpId}"
+            : $"https://www.bilibili.com/video/{bvid}";
+
         if (startSec <= 0.5)
         {
             eng.Danmaku.ClearAll();
             eng.Danmaku.ResetClock(0);
         }
 
+        var streamTitle = _detail?.Title ?? (!string.IsNullOrWhiteSpace(bvid) ? bvid : $"ep{_activeEpId}");
         await eng.OpenAsync(new MediaSourceRequest
         {
             VideoUri = play.url,
             AudioUri = play.audioUrl,
-            Title = _detail?.Title ?? bvid,
-            Referer = $"https://www.bilibili.com/video/{bvid}",
+            Title = streamTitle,
+            Referer = _activeStreamReferer,
             UserAgent = HttpDefaults.UserAgent,
             InitialVolume = CoreSvc.Settings.PlayerVolume,
             InitialMuted = eng.IsMuted,
@@ -2193,6 +2314,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         HideLoadingOverlay();
+        HideErrorOverlay();
         if (LoadingPosterImg.Visibility == Visibility.Visible)
         {
             LoadingPosterImg.Opacity = 0.0;
@@ -2770,7 +2892,67 @@ public sealed partial class PlayerView : UserControl, IDisposable
         LoadingOverlay.Visibility = Visibility.Collapsed;
     }
 
-    private void OnErrorOccurred(string msg) => ShowHud(msg, "\uE783");
+    private void OnErrorOccurred(string msg)
+    {
+        if (_disposed) return;
+
+        // 主 CDN 节点 403 / 断流 / 连接失败时，先按顺序自动切换备用 CDN 线路重试，全部耗尽后再弹出错误浮层
+        var isGpuReset = !string.IsNullOrEmpty(msg) && msg.Contains("显卡渲染设备", StringComparison.Ordinal);
+        if (!isGpuReset
+            && _activeStreamSessionGen == _playbackSessionGen
+            && _activeStreamMyGen == _streamGen
+            && _activeStreamBackupIndex < _activeStreamTotalBackups
+            && _engine != null && _engine.IsInitialized)
+        {
+            var idx = _activeStreamBackupIndex++;
+            var nextVideo = idx < _activeStreamBackups.Count ? _activeStreamBackups[idx] : _activeVideoUrl;
+            var nextAudio = idx < _activeAudioBackups.Count ? _activeAudioBackups[idx] : _activeAudioUrl;
+            if (!string.IsNullOrWhiteSpace(nextVideo))
+            {
+                var attempt = _activeStreamBackupIndex;
+                var total = _activeStreamTotalBackups;
+                var resumeSec = _engine.Position.TotalSeconds > 1.0 ? _engine.Position.TotalSeconds : _activeStreamStartSec;
+                ShowLoadingOverlay($"主线路异常，自动切换备用线路 ({attempt}/{total})…");
+                ShowHud($"自动切换备用线路 ({attempt}/{total})…", "\uE72C");
+                _ = RetryBackupStreamAsync(nextVideo, nextAudio, resumeSec, _activeStreamSessionGen, _activeStreamMyGen);
+                return;
+            }
+        }
+
+        HideLoadingOverlay();
+        ShowErrorOverlay("播放出错", msg);
+    }
+
+    private async Task RetryBackupStreamAsync(string videoUrl, string? audioUrl, double resumeSec, int sessionGen, int myStreamGen)
+    {
+        try
+        {
+            var eng = _engine;
+            if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
+                return;
+
+            var streamTitle = _detail?.Title ?? (!string.IsNullOrWhiteSpace(_activeBvid) ? _activeBvid : $"ep{_activeEpId}");
+            await eng.OpenAsync(new MediaSourceRequest
+            {
+                VideoUri = videoUrl,
+                AudioUri = audioUrl,
+                Title = streamTitle,
+                Referer = _activeStreamReferer,
+                UserAgent = HttpDefaults.UserAgent,
+                InitialVolume = CoreSvc.Settings.PlayerVolume,
+                InitialMuted = eng.IsMuted,
+                InitialRate = eng.PlaybackRate,
+                StartPositionSeconds = resumeSec
+            });
+        }
+        catch (Exception ex)
+        {
+            if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen) return;
+            CoreHost.ReportError(ex);
+            HideLoadingOverlay();
+            ShowErrorOverlay("备用线路播放失败", ex.Message);
+        }
+    }
 
     private void OnEndReached()
     {
@@ -2979,7 +3161,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             {
                 try
                 {
-                    if (_disposed || string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0) return;
+                    if (_disposed || (_activeEpId <= 0 && (string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0))) return;
                     var pos = _engine?.Position.TotalSeconds ?? 0;
                     await OpenStreamAsync(_activeBvid, _activeCid, q, pos);
                     if (!_disposed) ShowHud($"已切换画质：{desc}");
@@ -3307,7 +3489,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         flyout.Hide();
                         CoreSvc.Settings.PreferredAudioQuality = track.Quality;
                         CoreSvc.Settings.Save();
-                        if (!_disposed && !string.IsNullOrWhiteSpace(_activeBvid) && _activeCid > 0)
+                        if (!_disposed && (_activeEpId > 0 || (!string.IsNullOrWhiteSpace(_activeBvid) && _activeCid > 0)))
                         {
                             var pos = _engine?.Position.TotalSeconds ?? 0;
                             await OpenStreamAsync(_activeBvid, _activeCid, _activeQn, pos);
@@ -3478,7 +3660,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         catch (Exception ex) { CoreHost.ReportError(ex); }
     }
 
-    private void OnTripleRightTapped(object sender, RightTappedRoutedEventArgs e) => _ = RunTripleAsync();
+    private void OnTripleRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (e.PointerDeviceType == PointerDeviceType.Touch) { e.Handled = true; return; }
+        e.Handled = true;
+        _ = RunTripleAsync();
+    }
 
     private async Task RunTripleAsync()
     {
@@ -3533,6 +3720,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnFavRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         e.Handled = true;
+        if (e.PointerDeviceType == PointerDeviceType.Touch) return;
         _favHoldTimer?.Stop();
         ResetFavRing();
         _favHeld = false;
@@ -3843,9 +4031,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnCopyLinkClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_activeBvid)) return;
+        var url = GetCurrentShareUrl();
+        if (string.IsNullOrEmpty(url)) return;
         var dp = new DataPackage();
-        dp.SetText($"https://www.bilibili.com/video/{_activeBvid}");
+        dp.SetText(url);
         Clipboard.SetContent(dp);
         ShowHud("已复制视频链接");
     }
@@ -4412,6 +4601,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStageRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (_disposed || IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
+        // 触屏长按用于 2x 倍速快进，Windows 会将其合成为 PointerDeviceType.Touch 的 RightTapped（及偶发尾随合成右键）；
+        // 必须拦截丢弃触屏触发，仅放行触控板双指点按 / 鼠标右键 / 触控笔侧键右键，彻底杜绝触屏长按加速后误弹菜单！
+        if (e.PointerDeviceType == PointerDeviceType.Touch
+            || _holdSpeedActive
+            || Environment.TickCount64 - _lastTouchInputTick < 700)
+        {
+            e.Handled = true;
+            return;
+        }
         e.Handled = true;
 
         var menu = new MenuFlyout();
@@ -4482,7 +4680,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 {
                     try
                     {
-                        if (_disposed || string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0) return;
+                        if (_disposed || (_activeEpId <= 0 && (string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0))) return;
                         var pos = _engine?.Position.TotalSeconds ?? 0;
                         await OpenStreamAsync(_activeBvid, _activeCid, q, pos);
                         if (!_disposed) ShowHud($"已切换画质：{d}");
@@ -4537,20 +4735,29 @@ public sealed partial class PlayerView : UserControl, IDisposable
         statsItem.Click += (_, _) => ToggleStatsOverlay();
         menu.Items.Add(statsItem);
 
-        if (!string.IsNullOrWhiteSpace(_activeBvid))
+        var shareUrl = GetCurrentShareUrl();
+        if (!string.IsNullOrWhiteSpace(shareUrl))
         {
+            var openBrowser = new MenuFlyoutItem { Text = "在浏览器中打开", Icon = new FontIcon { Glyph = "\uE8A7" } };
+            openBrowser.Click += (_, _) => OpenCurrentVideoInExternalBrowser();
+            menu.Items.Add(openBrowser);
+
             var copyUrl = new MenuFlyoutItem { Text = "复制视频链接" };
-            copyUrl.Click += (_, _) => CopyTextToClipboard($"https://www.bilibili.com/video/{_activeBvid}", "已复制视频链接");
+            copyUrl.Click += (_, _) => CopyTextToClipboard(shareUrl, "已复制视频链接");
             menu.Items.Add(copyUrl);
 
             var curSec = (int)Math.Max(0, _engine?.Position.TotalSeconds ?? 0);
+            var sep = shareUrl.Contains('?') ? "&" : "?";
             var copyTimeUrl = new MenuFlyoutItem { Text = $"复制空降链接（{FormatTime(TimeSpan.FromSeconds(curSec))}）" };
-            copyTimeUrl.Click += (_, _) => CopyTextToClipboard($"https://www.bilibili.com/video/{_activeBvid}?t={curSec}", "已复制当前时间点链接");
+            copyTimeUrl.Click += (_, _) => CopyTextToClipboard($"{shareUrl}{sep}t={curSec}", "已复制当前时间点链接");
             menu.Items.Add(copyTimeUrl);
 
-            var copyBv = new MenuFlyoutItem { Text = $"复制 BV 号（{_activeBvid}）" };
-            copyBv.Click += (_, _) => CopyTextToClipboard(_activeBvid, $"已复制 {_activeBvid}");
-            menu.Items.Add(copyBv);
+            if (!string.IsNullOrWhiteSpace(_activeBvid))
+            {
+                var copyBv = new MenuFlyoutItem { Text = $"复制 BV 号（{_activeBvid}）" };
+                copyBv.Click += (_, _) => CopyTextToClipboard(_activeBvid, $"已复制 {_activeBvid}");
+                menu.Items.Add(copyBv);
+            }
         }
 
         var helpItem = new MenuFlyoutItem { Text = "键盘快捷键说明" };
@@ -4559,6 +4766,61 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         BindControlBarFlyout(menu);
         menu.ShowAt(VideoStage, new FlyoutShowOptions { Position = e.GetPosition(VideoStage) });
+    }
+
+    private string? GetCurrentShareUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(_activeRedirectUrl))
+            return _activeRedirectUrl;
+        if (_activeEpId > 0)
+            return $"https://www.bilibili.com/bangumi/play/ep{_activeEpId}";
+        if (!string.IsNullOrWhiteSpace(_activeBvid))
+            return $"https://www.bilibili.com/video/{_activeBvid}";
+        return null;
+    }
+
+    private void ShowErrorOverlay(string title, string message)
+    {
+        ErrorOverlayTitle.Text = title;
+        ErrorOverlayMessage.Text = message;
+        BtnErrorOpenBrowser.Visibility = !string.IsNullOrWhiteSpace(GetCurrentShareUrl()) ? Visibility.Visible : Visibility.Collapsed;
+        ErrorOverlay.Visibility = Visibility.Visible;
+        ShowHud($"{title}：{message}", "\uE783");
+    }
+
+    private void HideErrorOverlay()
+    {
+        if (ErrorOverlay != null) ErrorOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnErrorRetryClick(object sender, RoutedEventArgs e)
+    {
+        HideErrorOverlay();
+        if (_activeEpId > 0 || !string.IsNullOrWhiteSpace(_activeBvid))
+        {
+            EnsureEngineInitialized();
+            if (_activeEpId > 0 || (_activeCid > 0 && _detail != null))
+                _ = OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
+            else
+                _ = PlayBvidAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId);
+        }
+    }
+
+    private void OnErrorOpenBrowserClick(object sender, RoutedEventArgs e) => OpenCurrentVideoInExternalBrowser();
+
+    private void OpenCurrentVideoInExternalBrowser()
+    {
+        var url = GetCurrentShareUrl();
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            ShowHud($"无法打开浏览器：{ex.Message}", "\uE783");
+        }
     }
 
     private void ToggleStatsOverlay()
@@ -5230,6 +5492,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeBvid = "";
         _activeAid = 0;
         _activeCid = 0;
+        _activeEpId = 0;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
+        HideErrorOverlay();
         _detectedVideoWidth = 0;
         _detectedVideoHeight = 0;
         _videoSizeFromMetadata = false;

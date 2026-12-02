@@ -34,6 +34,7 @@ internal static class V041StabilizationTests
         TestDashRemuxerCo64Box(check);
         TestDecoupledHdrSuperResAudioPointerSettings(check);
         TestCommentHotReplyPreviewPriorityAndDanmakuMoving(check);
+        TestPgcRedirectAndBackupStreamParsing(check);
     }
 
     private static void TestSemVerComparison(Action<bool, string> check)
@@ -457,5 +458,108 @@ internal static class V041StabilizationTests
 
         dm.EmitImmediate("自发弹幕", 0xFB7299, mode: 1, viewportWidth: 1280, viewportHeight: 720, isSelf: true);
         check(dm.HasMovingItems(isPlaying: false), "DanmakuEngine.HasMovingItems stays true while paused when live/self danmaku is active");
+    }
+
+    private static void TestPgcRedirectAndBackupStreamParsing(Action<bool, string> check)
+    {
+        // 1. redirect_url 提取番剧 ep_id
+        check(ApiClient.TryExtractEpId("https://www.bilibili.com/bangumi/play/ep323085") == 323085,
+            "ApiClient.TryExtractEpId extracts ep323085 from standard bangumi redirect_url");
+        check(ApiClient.TryExtractEpId("https://www.bilibili.com/bangumi/play/ep789012?from_spmid=666.25") == 789012,
+            "ApiClient.TryExtractEpId extracts ep_id when query parameters are present");
+        check(ApiClient.TryExtractEpId("https://www.bilibili.com/video/BV1xx411c7mD") == 0
+            && ApiClient.TryExtractEpId(null) == 0
+            && ApiClient.TryExtractEpId("") == 0,
+            "ApiClient.TryExtractEpId returns 0 for non-PGC or empty URLs");
+
+        // 2. PGC v2 durls 与标准 durl 单流及备用线路提取
+        const string pgcDurlsJson = """
+        {
+          "quality": 64,
+          "timelength": 1440000,
+          "accept_quality": [80, 64, 32],
+          "durls": [
+            {
+              "quality": 80,
+              "durl": [
+                {
+                  "url": "https://cdn-primary.example/ep.mp4",
+                  "backup_url": [
+                    "https://cdn-b1.example/ep.mp4",
+                    "https://cdn-b2.example/ep.mp4",
+                    "https://cdn-primary.example/ep.mp4"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """;
+        using (var doc = JsonDocument.Parse(pgcDurlsJson))
+        {
+            var ok = ApiClient.TryParseSingleDurlPayload(doc.RootElement, out var url, out var backups, out var qn, out var quals, out var dur);
+            check(ok && url == "https://cdn-primary.example/ep.mp4" && qn == 80 && dur == 1440000
+                && backups.Count == 2 && backups[0] == "https://cdn-b1.example/ep.mp4" && quals.Count == 3,
+                $"TryParseSingleDurlPayload parses PGC v2 durls with deduplicated backups (backups={backups.Count}, qn={qn})");
+        }
+
+        const string multiSegJson = """
+        {
+          "quality": 64,
+          "durl": [
+            { "url": "https://cdn.example/part1.flv" },
+            { "url": "https://cdn.example/part2.flv" }
+          ]
+        }
+        """;
+        using (var doc = JsonDocument.Parse(multiSegJson))
+        {
+            var ok = ApiClient.TryParseSingleDurlPayload(doc.RootElement, out _, out _, out _, out _, out _);
+            check(!ok, "TryParseSingleDurlPayload rejects multi-segment durl payloads");
+        }
+
+        // 3. DASH 视频/音频备用 CDN 线路提取（含 HEVC 优先 + 音频 BackupUrls）
+        const string dashJson = """
+        {
+          "timelength": 120000,
+          "dash": {
+            "video": [
+              {
+                "id": 80,
+                "codecs": "avc1.640032",
+                "baseUrl": "https://v-avc.example/main.m4s",
+                "backupUrl": ["https://v-avc.example/b1.m4s"]
+              },
+              {
+                "id": 80,
+                "codecs": "hev1.1.6.L120.90",
+                "base_url": "https://v-hevc.example/main.m4s",
+                "backup_url": ["https://v-hevc.example/b1.m4s", "https://v-hevc.example/b2.m4s"]
+              }
+            ],
+            "audio": [
+              {
+                "id": 30280,
+                "bandwidth": 192000,
+                "codecs": "mp4a.40.2",
+                "base_url": "https://a-high.example/main.m4s",
+                "backup_url": ["https://a-high.example/b1.m4s", "https://a-high.example/b2.m4s"]
+              }
+            ]
+          }
+        }
+        """;
+        using (var doc = JsonDocument.Parse(dashJson))
+        {
+            var api = new ApiClient();
+            var parsed = api.ParseDashPayloadAsync(doc.RootElement, 80, AudioQuality.Auto, allowRemux: false).GetAwaiter().GetResult();
+            check(parsed.ok
+                && parsed.actualQn == 80
+                && !string.IsNullOrEmpty(parsed.url) && parsed.url.Contains("v-hevc", StringComparison.Ordinal)
+                && parsed.backups.Count == 2
+                && parsed.audioTracks.Count == 1
+                && parsed.audioTracks[0].BackupUrls.Count == 2,
+                $"ParseDashPayloadAsync selects HEVC and preserves video/audio backup URLs (vBackups={parsed.backups.Count}, aBackups={parsed.audioTracks.FirstOrDefault()?.BackupUrls.Count ?? 0})");
+        }
     }
 }

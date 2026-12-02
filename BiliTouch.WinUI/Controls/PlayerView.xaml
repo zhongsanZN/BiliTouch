@@ -177,6 +177,7 @@
             <Grid x:Name="VideoStageHost" Grid.Row="0" Grid.Column="0" Background="Black" SizeChanged="OnVideoStageSizeChanged">
                 <Grid x:Name="VideoStage"
                       Background="Black"
+                      IsHoldingEnabled="False"
                       RightTapped="OnStageRightTapped"
                       PointerPressed="OnStagePointerPressed"
                       PointerMoved="OnStagePointerMoved"
@@ -247,6 +248,19 @@
                             </controls:SkinGlyphControl>
                             <TextBlock Text="已播完" FontSize="13" Foreground="#DDDDDD" HorizontalAlignment="Center" />
                             <Button Content="重播" Style="{StaticResource BiliAccentButtonStyle}" Padding="24,7" HorizontalAlignment="Center" Click="OnReplayClick" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 起播 / 取流失败兜底遮罩（提供一键重试与系统浏览器直达，避免黑屏干等） -->
+                    <Border x:Name="ErrorOverlay" Background="#D8000000" Visibility="Collapsed">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420" Padding="24" Spacing="12">
+                            <TextBlock Text="&#xE783;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="30" Foreground="{StaticResource BiliAccentTextBrush}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="ErrorOverlayTitle" Text="视频暂时无法播放" FontSize="15" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="ErrorOverlayMessage" Text="" FontSize="12.5" Foreground="#C8FFFFFF" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
+                                <Button Content="重试" Style="{StaticResource BiliTagChipStyle}" Padding="18,7" Click="OnErrorRetryClick" />
+                                <Button x:Name="BtnErrorOpenBrowser" Content="在浏览器中打开" Style="{StaticResource BiliAccentButtonStyle}" Padding="18,7" Click="OnErrorOpenBrowserClick" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 

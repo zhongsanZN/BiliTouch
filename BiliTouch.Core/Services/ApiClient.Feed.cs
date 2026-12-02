@@ -396,6 +396,13 @@ public partial class ApiClient
             detail.Pubdate = GetLong(d, "pubdate");
             (detail.VideoWidth, detail.VideoHeight) = ParseDimension(d);
 
+            var redirectUrl = GetStr(d, "redirect_url");
+            if (!string.IsNullOrEmpty(redirectUrl))
+            {
+                detail.RedirectUrl = UrlUtil.Normalize(redirectUrl);
+                detail.RedirectEpId = TryExtractEpId(redirectUrl);
+            }
+
             // 多分P: 全部解析, 不只取第一页。
             //
             // ★ 以前这里只取 pages[0].cid 用于播放, 于是"克拉克森的农场 1-5季"
@@ -453,6 +460,14 @@ public partial class ApiClient
     }
 
     // ---------------------------------------------------------------- 视频合集
+
+    /// <summary>从番剧 redirect_url（如 https://www.bilibili.com/bangumi/play/ep323085）解析 ep_id。</summary>
+    public static long TryExtractEpId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return 0;
+        var m = System.Text.RegularExpressions.Regex.Match(url, @"/ep(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return m.Success && long.TryParse(m.Groups[1].Value, out var epId) && epId > 0 ? epId : 0;
+    }
 
     /// <summary>解析 view/pages 里的 dimension 对象（rotate 为奇数或 90/270 时交换宽高）。</summary>
     internal static (int Width, int Height) ParseDimension(JsonElement container)

@@ -105,257 +105,13 @@ public partial class ApiClient
             ApplyTryLook(ps);
             var (code, _, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/player/wbi/playurl", ps, sign: true);
-            if (code == 0 && data != null &&
-                data.Value.TryGetProperty("dash", out var dash) && dash.ValueKind == JsonValueKind.Object)
+            if (code == 0 && data != null)
             {
-                long dur = data.Value.TryGetProperty("timelength", out var tl) && tl.ValueKind == JsonValueKind.Number
-                    ? tl.GetInt64() : 0;
-
-                string? videoUrl = null, audioUrl = null;
-                var backups = new List<string>();
-                int chosenQn = 0;
-                // 短视频做本地合流要用到这几项(码率用于估算体积, 其余写进容器)
-                JsonElement? chosen = null;
-                JsonElement? chosenAudio = null;
-
-                if (dash.TryGetProperty("video", out var videos) && videos.ValueKind == JsonValueKind.Array)
-                {
-                    // 收集可用清晰度(按 id 去重, 从高到低)
-                    var seen = new HashSet<int>();
-                    foreach (var v in videos.EnumerateArray())
-                    {
-                        var id = GetInt(v, "id");
-                        if (id > 0 && seen.Add(id))
-                            qualities.Add((id, QnToLabel(id)));
-                    }
-                    qualities.Sort((a, b) => b.qn.CompareTo(a.qn));
-
-                    // 选流: 不超过请求 qn 的最高清晰度; **同档优先 HEVC**。
-                    //
-                    // ★ 为什么同档优先 hevc 而不是 avc(2026-09-28 实测, 见下):
-                    //   同一个视频(限免 4K 样片 BV1NGZtBwELa)同一档清晰度, 服务端同时给
-                    //   avc 与 hevc 两条流, 声明码率差一倍:
-                    //       id=120(4K)    avc 12.60Mbps   hevc 7.03Mbps   (hevc 省 44%)
-                    //       id=112(1080P+) avc  4.17Mbps   hevc 2.63Mbps   (省 37%)
-                    //       id=80 (1080P)  avc  2.67Mbps   hevc 1.34Mbps   (省 50%)
-                    //   同画质(同一档 qn)下 hevc 只要一半左右的数据量。原来"同档优先 avc"等于
-                    //   每次起播/跳转都要多搬 40%~100% 的字节 —— 4K 档最明显, 这正是
-                    //   "缓冲特别久"的主因之一。硬解(VLC 默认 avcodec-hw=any)对 hevc 与 avc
-                    //   同样支持, 所以这不是"拿兼容性换速度"。
-                    //   av01(若有)排在最后: 体积更小但硬解支持面窄, 不主动选。
-                    JsonElement best = default; int bestId = 0; int bestRank = -1;
-                    foreach (var v in videos.EnumerateArray())
-                    {
-                        var id = GetInt(v, "id");
-                        var codec = GetStr(v, "codecs");
-                        if (id <= 0 || id > qn) continue;
-                        var rank = CodecRank(codec);
-                        if (bestId == 0 || id > bestId || (id == bestId && rank > bestRank))
-                        {
-                            best = v; bestId = id; bestRank = rank;
-                        }
-                    }
-                    // 请求的 qn 不可用时取最高档(同档仍按上面的编码优先级挑)
-                    if (bestId == 0 && videos.GetArrayLength() > 0)
-                    {
-                        foreach (var v in videos.EnumerateArray())
-                        {
-                            var id = GetInt(v, "id");
-                            var rank = CodecRank(GetStr(v, "codecs"));
-                            if (id > bestId || (id == bestId && rank > bestRank))
-                            {
-                                best = v; bestId = id; bestRank = rank;
-                            }
-                        }
-                    }
-                    if (bestId > 0)
-                    {
-                        // ★ 线路选择交给 CdnService(2026-10-03 新增, 设置页可配)。
-                        //   它负责三件事: 按用户策略(自动测速/手动指定/跟随服务端)选线路、
-                        //   剔除 PCDN、全部失败时回退。详细依据见 Services/CdnService.cs。
-                        //
-                        //   以前这里只有一条静态规则"优先非 mcdn", 问题是:
-                        //     · 无法利用"各家 CDN 同一时刻吞吐差 4 倍"这件事(实测 2.5~11MB/s);
-                        //     · 认不出**伪装域名** —— 实测 B 站给过
-                        //       `mv0bz14m.edge.mountaintoys.cn`(query 里 os=mcdn), 域名看不出
-                        //       PCDN 特征, 旧规则会把它当成正常线路用。
-                        var cands = new List<string>();
-                        var baseUrl = GetStr(best, "baseUrl");
-                        if(baseUrl.Length==0)baseUrl=GetStr(best,"base_url");
-                        if (baseUrl.Length > 0) cands.Add(baseUrl);
-                        if ((best.TryGetProperty("backupUrl", out var bu) || best.TryGetProperty("backup_url",out bu)) && bu.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var u in bu.EnumerateArray())
-                            {
-                                var s = u.GetString();
-                                if (!string.IsNullOrEmpty(s)) cands.Add(s);
-                            }
-                        }
-                        if (cands.Count > 0)
-                        {
-                            var picked = await CdnService.Instance.SelectUrlAsync(cands[0], cands);
-                            videoUrl = picked;
-                            // 备用线路 = 其余候选(去重、且不包含已选中的那条)
-                            foreach (var c in cands)
-                                if (!string.Equals(c, picked, StringComparison.Ordinal) && !backups.Contains(c))
-                                    backups.Add(c);
-                            chosenQn = bestId;
-                            chosen = best;
-                        }
-                    }
-                }
-
-                // ---- 音轨: 三处都要看(2026-11-04) ----
-                //   dash.audio[]       AAC(30216/30232/30280)
-                //   dash.flac.audio[]  Hi-Res 无损(30251) —— 大会员且 UP 上传了才有
-                //   dash.dolby.audio[] 杜比全景声(30250) —— 大会员
-                // ★ 原来只读第一处并按带宽取最高, 于是 Hi-Res 永远拿不到。
-                //   现在把三处全收进 audioTracks, 再按用户选的档位挑一条。
-                var dashAudioTracks = new List<AudioTrack>();
-                var dashActualAudio = AudioQuality.Auto;
-                // AudioTrack → 原始 JsonElement: 短视频合流要用码率/编码写进容器
-                var audioElements = new Dictionary<AudioTrack, JsonElement>();
-                void AddAudioCandidates(JsonElement a, AudioQuality q, string label, int fallbackTrackId = 0)
-                {
-                    if(a.ValueKind!=JsonValueKind.Object)return;
-                    var acands = new List<string>();
-                    var abase = GetStr(a, "baseUrl");
-                    if(abase.Length==0)abase=GetStr(a,"base_url");
-                    if (abase.Length > 0) acands.Add(abase);
-                    if ((a.TryGetProperty("backupUrl", out var abu) || a.TryGetProperty("backup_url",out abu)) && abu.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var u in abu.EnumerateArray())
-                        {
-                            var s = u.GetString();
-                            if (!string.IsNullOrEmpty(s)) acands.Add(s);
-                        }
-                    }
-                    if (acands.Count == 0) return;
-                    var rawId = (int)GetLong(a, "id");
-                    var track = new AudioTrack
-                    {
-                        Quality = q,
-                        TrackId = rawId > 0 ? rawId : fallbackTrackId,
-                        Label = label,
-                        Bandwidth = GetLong(a, "bandwidth"),
-                        Codecs = GetStr(a, "codecs"),
-                        // 音轨复用视频那次测速的结果, 不单独测速(见 SelectSecondaryUrl 的说明)
-                        Url = CdnService.Instance.SelectSecondaryUrl(acands[0], acands),
-                    };
-                    dashAudioTracks.Add(track);
-                    audioElements[track] = a.Clone();
-                }
-
-                if (dash.TryGetProperty("audio", out var audios) && audios.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var a in audios.EnumerateArray())
-                    {
-                        var id = (int)GetLong(a, "id");
-                        var q = id switch
-                        {
-                            30216 => AudioQuality.Standard,
-                            30280 => AudioQuality.High,
-                            _ => AudioQuality.High,   // 30232 等归到"高品质"一档显示
-                        };
-                        var label = id switch
-                        {
-                            30216 => "标准音质",
-                            30280 => "高品质",
-                            30232 => "较高音质",
-                            _ => "音质 " + id,
-                        };
-                        AddAudioCandidates(a, q, label, id);
-                    }
-                }
-
-                void AddPremium(string name,AudioQuality quality,string label,int fallbackTrackId)
-                {
-                    if(!dash.TryGetProperty(name,out var group) || group.ValueKind!=JsonValueKind.Object || !group.TryGetProperty("audio",out var tracks))return;
-                    if(tracks.ValueKind==JsonValueKind.Object)AddAudioCandidates(tracks,quality,label,fallbackTrackId);
-                    else if(tracks.ValueKind==JsonValueKind.Array)
-                        foreach(var track in tracks.EnumerateArray())AddAudioCandidates(track,quality,label,fallbackTrackId);
-                }
-                AddPremium("flac",AudioQuality.HiRes,"Hi-Res 无损",30251);
-                AddPremium("dolby",AudioQuality.Dolby,"杜比全景声",30250);
-                // 按码率降序排列，码率相同或为 0 时按 TrackId 降序（30280 > 30232 > 30216）
-                dashAudioTracks.Sort((left, right) =>
-                {
-                    var bw = right.Bandwidth.CompareTo(left.Bandwidth);
-                    return bw != 0 ? bw : right.TrackId.CompareTo(left.TrackId);
-                });
-
-                AudioTrack? BestStereoAac() =>
-                    dashAudioTracks
-                        .Where(t => t.Quality is AudioQuality.High or AudioQuality.Standard)
-                        .OrderByDescending(t => t.Bandwidth)
-                        .ThenByDescending(t => t.TrackId)
-                        .FirstOrDefault();
-
-                // 按档位挑一条（杜比采用可选方案，默认不强选杜比下混）：
-                //   Auto  → Hi-Res > 最高立体声 AAC（仅当无 AAC 时兜底杜比）
-                //   HiRes → Hi-Res > 最高立体声 AAC（不自动落到杜比）
-                //   Dolby → 杜比 > Hi-Res > 最高立体声 AAC
-                //   High/Standard → 对应立体声 AAC 档
-                AudioTrack? pick = null;
-                if (audioQuality == AudioQuality.Auto)
-                {
-                    pick = dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.HiRes)
-                        ?? BestStereoAac()
-                        ?? dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.Dolby)
-                        ?? dashAudioTracks.FirstOrDefault();
-                }
-                else
-                {
-                    pick = dashAudioTracks.FirstOrDefault(t => t.Quality == audioQuality);
-                    if (pick == null && audioQuality == AudioQuality.Dolby)
-                    {
-                        pick = dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.HiRes)
-                            ?? BestStereoAac();
-                    }
-                    else if (pick == null && audioQuality == AudioQuality.HiRes)
-                    {
-                        pick = BestStereoAac();
-                    }
-                    else if (pick == null && audioQuality is AudioQuality.High or AudioQuality.Standard)
-                    {
-                        pick = BestStereoAac();
-                    }
-                    pick ??= BestStereoAac() ?? dashAudioTracks.FirstOrDefault();
-                }
-                if (pick != null)
-                {
-                    audioUrl = pick.Url;
-                    dashActualAudio = pick.Quality;
-                    if (audioElements.TryGetValue(pick, out var el)) chosenAudio = el;
-                }
-
-                if (!string.IsNullOrEmpty(videoUrl))
-                {
-                    // ---- 短视频: 顺带给出"本地合流"所需的规格(播放器后台下载并合成本地文件) ----
-                    // 注意这里**不改播放地址**: 起播仍然用远端 DASH(零等待), 合流是后台在做,
-                    // 就绪后播放器再切过去。见 ShortVideoRemuxThresholdMs 的说明。
-                    DashStreams? remux = null;
-                    if (dur > 0 && dur <= ShortVideoRemuxThresholdMs &&
-                        !string.IsNullOrEmpty(audioUrl) && chosen != null && chosenAudio != null)
-                    {
-                        var v = chosen.Value;
-                        var au = chosenAudio.Value;
-                        remux = new DashStreams
-                        {
-                            VideoUrl = videoUrl!,
-                            AudioUrl = audioUrl!,
-                            DurationMs = dur,
-                            VideoBandwidth = GetLong(v, "bandwidth"),
-                            VideoCodecs = GetStr(v, "codecs"),
-                            VideoWidth = GetInt(v, "width"),
-                            VideoHeight = GetInt(v, "height"),
-                            AudioBandwidth = GetLong(au, "bandwidth"),
-                            AudioCodecs = GetStr(au, "codecs"),
-                            SelectedAudioQuality = dashActualAudio
-                        };
-                    }
-                    return (true, null, videoUrl, backups, dur, qualities, chosenQn, audioUrl, remux, dashAudioTracks, dashActualAudio);
-                }
+                var parsed = await ParseDashPayloadAsync(data.Value, qn, audioQuality, allowRemux: true);
+                if (parsed.ok)
+                    return (true, null, parsed.url, parsed.backups, parsed.durationMs, parsed.qualities,
+                        parsed.actualQn, parsed.audioUrl, parsed.remux, parsed.audioTracks, parsed.actualAudio);
+                if (parsed.qualities.Count > 0) qualities = parsed.qualities;
             }
 
             // ---- 2. 回退 durl 单流 ----
@@ -376,6 +132,379 @@ public partial class ApiClient
                 null, new List<string>(), 0, qualities, 0, null, null,
                 new List<AudioTrack>(), AudioQuality.Auto);
         }
+    }
+
+    /// <summary>
+    /// 番剧 / 电影 / 纪录片等 PGC 专用取流接口：优先走 /pgc/player/web/v2/playurl（result.video_info.dash），
+    /// 不可用时自动降级到 /pgc/player/web/playurl（v1 result.dash / durl），复用同一套 HEVC 编码、CDN 优选与音轨策略。
+    /// </summary>
+    public async Task<(bool ok, string? err, string? url, List<string> backups, long durationMs,
+        List<(int qn, string label)> qualities, int actualQn, string? audioUrl, DashStreams? remux,
+        List<AudioTrack> audioTracks, AudioQuality actualAudio)>
+        GetPgcPlayUrlAsync(long epId, long cid = 0, int qn = 80, AudioQuality audioQuality = AudioQuality.Auto)
+    {
+        var qualities = new List<(int qn, string label)>();
+        var emptyAudio = new List<AudioTrack>();
+        if (epId <= 0)
+            return (false, "缺少有效的番剧 ep_id", null, new List<string>(), 0, qualities, 0, null, null, emptyAudio, AudioQuality.Auto);
+
+        try
+        {
+            await EnsureBuvidAsync();
+            var reqQn = qn == QualityPreference.AutoQn ? 127 : qn;
+            var ps = new Dictionary<string, string>
+            {
+                ["ep_id"] = epId.ToString(),
+                ["qn"] = reqQn.ToString(),
+                ["fnval"] = "4048",
+                ["fnver"] = "0",
+                ["fourk"] = "1",
+                ["drm_tech_type"] = "2",
+                ["support_multi_audio"] = "true"
+            };
+            if (cid > 0) ps["cid"] = cid.ToString();
+            var referer = $"https://www.bilibili.com/bangumi/play/ep{epId}";
+
+            string? lastErr = null;
+            bool drmDetected = false;
+
+            foreach (var endpoint in new[]
+            {
+                "https://api.bilibili.com/pgc/player/web/v2/playurl",
+                "https://api.bilibili.com/pgc/player/web/playurl"
+            })
+            {
+                var (code, msg, result) = await GetJsonAsync(endpoint, ps, sign: false, referer: referer, payloadKey: "result");
+                if (code != 0 || result == null || result.Value.ValueKind != JsonValueKind.Object)
+                {
+                    if (!string.IsNullOrWhiteSpace(msg)) lastErr = $"番剧取流受限 ({code})：{msg}";
+                    else if (code != 0) lastErr = $"番剧取流受限 (code {code})";
+                    continue;
+                }
+
+                // v2 接口核心媒体信息位于 result.video_info，v1 位于 result 顶层
+                var payload = result.Value.TryGetProperty("video_info", out var vi) && vi.ValueKind == JsonValueKind.Object
+                    ? vi
+                    : result.Value;
+
+                if (payload.TryGetProperty("is_drm", out var drmEl) && drmEl.ValueKind == JsonValueKind.True)
+                    drmDetected = true;
+
+                var parsed = await ParseDashPayloadAsync(payload, qn, audioQuality, allowRemux: false);
+                if (parsed.ok)
+                    return (true, null, parsed.url, parsed.backups, parsed.durationMs, parsed.qualities,
+                        parsed.actualQn, parsed.audioUrl, null, parsed.audioTracks, parsed.actualAudio);
+                if (parsed.qualities.Count > 0) qualities = parsed.qualities;
+
+                if (TryParseSingleDurlPayload(payload, out var durlUrl, out var durlBackups, out var durlQn, out var durlQuals, out var durlDur)
+                    && !string.IsNullOrEmpty(durlUrl))
+                {
+                    if (durlQuals.Count > 0) qualities = durlQuals;
+                    return (true, null, durlUrl, durlBackups, durlDur, qualities, durlQn, null, null, emptyAudio, AudioQuality.Auto);
+                }
+
+                var vMsg = GetStr(payload, "message");
+                if (!string.IsNullOrWhiteSpace(vMsg)) lastErr = vMsg;
+            }
+
+            if (drmDetected)
+                return (false, "该番剧/影视启用了 DRM 版权加密，请在浏览器中播放",
+                    null, new List<string>(), 0, qualities, 0, null, null, emptyAudio, AudioQuality.Auto);
+
+            return (false, lastErr ?? "无法获取番剧播放流（可能需要大会员、受地区版权限制或需在浏览器打开）",
+                null, new List<string>(), 0, qualities, 0, null, null, emptyAudio, AudioQuality.Auto);
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            return (false, "获取番剧播放地址失败: " + ex.Message,
+                null, new List<string>(), 0, qualities, 0, null, null, emptyAudio, AudioQuality.Auto);
+        }
+    }
+
+    internal async Task<(bool ok, string? url, List<string> backups, long durationMs,
+        List<(int qn, string label)> qualities, int actualQn, string? audioUrl, DashStreams? remux,
+        List<AudioTrack> audioTracks, AudioQuality actualAudio)>
+        ParseDashPayloadAsync(JsonElement payload, int qn, AudioQuality audioQuality, bool allowRemux)
+    {
+        var qualities = new List<(int qn, string label)>();
+        var backups = new List<string>();
+        var emptyAudio = new List<AudioTrack>();
+
+        if (!payload.TryGetProperty("dash", out var dash) || dash.ValueKind != JsonValueKind.Object)
+            return (false, null, backups, 0, qualities, 0, null, null, emptyAudio, AudioQuality.Auto);
+
+        long dur = payload.TryGetProperty("timelength", out var tl) && tl.ValueKind == JsonValueKind.Number
+            ? tl.GetInt64() : 0;
+
+        string? videoUrl = null, audioUrl = null;
+        int chosenQn = 0;
+        JsonElement? chosen = null;
+        JsonElement? chosenAudio = null;
+        var reqQn = qn == QualityPreference.AutoQn ? 127 : qn;
+
+        if (dash.TryGetProperty("video", out var videos) && videos.ValueKind == JsonValueKind.Array)
+        {
+            var seen = new HashSet<int>();
+            foreach (var v in videos.EnumerateArray())
+            {
+                var id = GetInt(v, "id");
+                if (id > 0 && seen.Add(id))
+                    qualities.Add((id, QnToLabel(id)));
+            }
+            qualities.Sort((a, b) => b.qn.CompareTo(a.qn));
+
+            JsonElement best = default; int bestId = 0; int bestRank = -1;
+            foreach (var v in videos.EnumerateArray())
+            {
+                var id = GetInt(v, "id");
+                var codec = GetStr(v, "codecs");
+                if (id <= 0 || id > reqQn) continue;
+                var rank = CodecRank(codec);
+                if (bestId == 0 || id > bestId || (id == bestId && rank > bestRank))
+                {
+                    best = v; bestId = id; bestRank = rank;
+                }
+            }
+            if (bestId == 0 && videos.GetArrayLength() > 0)
+            {
+                foreach (var v in videos.EnumerateArray())
+                {
+                    var id = GetInt(v, "id");
+                    var rank = CodecRank(GetStr(v, "codecs"));
+                    if (id > bestId || (id == bestId && rank > bestRank))
+                    {
+                        best = v; bestId = id; bestRank = rank;
+                    }
+                }
+            }
+            if (bestId > 0)
+            {
+                var cands = new List<string>();
+                var baseUrl = GetStr(best, "baseUrl");
+                if (baseUrl.Length == 0) baseUrl = GetStr(best, "base_url");
+                if (baseUrl.Length > 0) cands.Add(baseUrl);
+                if ((best.TryGetProperty("backupUrl", out var bu) || best.TryGetProperty("backup_url", out bu)) && bu.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var u in bu.EnumerateArray())
+                    {
+                        var s = u.GetString();
+                        if (!string.IsNullOrEmpty(s)) cands.Add(s);
+                    }
+                }
+                if (cands.Count > 0)
+                {
+                    var picked = await CdnService.Instance.SelectUrlAsync(cands[0], cands);
+                    videoUrl = picked;
+                    foreach (var c in cands)
+                        if (!string.Equals(c, picked, StringComparison.Ordinal) && !backups.Contains(c))
+                            backups.Add(c);
+                    chosenQn = bestId;
+                    chosen = best;
+                }
+            }
+        }
+
+        var dashAudioTracks = new List<AudioTrack>();
+        var dashActualAudio = AudioQuality.Auto;
+        var audioElements = new Dictionary<AudioTrack, JsonElement>();
+        void AddAudioCandidates(JsonElement a, AudioQuality q, string label, int fallbackTrackId = 0)
+        {
+            if (a.ValueKind != JsonValueKind.Object) return;
+            var acands = new List<string>();
+            var abase = GetStr(a, "baseUrl");
+            if (abase.Length == 0) abase = GetStr(a, "base_url");
+            if (abase.Length > 0) acands.Add(abase);
+            if ((a.TryGetProperty("backupUrl", out var abu) || a.TryGetProperty("backup_url", out abu)) && abu.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var u in abu.EnumerateArray())
+                {
+                    var s = u.GetString();
+                    if (!string.IsNullOrEmpty(s)) acands.Add(s);
+                }
+            }
+            if (acands.Count == 0) return;
+            var rawId = (int)GetLong(a, "id");
+            var pickedAudio = CdnService.Instance.SelectSecondaryUrl(acands[0], acands);
+            var audioBackups = new List<string>();
+            foreach (var c in acands)
+                if (!string.Equals(c, pickedAudio, StringComparison.Ordinal) && !audioBackups.Contains(c))
+                    audioBackups.Add(c);
+            var track = new AudioTrack
+            {
+                Quality = q,
+                TrackId = rawId > 0 ? rawId : fallbackTrackId,
+                Label = label,
+                Bandwidth = GetLong(a, "bandwidth"),
+                Codecs = GetStr(a, "codecs"),
+                Url = pickedAudio,
+                BackupUrls = audioBackups
+            };
+            dashAudioTracks.Add(track);
+            audioElements[track] = a.Clone();
+        }
+
+        if (dash.TryGetProperty("audio", out var audios) && audios.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var a in audios.EnumerateArray())
+            {
+                var id = (int)GetLong(a, "id");
+                var q = id switch
+                {
+                    30216 => AudioQuality.Standard,
+                    30280 => AudioQuality.High,
+                    _ => AudioQuality.High,
+                };
+                var label = id switch
+                {
+                    30216 => "标准音质",
+                    30280 => "高品质",
+                    30232 => "较高音质",
+                    _ => "音质 " + id,
+                };
+                AddAudioCandidates(a, q, label, id);
+            }
+        }
+
+        void AddPremium(string name, AudioQuality quality, string label, int fallbackTrackId)
+        {
+            if (!dash.TryGetProperty(name, out var group) || group.ValueKind != JsonValueKind.Object || !group.TryGetProperty("audio", out var tracks)) return;
+            if (tracks.ValueKind == JsonValueKind.Object) AddAudioCandidates(tracks, quality, label, fallbackTrackId);
+            else if (tracks.ValueKind == JsonValueKind.Array)
+                foreach (var track in tracks.EnumerateArray()) AddAudioCandidates(track, quality, label, fallbackTrackId);
+        }
+        AddPremium("flac", AudioQuality.HiRes, "Hi-Res 无损", 30251);
+        AddPremium("dolby", AudioQuality.Dolby, "杜比全景声", 30250);
+        dashAudioTracks.Sort((left, right) =>
+        {
+            var bw = right.Bandwidth.CompareTo(left.Bandwidth);
+            return bw != 0 ? bw : right.TrackId.CompareTo(left.TrackId);
+        });
+
+        AudioTrack? BestStereoAac() =>
+            dashAudioTracks
+                .Where(t => t.Quality is AudioQuality.High or AudioQuality.Standard)
+                .OrderByDescending(t => t.Bandwidth)
+                .ThenByDescending(t => t.TrackId)
+                .FirstOrDefault();
+
+        AudioTrack? pick = null;
+        if (audioQuality == AudioQuality.Auto)
+        {
+            pick = dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.HiRes)
+                ?? BestStereoAac()
+                ?? dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.Dolby)
+                ?? dashAudioTracks.FirstOrDefault();
+        }
+        else
+        {
+            pick = dashAudioTracks.FirstOrDefault(t => t.Quality == audioQuality);
+            if (pick == null && audioQuality == AudioQuality.Dolby)
+            {
+                pick = dashAudioTracks.FirstOrDefault(t => t.Quality == AudioQuality.HiRes)
+                    ?? BestStereoAac();
+            }
+            else if (pick == null && audioQuality == AudioQuality.HiRes)
+            {
+                pick = BestStereoAac();
+            }
+            else if (pick == null && audioQuality is AudioQuality.High or AudioQuality.Standard)
+            {
+                pick = BestStereoAac();
+            }
+            pick ??= BestStereoAac() ?? dashAudioTracks.FirstOrDefault();
+        }
+        if (pick != null)
+        {
+            audioUrl = pick.Url;
+            dashActualAudio = pick.Quality;
+            if (audioElements.TryGetValue(pick, out var el)) chosenAudio = el;
+        }
+
+        if (string.IsNullOrEmpty(videoUrl))
+            return (false, null, backups, dur, qualities, chosenQn, audioUrl, null, dashAudioTracks, dashActualAudio);
+
+        DashStreams? remux = null;
+        if (allowRemux && dur > 0 && dur <= ShortVideoRemuxThresholdMs &&
+            !string.IsNullOrEmpty(audioUrl) && chosen != null && chosenAudio != null)
+        {
+            var v = chosen.Value;
+            var au = chosenAudio.Value;
+            remux = new DashStreams
+            {
+                VideoUrl = videoUrl!,
+                AudioUrl = audioUrl!,
+                DurationMs = dur,
+                VideoBandwidth = GetLong(v, "bandwidth"),
+                VideoCodecs = GetStr(v, "codecs"),
+                VideoWidth = GetInt(v, "width"),
+                VideoHeight = GetInt(v, "height"),
+                AudioBandwidth = GetLong(au, "bandwidth"),
+                AudioCodecs = GetStr(au, "codecs"),
+                SelectedAudioQuality = dashActualAudio
+            };
+        }
+        return (true, videoUrl, backups, dur, qualities, chosenQn, audioUrl, remux, dashAudioTracks, dashActualAudio);
+    }
+
+    internal static bool TryParseSingleDurlPayload(
+        JsonElement payload,
+        out string? url,
+        out List<string> backups,
+        out int actualQn,
+        out List<(int qn, string label)> qualities,
+        out long durationMs)
+    {
+        url = null;
+        backups = new List<string>();
+        actualQn = GetInt(payload, "quality");
+        qualities = new List<(int qn, string label)>();
+        durationMs = payload.TryGetProperty("timelength", out var tl) && tl.ValueKind == JsonValueKind.Number
+            ? tl.GetInt64() : 0;
+
+        JsonElement durlArr = default;
+        if (payload.TryGetProperty("durl", out var d1) && d1.ValueKind == JsonValueKind.Array && d1.GetArrayLength() > 0)
+        {
+            durlArr = d1;
+        }
+        else if (payload.TryGetProperty("durls", out var durls) && durls.ValueKind == JsonValueKind.Array && durls.GetArrayLength() > 0)
+        {
+            var firstGroup = durls[0];
+            if (firstGroup.ValueKind == JsonValueKind.Object
+                && firstGroup.TryGetProperty("durl", out var d2)
+                && d2.ValueKind == JsonValueKind.Array && d2.GetArrayLength() > 0)
+            {
+                durlArr = d2;
+                var qg = GetInt(firstGroup, "quality");
+                if (qg > 0) actualQn = qg;
+            }
+        }
+        if (durlArr.ValueKind != JsonValueKind.Array || durlArr.GetArrayLength() != 1)
+            return false;
+
+        var seg = durlArr[0];
+        var primary = GetStr(seg, "url");
+        if (string.IsNullOrEmpty(primary)) return false;
+        url = primary;
+        if ((seg.TryGetProperty("backup_url", out var bu) || seg.TryGetProperty("backupUrl", out bu)) && bu.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var b in bu.EnumerateArray())
+            {
+                var bs = b.GetString();
+                if (!string.IsNullOrEmpty(bs) && !string.Equals(bs, primary, StringComparison.Ordinal) && !backups.Contains(bs))
+                    backups.Add(bs);
+            }
+        }
+        if (payload.TryGetProperty("accept_quality", out var aq) && aq.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var q in aq.EnumerateArray())
+                if (q.ValueKind == JsonValueKind.Number)
+                    qualities.Add((q.GetInt32(), QnToLabel(q.GetInt32())));
+        }
+        if (qualities.Count == 0 && actualQn > 0)
+            qualities.Add((actualQn, QnToLabel(actualQn)));
+        qualities.Sort((a, b) => b.qn.CompareTo(a.qn));
+        return true;
     }
 
     /// <summary>
@@ -409,33 +538,11 @@ public partial class ApiClient
                 "https://api.bilibili.com/x/player/wbi/playurl", ps, sign: true);
             if (code != 0 || data == null) return (null, backups, 0, qualities, 0);
 
-            long dur = data.Value.TryGetProperty("timelength", out var tl) && tl.ValueKind == JsonValueKind.Number
-                ? tl.GetInt64() : 0;
+            if (!TryParseSingleDurlPayload(data.Value, out var url, out var durlBackups, out var actualQn, out var durlQuals, out var dur)
+                || string.IsNullOrEmpty(url))
+                return (null, backups, 0, qualities, dur);
 
-            var segs = new List<string>();
-            if (data.Value.TryGetProperty("durl", out var durl) && durl.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var seg in durl.EnumerateArray())
-                {
-                    var u = GetStr(seg, "url");
-                    if (!string.IsNullOrEmpty(u)) segs.Add(u);
-                }
-            }
-            // 多段没法播(播放器不会自动续下一段), 当作拿不到
-            if (segs.Count != 1) return (null, backups, 0, qualities, dur);
-
-            var actualQn = GetInt(data.Value, "quality");
-            if (data.Value.TryGetProperty("accept_quality", out var aq) && aq.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var q in aq.EnumerateArray())
-                    if (q.ValueKind == JsonValueKind.Number)
-                        qualities.Add((q.GetInt32(), QnToLabel(q.GetInt32())));
-            }
-            if (qualities.Count == 0 && actualQn > 0)
-                qualities.Add((actualQn, QnToLabel(actualQn)));
-            qualities.Sort((a, b) => b.qn.CompareTo(a.qn));
-
-            return (segs[0], backups, actualQn, qualities, dur);
+            return (url, durlBackups, actualQn, durlQuals, dur);
         }
         catch
         {

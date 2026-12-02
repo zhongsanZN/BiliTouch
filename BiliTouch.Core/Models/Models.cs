@@ -286,6 +286,10 @@ public class VideoDetail
     public int VideoWidth { get; set; }
     public int VideoHeight { get; set; }
 
+    /// <summary>番剧/影视等 PGC 稿件的原始跳转地址（view 接口 redirect_url）与解析出的 ep_id（非 PGC 为 0）</summary>
+    public string RedirectUrl { get; set; } = "";
+    public long RedirectEpId { get; set; }
+
     /// <summary>
     /// 该视频的全部分P。**只有一个 P 时也会有一项**(即 pages[0]), 由界面自己判断要不要露入口。
     ///
@@ -2653,6 +2657,8 @@ public class AudioTrack
     public string Codecs { get; set; } = "";
     /// <summary>这条音轨的真实地址(已选好 CDN)</summary>
     public string Url { get; set; } = "";
+    /// <summary>备用 CDN 音轨地址（主节点 403/断链时供播放器自动切源）</summary>
+    public List<string> BackupUrls { get; set; } = new();
 
     public int EffectiveBitrateKbps => Bandwidth > 0
         ? (int)Math.Max(1, Math.Round(Bandwidth / 1000.0))

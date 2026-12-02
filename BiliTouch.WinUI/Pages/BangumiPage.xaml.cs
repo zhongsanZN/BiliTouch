@@ -64,7 +64,7 @@ public sealed partial class BangumiPage : Page
                         HorizontalAlignment = HorizontalAlignment.Stretch,
                         HorizontalContentAlignment = HorizontalAlignment.Left,
                         Style = Application.Current.Resources[_epId > 0 && e.EpId == _epId ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
-                        IsEnabled = !string.IsNullOrWhiteSpace(e.Bvid)
+                        IsEnabled = !string.IsNullOrWhiteSpace(e.Bvid) || (e.EpId > 0 && e.Cid > 0)
                     };
                     btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
                     buttons.Add(btn);
@@ -80,8 +80,8 @@ public sealed partial class BangumiPage : Page
 
     private void OnPlayFirstClick(object sender, RoutedEventArgs e)
     {
-        var ep = (_epId > 0 ? _detail?.Episodes.FirstOrDefault(x => x.EpId == _epId && !string.IsNullOrWhiteSpace(x.Bvid)) : null)
-            ?? _detail?.Episodes.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Bvid));
+        var ep = (_epId > 0 ? _detail?.Episodes.FirstOrDefault(x => x.EpId == _epId && (!string.IsNullOrWhiteSpace(x.Bvid) || (x.EpId > 0 && x.Cid > 0))) : null)
+            ?? _detail?.Episodes.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Bvid) || (x.EpId > 0 && x.Cid > 0));
         if (ep != null && _detail != null)
             AppShell.OpenBvid(ep.Bvid, $"{_detail.Title} {ep.DisplayTitle}", ep.Cid, ep.EpId);
     }
