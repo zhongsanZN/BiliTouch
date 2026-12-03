@@ -51,6 +51,13 @@
                     </StackPanel>
 
                     <StackPanel x:Name="TopActions" Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button x:Name="BtnPinTop"
+                                Style="{StaticResource BiliIconButtonStyle}"
+                                Width="32" Height="32"
+                                Click="OnPinTopClick"
+                                ToolTipService.ToolTip="窗口置顶">
+                            <TextBlock x:Name="PinTopGlyph" Text="&#xE718;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13.5" />
+                        </Button>
                         <Button x:Name="BtnChatToggle"
                                 Style="{StaticResource BiliIconButtonStyle}"
                                 Width="32" Height="32"
@@ -159,6 +166,7 @@
             <Grid x:Name="StageHost"
                   Grid.Row="0" Grid.Column="0"
                   Background="Black"
+                  IsHoldingEnabled="False"
                   SizeChanged="OnStageSizeChanged"
                   PointerPressed="OnStagePointerPressed"
                   PointerMoved="OnStagePointerMoved"
@@ -166,7 +174,8 @@
                   PointerCanceled="OnStagePointerCanceled"
                   PointerCaptureLost="OnStagePointerCaptureLost"
                   PointerExited="OnStagePointerExited"
-                  PointerWheelChanged="OnStagePointerWheelChanged">
+                  PointerWheelChanged="OnStagePointerWheelChanged"
+                  RightTapped="OnStageRightTapped">
 
                 <SwapChainPanel x:Name="LiveSwapChainPanel"
                                 SizeChanged="OnSwapChainSizeChanged"
@@ -303,6 +312,18 @@
                                     </StackPanel>
                                 </Button>
 
+                                <Button x:Name="BtnLine"
+                                        Style="{StaticResource BiliPlayerTextBtnStyle}"
+                                        MinHeight="32" Height="32"
+                                        Padding="8,0"
+                                        Click="OnLineClick"
+                                        ToolTipService.ToolTip="切换直播线路（FLV 低延迟 / HLS 抗弱网）">
+                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <TextBlock Text="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Foreground="#E6FFFFFF" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="LineText" Text="线路 1" FontSize="12" Foreground="#F2FFFFFF" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
                                 <Button x:Name="BtnEnhancement"
                                         Style="{StaticResource BiliPlayerTextBtnStyle}"
                                         MinHeight="32" Height="32"
@@ -420,6 +441,11 @@
                                           SelectionMode="None"
                                           Padding="10,6"
                                           ShowsScrollingPlaceholders="False">
+                                    <ListView.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <ItemsStackPanel ItemsUpdatingScrollMode="KeepLastItemInView" />
+                                        </ItemsPanelTemplate>
+                                    </ListView.ItemsPanel>
                                     <ListView.ItemContainerStyle>
                                         <Style TargetType="ListViewItem">
                                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -430,31 +456,7 @@
                                     </ListView.ItemContainerStyle>
                                     <ListView.ItemTemplate>
                                         <DataTemplate>
-                                            <Border Padding="9,6" CornerRadius="8" Background="{StaticResource BiliControlFillDefaultBrush}">
-                                                <StackPanel Spacing="2">
-                                                    <Grid ColumnSpacing="6">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                                            <Border CornerRadius="4" Padding="5,1"
-                                                                    Background="{StaticResource BiliAccentSoftFillBrush}"
-                                                                    Visibility="{Binding Identity, Converter={StaticResource StrToVis}}">
-                                                                <TextBlock Text="{Binding Identity}" FontSize="10" FontWeight="Bold"
-                                                                           Foreground="{StaticResource BiliAccentTextBrush}" />
-                                                            </Border>
-                                                            <TextBlock Text="{Binding User}" FontSize="12" FontWeight="SemiBold"
-                                                                       Foreground="{StaticResource BiliTextSecondaryBrush}"
-                                                                       TextTrimming="CharacterEllipsis" />
-                                                        </StackPanel>
-                                                        <TextBlock Grid.Column="1" Text="{Binding TimeText}" FontSize="10"
-                                                                   Foreground="{StaticResource BiliTextTertiaryBrush}" VerticalAlignment="Center" />
-                                                    </Grid>
-                                                    <TextBlock Text="{Binding Text}" FontSize="13" LineHeight="19" TextWrapping="Wrap"
-                                                               Foreground="{StaticResource BiliTextPrimaryBrush}" />
-                                                </StackPanel>
-                                            </Border>
+                                            <controls:LiveChatItemControl Entry="{Binding}" />
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
@@ -471,11 +473,62 @@
                                         Click="OnLatestChatClick" />
                             </Grid>
 
-                            <!-- 底部发弹幕输入栏 + 状态反馈 -->
-                            <StackPanel Grid.Row="4" Padding="10,8" Spacing="4"
+                            <!-- 底部完整发弹幕输入栏（对齐评论区：@回复条 + 弹幕颜色/位置样式 + 完整直播收藏集/房间/通用表情面板 + 字数计数） -->
+                            <StackPanel Grid.Row="4" Padding="10,8" Spacing="6"
                                         BorderBrush="{StaticResource BiliDividerBrush}" BorderThickness="0,1,0,0">
+                                <!-- @回复提示条 -->
+                                <Border x:Name="ChatReplyHintBar"
+                                        Visibility="Collapsed"
+                                        Background="{StaticResource BiliAccentSoftFillBrush}"
+                                        CornerRadius="6" Padding="8,4">
+                                    <Grid>
+                                        <TextBlock x:Name="ChatReplyTargetText" FontSize="11.5"
+                                                   Foreground="{StaticResource BiliAccentTextBrush}"
+                                                   TextTrimming="CharacterEllipsis" Margin="0,0,40,0" VerticalAlignment="Center" />
+                                        <Button Content="取消" HorizontalAlignment="Right"
+                                                Style="{StaticResource BiliLinkButtonStyle}" FontSize="11" Padding="4,0"
+                                                Click="OnChatReplyCancelClick" />
+                                    </Grid>
+                                </Border>
+
+                                <!-- 工具行：弹幕样式 + 完整直播表情面板 + 实时字数计数 -->
+                                <Grid ColumnSpacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button x:Name="BtnChatStyle"
+                                                Style="{StaticResource BiliSubtleButtonStyle}"
+                                                Padding="8,4" MinHeight="28"
+                                                Click="OnChatStyleClick"
+                                                ToolTipService.ToolTip="弹幕颜色 / 位置 / 字号">
+                                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                <Border x:Name="ChatStyleColorDot" Width="11" Height="11" CornerRadius="6"
+                                                        Background="White" BorderBrush="#66888888" BorderThickness="1"
+                                                        VerticalAlignment="Center" />
+                                                <TextBlock x:Name="ChatStyleModeText" Text="滚动" FontSize="11.5" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="BtnChatEmote"
+                                                Style="{StaticResource BiliSubtleButtonStyle}"
+                                                Padding="8,4" MinHeight="28"
+                                                Click="OnChatEmoteClick"
+                                                ToolTipService.ToolTip="通用表情 / 房间专属 / 收藏集大表情">
+                                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="&#xE76E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12.5" VerticalAlignment="Center" />
+                                                <TextBlock Text="表情" FontSize="11.5" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+
+                                    <TextBlock x:Name="ChatCharCountText"
+                                               Text="0/20"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontSize="11"
+                                               Foreground="{StaticResource BiliTextTertiaryBrush}" />
+                                </Grid>
+
                                 <TextBlock x:Name="ChatErrorText" Visibility="Collapsed" FontSize="11"
                                            Foreground="{StaticResource BiliDangerTextBrush}" TextWrapping="Wrap" />
+
                                 <Grid ColumnSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -483,8 +536,9 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBox x:Name="ChatInput"
                                              PlaceholderText="发一条友善的直播弹幕…"
-                                             MaxLength="100"
+                                             MaxLength="40"
                                              FontSize="12.5"
+                                             TextChanged="OnChatInputTextChanged"
                                              KeyDown="OnChatInputKeyDown" />
                                     <Button x:Name="BtnSendChat"
                                             Grid.Column="1"

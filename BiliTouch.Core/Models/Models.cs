@@ -1604,6 +1604,12 @@ public class AppSettings
     public string PreferredSubtitleLang { get; set; } = "";
     /// <summary>字幕字号缩放百分比（75~200，默认 100）。</summary>
     public int SubtitleFontScalePercent { get; set; } = 100;
+    /// <summary>发弹幕默认颜色（null=老配置默认纯白 0xFFFFFF）。</summary>
+    public uint? DanmakuSendColor { get; set; }
+    /// <summary>发弹幕默认位置模式（1=滚动, 4=底部, 5=顶部）。</summary>
+    public int DanmakuSendMode { get; set; } = 1;
+    /// <summary>发弹幕默认字号（18/25/36）。</summary>
+    public int DanmakuSendFontSize { get; set; } = 25;
 
     /// <summary>
     /// 旧字段(仅用于**读取**老配置, 兼容用)。

@@ -416,24 +416,60 @@
                                            VerticalAlignment="Center"
                                            Margin="4,0,4,0" />
 
-                                <Grid x:Name="DanmakuInputBoxHost" Grid.Column="2" MaxWidth="320" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="4">
+                                <Grid x:Name="DanmakuInputBoxHost" Grid.Column="2" MaxWidth="410" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="4">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="DanmakuInput"
-                                             PlaceholderText="发个友善的弹幕见证当下…"
-                                             PlaceholderForeground="#B8FFFFFF"
-                                             FontSize="12"
-                                             Height="32" MinHeight="32"
-                                             Padding="10,5"
-                                             CornerRadius="6"
-                                             Background="#CC26272C"
-                                             Foreground="White"
-                                             BorderBrush="#44FFFFFF"
-                                             BorderThickness="1"
-                                             KeyDown="OnDanmakuInputKeyDown" />
-                                    <Button Grid.Column="1"
+                                    <Button x:Name="BtnDanmakuStyle"
+                                            Grid.Column="0"
+                                            Style="{StaticResource BiliPlayerRoundBtnStyle}"
+                                            Width="32" Height="32"
+                                            Click="OnDanmakuStyleClick"
+                                            ToolTipService.ToolTip="弹幕颜色 / 位置 / 字号">
+                                        <StackPanel Spacing="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <TextBlock Text="A" FontSize="12" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center" LineHeight="13" />
+                                            <Border x:Name="DmStyleColorDot" Width="12" Height="3" CornerRadius="1.5" Background="White" HorizontalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnDanmakuKaomoji"
+                                            Grid.Column="1"
+                                            Style="{StaticResource BiliPlayerRoundBtnStyle}"
+                                            Width="32" Height="32"
+                                            Click="OnDanmakuKaomojiClick"
+                                            ToolTipService.ToolTip="插入颜文字">
+                                        <TextBlock Text="&#xE76E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="White" />
+                                    </Button>
+                                    <Grid Grid.Column="2">
+                                        <TextBox x:Name="DanmakuInput"
+                                                 PlaceholderText="发个友善的弹幕见证当下…"
+                                                 PlaceholderForeground="#B8FFFFFF"
+                                                 MaxLength="100"
+                                                 FontSize="12"
+                                                 Height="32" MinHeight="32"
+                                                 Padding="10,5,36,5"
+                                                 CornerRadius="6"
+                                                 Background="#CC26272C"
+                                                 Foreground="White"
+                                                 BorderBrush="#44FFFFFF"
+                                                 BorderThickness="1"
+                                                 GotFocus="OnDanmakuInputGotFocus"
+                                                 LostFocus="OnDanmakuInputLostFocus"
+                                                 TextChanged="OnDanmakuInputTextChanged"
+                                                 KeyDown="OnDanmakuInputKeyDown" />
+                                        <TextBlock x:Name="DmCharCountText"
+                                                   Visibility="Collapsed"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"
+                                                   FontSize="10"
+                                                   Foreground="#99FFFFFF"
+                                                   IsHitTestVisible="False" />
+                                    </Grid>
+                                    <Button x:Name="BtnSendDanmaku"
+                                            Grid.Column="3"
                                             Style="{StaticResource BiliPlayerTextBtnStyle}"
                                             MinHeight="32" Height="32"
                                             Padding="10,0"
@@ -443,6 +479,14 @@
                                 </Grid>
 
                                 <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <Button x:Name="BtnCompactSendDanmaku"
+                                            Style="{StaticResource BiliPlayerRoundBtnStyle}"
+                                            Width="34" Height="34"
+                                            Visibility="Collapsed"
+                                            Click="OnCompactSendDanmakuClick"
+                                            ToolTipService.ToolTip="发弹幕（含颜色/位置/颜文字）">
+                                        <TextBlock Text="&#xE8BD;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="White" />
+                                    </Button>
                                     <Button x:Name="BtnVolume"
                                             Style="{StaticResource BiliPlayerRoundBtnStyle}"
                                             Width="36" Height="36"

@@ -35,6 +35,8 @@ internal static class V041StabilizationTests
         TestDecoupledHdrSuperResAudioPointerSettings(check);
         TestCommentHotReplyPreviewPriorityAndDanmakuMoving(check);
         TestPgcRedirectAndBackupStreamParsing(check);
+        TestLiveEmotesRichDanmuAndSendStylePersistence(check);
+        TestLiveChatAutoScrollAndStreamWatchdog(check);
     }
 
     private static void TestSemVerComparison(Action<bool, string> check)
@@ -111,7 +113,7 @@ internal static class V041StabilizationTests
             CoreSvc.Settings.Save();
             CoreSvc.Settings.Flush();
             var rawJson = File.ReadAllText(Path.Combine(tempRoot, "settings.json"));
-            check(rawJson.Contains("125") && !rawJson.Contains("77"),
+            check(rawJson.Contains("\"UiScalePercent\": 125") && !rawJson.Contains("\"UiScalePercent\": 77"),
                 "SettingsStore.FreezeForExit prevents subsequent Save/Flush from clobbering restored settings.json");
         }
         finally
@@ -560,6 +562,396 @@ internal static class V041StabilizationTests
                 && parsed.audioTracks.Count == 1
                 && parsed.audioTracks[0].BackupUrls.Count == 2,
                 $"ParseDashPayloadAsync selects HEVC and preserves video/audio backup URLs (vBackups={parsed.backups.Count}, aBackups={parsed.audioTracks.FirstOrDefault()?.BackupUrls.Count ?? 0})");
+        }
+    }
+
+    private static void TestLiveEmotesRichDanmuAndSendStylePersistence(Action<bool, string> check)
+    {
+        // 1. 解析直播表情包（通用小表情 + 房间专属大表情 + 收藏集装扮表情与解锁态）
+        const string liveEmotesJson = """
+        {
+          "data": [
+            {
+              "pkg_id": 100,
+              "pkg_name": "通用表情",
+              "pkg_type": 3,
+              "pkg_perm": 1,
+              "current_cover": "http://i0.hdslb.com/bfs/live/cover_inline.png",
+              "emoticons": [
+                {
+                  "emoticon_id": 208,
+                  "emoji": "[花]",
+                  "descript": "花",
+                  "url": "http://i0.hdslb.com/bfs/live/flower.png",
+                  "emoticon_unique": "emoji_208",
+                  "perm": 1,
+                  "bulge_display": 0
+                }
+              ]
+            },
+            {
+              "pkg_id": 200,
+              "pkg_name": "房间专属",
+              "pkg_type": 2,
+              "pkg_perm": 1,
+              "emoticons": [
+                {
+                  "emoticon_id": 9001,
+                  "emoji": "打call",
+                  "descript": "打call",
+                  "url": "http://i0.hdslb.com/bfs/live/call.png",
+                  "emoticon_unique": "room_12345_9001",
+                  "perm": 1,
+                  "bulge_display": 1,
+                  "width": 162,
+                  "height": 162
+                }
+              ]
+            },
+            {
+              "pkg_id": 300,
+              "pkg_name": "吉星派对收藏集",
+              "pkg_type": 5,
+              "pkg_perm": 0,
+              "emoticons": [
+                {
+                  "emoticon_id": 777,
+                  "emoji": "干杯",
+                  "descript": "干杯",
+                  "url": "http://i0.hdslb.com/bfs/live/cheers.gif",
+                  "emoticon_unique": "upower_777",
+                  "perm": 0,
+                  "bulge_display": 1,
+                  "is_dynamic": 1,
+                  "unlock_show_text": "需拥有该收藏集装扮"
+                }
+              ]
+            }
+          ]
+        }
+        """;
+        using (var doc = JsonDocument.Parse(liveEmotesJson))
+        {
+            var (pkgs, inlineLookup) = ApiClient.ParseLiveEmoticonsJson(doc.RootElement);
+            check(pkgs.Count == 3
+                && pkgs[0].IsInlinePackage && pkgs[0].Emotes[0].IsInlineText
+                && pkgs[1].IsRoomExclusive && !pkgs[1].Emotes[0].IsInlineText && pkgs[1].Emotes[0].EmoticonUnique == "room_12345_9001"
+                && pkgs[2].IsCollection && !pkgs[2].Emotes[0].Unlocked && pkgs[2].Emotes[0].IsDynamic
+                && inlineLookup.ContainsKey("[花]"),
+                $"ParseLiveEmoticonsJson parses inline/room/collection packs and unlock flags (pkgs={pkgs.Count}, inline={inlineLookup.Count})");
+        }
+
+        // 2. 解析 WS DANMU_MSG（大表情 info[0][13]、内联 extra.emots、@回复、房管徽章、模式与颜色）
+        const string danmuStickerInfo = """
+        [
+          [
+            0, 5, 25, 16478873, 1733000000000, 0, 0, "", 0, 0, 0, "", 0,
+            {
+              "url": "http://i0.hdslb.com/bfs/live/sticker_big.png",
+              "width": 162,
+              "height": 162,
+              "emoticon_unique": "room_12345_9001"
+            },
+            "{}",
+            {
+              "extra": "{\"reply_mid\":42,\"reply_uname\":\"主播大大\",\"emots\":{\"[花]\":{\"url\":\"http://i0.hdslb.com/bfs/live/flower.png\",\"width\":20,\"height\":20}}}"
+            }
+          ],
+          "打call [花]",
+          [10086, "测试房管", 1],
+          [18, "星牌"],
+          [], [], [], 3
+        ]
+        """;
+        using (var doc = JsonDocument.Parse(danmuStickerInfo))
+        {
+            var parsed = CoreLiveDanmakuClient.ParseDanmuMsg(doc.RootElement);
+            check(parsed != null
+                && parsed.IsSticker
+                && parsed.EmoticonUrl == "https://i0.hdslb.com/bfs/live/sticker_big.png"
+                && parsed.EmoticonUnique == "room_12345_9001"
+                && parsed.Emotes.ContainsKey("[花]")
+                && parsed.IsAdmin && parsed.Badge == "房管"
+                && parsed.GuardLevel == 3
+                && parsed.Medal == "星牌 18"
+                && parsed.Mode == 5 && parsed.Color == 16478873
+                && parsed.ReplyMid == 42 && parsed.ReplyUserName == "主播大大",
+                $"CoreLiveDanmakuClient.ParseDanmuMsg extracts sticker, inline emots, admin/guard, color/mode and reply target");
+        }
+
+        // 3. 直播用户弹幕配置解析与软拦截错误友好映射
+        const string userCfgJson = """
+        {
+          "info": { "is_room_admin": 1 },
+          "property": { "danmu": { "length": 30, "color": 16478873, "mode": 5 } },
+          "medal": { "curr_weared": { "medal_name": "影刃", "level": 21, "guard_level": 3 } }
+        }
+        """;
+        using (var doc = JsonDocument.Parse(userCfgJson))
+        {
+            var cfg = ApiClient.ParseLiveUserDanmakuConfig(doc.RootElement);
+            check(cfg.MaxLength == 30 && cfg.CurrentColor == 16478873 && cfg.CurrentMode == 5 && cfg.IsRoomAdmin && cfg.MedalName == "影刃" && cfg.MedalLevel == 21,
+                $"ApiClient.ParseLiveUserDanmakuConfig parses room danmu length/color/mode/medal (max={cfg.MaxLength})");
+        }
+        check(ApiClient.MapLiveSendError("f").Contains("屏蔽词")
+            && ApiClient.MapLiveSendError("msg in 1s").Contains("频繁")
+            && ApiClient.MapLiveSendError("msg repeat").Contains("重复"),
+            "ApiClient.MapLiveSendError maps Bilibili live soft-reject codes to friendly Chinese hints");
+
+        // 4. 发弹幕样式设置持久化与非法值归一化
+        var origDataDir = AppPaths.DataDir;
+        var origCacheRoot = AppPaths.CacheRoot;
+        var tempRoot = Path.Combine(Path.GetTempPath(), "BiliTouch-dmstyle-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            typeof(AppPaths).GetProperty(nameof(AppPaths.DataDir))!.SetValue(null, tempRoot);
+            typeof(AppPaths).GetProperty(nameof(AppPaths.CacheRoot))!.SetValue(null, tempRoot);
+            var s = CoreSvc.Settings;
+            s.Load();
+            s.UpdateDanmakuSendStyle(color: 0xFB7299u, mode: 5, fontSize: 36);
+            s.Flush();
+            s.ReloadFromDisk();
+            check(s.DanmakuSendColor == 0xFB7299u && s.DanmakuSendMode == 5 && s.DanmakuSendFontSize == 36,
+                "SettingsStore persists DanmakuSendColor/Mode/FontSize across reload");
+
+            s.UpdateDanmakuSendStyle(color: 0x123456u, mode: 99, fontSize: 999);
+            check(s.DanmakuSendMode == 1 && s.DanmakuSendFontSize == 25,
+                "SettingsStore normalizes invalid DanmakuSendMode/FontSize back to defaults");
+        }
+        finally
+        {
+            typeof(AppPaths).GetProperty(nameof(AppPaths.DataDir))!.SetValue(null, origDataDir);
+            typeof(AppPaths).GetProperty(nameof(AppPaths.CacheRoot))!.SetValue(null, origCacheRoot);
+            CoreSvc.Settings.Load();
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void TestLiveChatAutoScrollAndStreamWatchdog(Action<bool, string> check)
+    {
+        // 1. 直播间弹幕自动滚动：布局撑高/新消息/窗口缩小时绝不误停自动跟随，仅在用户主动向上翻看时暂停
+        var ctrl = new LiveChatAutoScrollController();
+        check(ctrl.FollowLatest && ctrl.UnreadCount == 0,
+            "LiveChatAutoScrollController starts in FollowLatest=true");
+
+        // 新消息撑高 ScrollableHeight（用户未触碰滚轮）-> 保持跟随并请求贴底
+        var snap1 = ctrl.OnViewChanged(verticalOffset: 400, scrollableHeight: 520, nowTick: 10000);
+        check(ctrl.FollowLatest && snap1,
+            "LiveChatAutoScrollController keeps FollowLatest=true and requests snap on non-user height growth");
+        check(ctrl.ShouldSnapOnLayout(400, 520, 10050),
+            "LiveChatAutoScrollController.ShouldSnapOnLayout snaps after async sticker/layout growth");
+
+        // 用户滚轮向上翻看 -> 立刻暂停自动滚动，后续新消息计入未读
+        var paused = ctrl.OnUserWheel(delta: 120, scrollableHeight: 520, nowTick: 11000);
+        check(paused && !ctrl.FollowLatest,
+            "LiveChatAutoScrollController pauses FollowLatest immediately on upward mouse wheel");
+        var snap2 = ctrl.OnViewChanged(verticalOffset: 440, scrollableHeight: 520, nowTick: 11040);
+        check(!ctrl.FollowLatest && !snap2,
+            "LiveChatAutoScrollController does not snap back after user wheels up");
+        var (shouldScroll, unread) = ctrl.OnMessageAppended();
+        check(!shouldScroll && unread == 1,
+            "LiveChatAutoScrollController increments unread count when paused");
+
+        // 短列表向上滚 1 格（gap=16 < 28）在 180ms 窗口内不会被立刻吸回底部
+        var shortCtrl = new LiveChatAutoScrollController();
+        shortCtrl.OnUserWheel(delta: 120, scrollableHeight: 40, nowTick: 20000);
+        shortCtrl.OnViewChanged(verticalOffset: 24, scrollableHeight: 40, nowTick: 20040);
+        check(!shortCtrl.FollowLatest,
+            "LiveChatAutoScrollController does not immediately re-latch after upward wheel on short list");
+
+        // 用户滚回底部 -> 恢复 FollowLatest 并清零未读
+        ctrl.OnUserWheel(delta: -120, scrollableHeight: 580, nowTick: 12500);
+        var snap3 = ctrl.OnViewChanged(verticalOffset: 565, scrollableHeight: 580, nowTick: 12540);
+        check(ctrl.FollowLatest && ctrl.UnreadCount == 0 && !snap3,
+            "LiveChatAutoScrollController re-latches FollowLatest and clears unread when scrolled back to bottom");
+
+        // 拖拽滚动条向上 -> 暂停跟随；点击回到最新 -> 立即恢复
+        ctrl.OnScrollbarPointerState(true, 15000);
+        ctrl.OnViewChanged(verticalOffset: 300, scrollableHeight: 580, nowTick: 15050);
+        ctrl.OnScrollbarPointerState(false, 15100);
+        check(!ctrl.FollowLatest,
+            "LiveChatAutoScrollController pauses FollowLatest on scrollbar upward drag");
+        ctrl.ResumeFollowLatest();
+        check(ctrl.FollowLatest && ctrl.UnreadCount == 0,
+            "LiveChatAutoScrollController.ResumeFollowLatest restores bottom tracking");
+
+        // 2. 直播流断流/缓冲/僵死看门狗与退避重连
+        var wd = new LiveStreamWatchdog();
+        check(wd.Tick(PlaybackState.Ended, 100, isUserPaused: false, isLiveOnline: true, reconnectPending: false) == LiveWatchdogAction.TriggerRecoveryEnded,
+            "LiveStreamWatchdog triggers recovery on unexpected live Ended state");
+        check(wd.Tick(PlaybackState.Ended, 100, isUserPaused: true, isLiveOnline: true, reconnectPending: false) == LiveWatchdogAction.None,
+            "LiveStreamWatchdog never triggers recovery when user intentionally paused");
+        check(wd.Tick(PlaybackState.Ended, 100, isUserPaused: false, isLiveOnline: false, reconnectPending: false) == LiveWatchdogAction.None,
+            "LiveStreamWatchdog never triggers recovery when anchor is offline");
+
+        // 连续缓冲 12 秒才触发超时重连（前 11 秒不误触发）
+        LiveWatchdogAction bufAct = LiveWatchdogAction.None;
+        for (var i = 1; i <= 11; i++)
+            bufAct = wd.Tick(PlaybackState.Buffering, 0, false, true, false);
+        check(bufAct == LiveWatchdogAction.None,
+            "LiveStreamWatchdog waits full 12s buffering threshold before triggering recovery");
+        bufAct = wd.Tick(PlaybackState.Buffering, 0, false, true, false);
+        check(bufAct == LiveWatchdogAction.TriggerRecoveryBufferingTimeout,
+            "LiveStreamWatchdog triggers TriggerRecoveryBufferingTimeout at 12s");
+
+        // 画面帧数僵死 12 秒触发恢复
+        wd.ResetCountersForNewStream();
+        wd.Tick(PlaybackState.Playing, 50, false, true, false);
+        LiveWatchdogAction freezeAct = LiveWatchdogAction.None;
+        for (var i = 1; i <= 11; i++)
+            freezeAct = wd.Tick(PlaybackState.Playing, 50, false, true, false);
+        check(freezeAct == LiveWatchdogAction.None,
+            "LiveStreamWatchdog does not false-trigger frozen recovery before 12s");
+        freezeAct = wd.Tick(PlaybackState.Playing, 50, false, true, false);
+        check(freezeAct == LiveWatchdogAction.TriggerRecoveryFrozenFrame,
+            "LiveStreamWatchdog triggers TriggerRecoveryFrozenFrame after 12s stagnant frames");
+
+        // 退避重连上限 + 稳定播放 10 秒后自动清零重试计数
+        var delays = new List<int>();
+        while (wd.TryScheduleFreshReconnect(out var att, out var delayMs))
+        {
+            delays.Add(delayMs);
+            if (att == 1) check(!LiveStreamWatchdog.ShouldVerifyLiveStatusBeforeReconnect(att), "Watchdog skips extra room metadata query on 1st fast reconnect");
+            if (att == 2) check(LiveStreamWatchdog.ShouldVerifyLiveStatusBeforeReconnect(att), "Watchdog verifies live status before 2nd+ reconnect");
+        }
+        check(delays.Count == wd.MaxAutoReconnectAttempts && delays[0] < delays[^1],
+            $"LiveStreamWatchdog backoff yields {delays.Count} ascending delays ({string.Join(",", delays)})");
+        check(!wd.TryScheduleFreshReconnect(out _, out _),
+            "LiveStreamWatchdog stops auto-reconnecting after max attempts");
+
+        wd.ResetCountersForNewStream();
+        LiveWatchdogAction stableAct = LiveWatchdogAction.None;
+        for (var i = 1; i <= 10; i++)
+            stableAct = wd.Tick(PlaybackState.Playing, 100 + i * 60, false, true, false);
+        check(stableAct == LiveWatchdogAction.RecoveredStable && wd.AutoReconnectAttempts == 0,
+            "LiveStreamWatchdog resets AutoReconnectAttempts after 10s of stable frame playback");
+
+        // 3. 直播流备用节点解析：主线保留 HTTP-FLV，备用追加同协议多 CDN 与 HLS 分片流兜底
+        const string playInfoJson = """
+        {
+          "playurl_info": {
+            "playurl": {
+              "stream": [
+                {
+                  "protocol_name": "http_stream",
+                  "format": [{
+                    "format_name": "flv",
+                    "codec": [{
+                      "current_qn": 10000,
+                      "base_url": "/live-bvc/room.flv",
+                      "url_info": [
+                        { "host": "https://d1.bilivideo.com", "extra": "?a=1" },
+                        { "host": "https://d2.bilivideo.com", "extra": "?a=2" }
+                      ]
+                    }]
+                  }]
+                },
+                {
+                  "protocol_name": "http_hls",
+                  "format": [{
+                    "format_name": "fmp4",
+                    "codec": [{
+                      "current_qn": 10000,
+                      "base_url": "/live-bvc/room.m3u8",
+                      "url_info": [
+                        { "host": "https://hls1.bilivideo.com", "extra": "?h=1" }
+                      ]
+                    }]
+                  }]
+                }
+              ]
+            }
+          }
+        }
+        """;
+        using (var doc = JsonDocument.Parse(playInfoJson))
+        {
+            var mi = typeof(ApiClient).GetMethod("PickLiveUrlWithBackups", BindingFlags.NonPublic | BindingFlags.Static)!;
+            var tup = ((string? url, List<string> backups, int actualQn))mi.Invoke(null, new object[] { doc.RootElement })!;
+            check(tup.url == "https://d1.bilivideo.com/live-bvc/room.flv?a=1"
+                && tup.backups.Count == 2
+                && tup.backups[0].Contains("d2.bilivideo.com")
+                && tup.backups[1].Contains("hls1.bilivideo.com/live-bvc/room.m3u8"),
+                $"PickLiveUrlWithBackups prioritizes FLV primary and appends FLV CDN + HLS backups (count={tup.backups.Count})");
+        }
+
+        // 4. 直播间可选线路解析、排序、节点标签格式化与偏好匹配
+        const string multiRouteJson = """
+        {
+          "playurl_info": {
+            "playurl": {
+              "stream": [
+                {
+                  "protocol_name": "http_hls",
+                  "format": [
+                    {
+                      "format_name": "ts",
+                      "codec": [{
+                        "codec_name": "avc",
+                        "current_qn": 10000,
+                        "base_url": "/live/room.m3u8",
+                        "url_info": [{ "host": "https://d0--cn-sh-ct.bilivideo.com", "extra": "?ts=1" }]
+                      }]
+                    },
+                    {
+                      "format_name": "fmp4",
+                      "codec": [{
+                        "codec_name": "avc",
+                        "current_qn": 10000,
+                        "base_url": "/live/room_fmp4.m3u8",
+                        "url_info": [{ "host": "https://d1--cn-gotcha208.bilivideo.com", "extra": "?f=1" }]
+                      }]
+                    }
+                  ]
+                },
+                {
+                  "protocol_name": "http_stream",
+                  "format": [{
+                    "format_name": "flv",
+                    "codec": [
+                      {
+                        "codec_name": "hevc",
+                        "current_qn": 10000,
+                        "base_url": "/live/room_hevc.flv",
+                        "url_info": [{ "host": "https://d1--cn-gotcha209.bilivideo.com", "extra": "?h=1" }]
+                      },
+                      {
+                        "codec_name": "avc",
+                        "current_qn": 10000,
+                        "base_url": "/live/room_avc.flv",
+                        "url_info": [
+                          { "host": "https://d1--cn-gotcha208.bilivideo.com", "extra": "?a=1" },
+                          { "host": "https://cn-bj-cu-01.bilivideo.com", "extra": "?a=2" }
+                        ]
+                      }
+                    ]
+                  }]
+                }
+              ]
+            }
+          }
+        }
+        """;
+        using (var doc = JsonDocument.Parse(multiRouteJson))
+        {
+            var lines = ApiClient.ParseLiveStreamLines(doc.RootElement);
+            check(lines.Count == 5
+                && lines[0].Key == "http_stream:flv:avc:0" && lines[0].ShortLabel == "线路 1" && lines[0].HostTag == "gotcha208" && lines[0].DisplayLabel.Contains("FLV 低延迟")
+                && lines[1].Key == "http_stream:flv:avc:1" && lines[1].HostTag == "bj-cu-01"
+                && lines[2].Key == "http_stream:flv:hevc:0" && lines[2].DisplayLabel.Contains("HEVC")
+                && lines[3].Key == "http_hls:fmp4:avc:0" && lines[3].IsHls && lines[3].DisplayLabel.Contains("HLS 抗弱网")
+                && lines[4].Key == "http_hls:ts:avc:0" && lines[4].IsHls,
+                $"ParseLiveStreamLines sorts FLV(AVC)->FLV(HEVC)->HLS(fMP4)->HLS(TS) with readable host tags (count={lines.Count})");
+
+            check(LiveStreamLine.MatchPreferredIndex(lines, "http_hls:fmp4:avc:0") == 3,
+                "LiveStreamLine.MatchPreferredIndex matches exact user-selected route key");
+            check(LiveStreamLine.MatchPreferredIndex(lines, "http_hls:fmp4:avc:9") == 3,
+                "LiveStreamLine.MatchPreferredIndex falls back to same protocol+format+codec when CDN slot changes");
+            check(LiveStreamLine.MatchPreferredIndex(lines, "http_hls:ts:hevc:0") == 4,
+                "LiveStreamLine.MatchPreferredIndex falls back to same protocol+format when codec unavailable");
+            check(LiveStreamLine.MatchPreferredIndex(lines, "unknown:x:y:0") == 0,
+                "LiveStreamLine.MatchPreferredIndex falls back to index 0 for unknown preference");
         }
     }
 }

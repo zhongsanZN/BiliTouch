@@ -325,9 +325,27 @@ public partial class ApiClient
     public async Task<(bool ok, string? err, string? url, int actualQn, List<(int qn, string label)> options)>
         GetLivePlayUrlExAsync(long roomId, int qn = 0)
     {
+        var r = await GetLivePlayUrlWithBackupsAsync(roomId, qn);
+        return (r.ok, r.err, r.url, r.actualQn, r.options);
+    }
+
+    /// <summary>直播取流（带清晰度与多 CDN 备用线路），供直播间在主节点卡顿/403 时自动切换重试。</summary>
+    public async Task<(bool ok, string? err, string? url, List<string> backups, int actualQn, List<(int qn, string label)> options)>
+        GetLivePlayUrlWithBackupsAsync(long roomId, int qn = 0)
+    {
+        var r = await GetLivePlayLinesAsync(roomId, qn);
+        if (!r.ok || r.lines.Count == 0)
+            return (false, r.err, null, new List<string>(), r.actualQn, r.options);
+        return (true, null, r.lines[0].Url, r.lines.Skip(1).Take(6).Select(l => l.Url).ToList(), r.actualQn, r.options);
+    }
+
+    /// <summary>直播取流（返回完整结构化可选线路列表：FLV 低延迟多 CDN + HEVC + HLS 分片抗弱网线路）。</summary>
+    public async Task<(bool ok, string? err, List<LiveStreamLine> lines, int actualQn, List<(int qn, string label)> options)>
+        GetLivePlayLinesAsync(long roomId, int qn = 0)
+    {
         try
         {
-            if (roomId <= 0) return (false, "缺少直播间号", null, 0, new());
+            if (roomId <= 0) return (false, "缺少直播间号", new List<LiveStreamLine>(), 0, new());
             await EnsureBuvidAsync();
 
             var (code, msg, data) = await GetJsonAsync(
@@ -347,21 +365,12 @@ public partial class ApiClient
                 },
                 referer: $"https://live.bilibili.com/{roomId}");
             if (code != 0 || data == null)
-                return (false, msg ?? $"请求失败 (code {code})", null, 0, new());
+                return (false, msg ?? $"请求失败 (code {code})", new List<LiveStreamLine>(), 0, new());
 
-            // live_status: 0 未开播 / 1 直播中 / 2 轮播。没开播的话后面拿不到流, 直接说清楚。
             if (data.Value.TryGetProperty("live_status", out var ls) &&
                 ls.ValueKind == JsonValueKind.Number && ls.GetInt32() == 0)
-                return (false, "主播还没有开播", null, 0, new());
+                return (false, "主播还没有开播", new List<LiveStreamLine>(), 0, new());
 
-            // 可选档位: 必须从**实际可播的流**里取, 不能用 g_qn_desc。
-            //
-            // ★★★ 2026-11-04 修"直播画质没有按实际可选做, 而是全摆出来":
-            //   `g_qn_desc` 是"这个平台支持的档位全集"(原画/蓝光/超清/高清/流畅…),
-            //   与**本直播间此刻真的在推哪些档**无关 —— 小主播只推 720p, 菜单里却列着
-            //   "原画 4K"。选了那一档只会拿到降级流或直接失败。
-            //   真正可信的是 `playurl_info.playurl.stream[].format[].codec[].accept_qn`:
-            //   每个 codec 节点都带一个 accept_qn 数组, 那就是**这条流实际可切的档位**。
             var options = new List<(int qn, string label)>();
             var qnLabel = new Dictionary<int, string>();
             if (data.Value.TryGetProperty("playurl_info", out var pi0) &&
@@ -369,7 +378,6 @@ public partial class ApiClient
                 pi0.TryGetProperty("playurl", out var pu0) &&
                 pu0.ValueKind == JsonValueKind.Object)
             {
-                // 先收标签(g_qn_desc 只当"qn → 名字"的字典用, 不当可选列表)
                 if (pu0.TryGetProperty("g_qn_desc", out var qd) && qd.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var q in qd.EnumerateArray())
@@ -380,7 +388,6 @@ public partial class ApiClient
                     }
                 }
 
-                // 再扫所有 codec 的 accept_qn, 取并集 —— 那才是"实际可选"
                 var seen = new HashSet<int>();
                 if (pu0.TryGetProperty("stream", out var streams) && streams.ValueKind == JsonValueKind.Array)
                 {
@@ -408,42 +415,52 @@ public partial class ApiClient
                     }
                 }
             }
-            // 按档位从高到低排(用户期望"原画在最上面")
             options = options.OrderByDescending(o => o.qn).ToList();
 
-            var (url, actualQn) = PickLiveUrlEx(data.Value);
-            // Missing accept_qn does not prove that every platform quality is available.
+            var lines = ParseLiveStreamLines(data.Value);
+            var actualQn = lines.Count > 0 ? lines[0].Qn : 0;
             if (options.Count == 0 && actualQn > 0)
                 options.Add((actualQn, qnLabel.TryGetValue(actualQn, out var label) ? label : "清晰度 " + actualQn));
-            return url == null
-                ? (false, "没有取到可用的直播流地址", null, 0, options)
-                : (true, null, url, actualQn, options);
+            return lines.Count == 0
+                ? (false, "没有取到可用的直播流地址", lines, 0, options)
+                : (true, null, lines, actualQn, options);
         }
         catch (Exception ex)
         {
-            return (false, ex.Message, null, 0, new());
+            return (false, ex.Message, new List<LiveStreamLine>(), 0, new());
         }
     }
 
-    /// <summary>从 getRoomPlayInfo 的响应里挑一个播放地址</summary>
-    private static string? PickLiveUrl(JsonElement data) => PickLiveUrlEx(data).url;
+    private static string? PickLiveUrl(JsonElement data) => PickLiveUrlWithBackups(data).url;
+
+    private static (string? url, List<string> backups, int actualQn) PickLiveUrlWithBackups(JsonElement data)
+    {
+        var lines = ParseLiveStreamLines(data);
+        if (lines.Count == 0) return (null, new List<string>(), 0);
+        return (lines[0].Url, lines.Skip(1).Take(6).Select(l => l.Url).ToList(), lines[0].Qn);
+    }
 
     /// <summary>
-    /// 挑地址的同时把**实际档位**带出来。
-    /// ★ 为什么要带: 请求原画但账号没权限时服务端会**静默降级**返回别的档,
-    ///   界面若还显示"原画"就是在骗用户。actualQn 来自 codec 的 current_qn。
+    /// 从 getRoomPlayInfo 响应中解析并排序全部可用直播线路：
+    /// 1) http_stream + flv (AVC 优先，低延迟)
+    /// 2) http_stream + flv (HEVC)
+    /// 3) http_hls + fmp4 (AVC / HEVC，分片流更抗弱网)
+    /// 4) http_hls + ts (AVC / HEVC)
+    /// 5) 其他兜底流
     /// </summary>
-    private static (string? url, int actualQn) PickLiveUrlEx(JsonElement data)
+    public static List<LiveStreamLine> ParseLiveStreamLines(JsonElement data)
     {
+        var result = new List<LiveStreamLine>();
         if (!data.TryGetProperty("playurl_info", out var pi) || pi.ValueKind != JsonValueKind.Object)
-            return (null, 0);
+            return result;
         if (!pi.TryGetProperty("playurl", out var pu) || pu.ValueKind != JsonValueKind.Object)
-            return (null, 0);
+            return result;
         if (!pu.TryGetProperty("stream", out var streams) || streams.ValueKind != JsonValueKind.Array)
-            return (null, 0);
+            return result;
 
-        string? first = null;
-        var firstQn = 0;
+        var raw = new List<(int Priority, int GroupSlot, string Protocol, string Format, string Codec, int Qn, string Host, string Url)>();
+        var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+
         foreach (var st in streams.EnumerateArray())
         {
             var protocol = GetStr(st, "protocol_name");
@@ -462,29 +479,116 @@ public partial class ApiClient
                         infos.ValueKind != JsonValueKind.Array || infos.GetArrayLength() == 0)
                         continue;
 
-                    var host = GetStr(infos[0], "host");
-                    // base_url 自带一串 query(过期时间/签名), 但**必须去掉**:
-                    // 真正要保留的是 url_info[0].extra, 它才是配套的参数。直接拼 base_url 的
-                    // 原始 query 在多数 CDN 上也能用, 但遇到需要 extra 的节点会 403 —— 统一只取路径。
+                    var codec = GetStr(cd, "codec_name");
+                    if (string.IsNullOrWhiteSpace(codec)) codec = "avc";
                     var path = GetStr(cd, "base_url");
                     var q = path.IndexOf('?');
                     if (q >= 0) path = path[..q];
-                    if (host.Length == 0 || path.Length == 0) continue;
+                    if (path.Length == 0) continue;
 
-                    var extra = GetStr(infos[0], "extra");
-                    // extra 实测有不带 '?' 的(直接就是 "expires=..."), 直接拼会变成 ".flvexpires=...",
-                    // 整条 CDN 全部 403/404 —— 表现就是"视频播放出错, 请检查网络或尝试其他清晰度"。
-                    if (extra.Length > 0 && !extra.StartsWith('?')) extra = "?" + extra;
-                    var full = host + path + extra;
                     var qn = (int)GetLong(cd, "current_qn");
+                    var priority = GetLiveRoutePriority(protocol, format, codec);
+                    var slot = 0;
 
-                    // http_stream(原流) + flv 是最优解: 延迟低、LibVLC 支持最成熟
-                    if (protocol == "http_stream" && format == "flv") return (full, qn);
-                    if (first == null) { first = full; firstQn = qn; }
+                    foreach (var ui in infos.EnumerateArray())
+                    {
+                        var host = GetStr(ui, "host");
+                        if (host.Length == 0) continue;
+                        var extra = GetStr(ui, "extra");
+                        if (extra.Length > 0 && !extra.StartsWith('?')) extra = "?" + extra;
+                        var full = host + path + extra;
+                        if (!seenUrls.Add(full)) continue;
+                        if (slot >= 4) break; // 每组协议+封装+编码最多保留 4 条 CDN，保持菜单清爽
+                        raw.Add((priority, slot, protocol, format, codec, qn, host, full));
+                        slot++;
+                    }
                 }
             }
         }
-        return (first, firstQn);
+
+        if (raw.Count == 0) return result;
+
+        var ordered = raw
+            .OrderBy(r => r.Priority)
+            .ThenBy(r => r.GroupSlot)
+            .Take(10)
+            .ToList();
+
+        var hasHevc = ordered.Any(r => string.Equals(r.Codec, "hevc", StringComparison.OrdinalIgnoreCase));
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var r = ordered[i];
+            var idx = i + 1;
+            var hostTag = FormatLiveHostTag(r.Host);
+            var protoDesc = (r.Protocol, r.Format) switch
+            {
+                ("http_stream", "flv") => r.GroupSlot == 0 && idx == 1 ? "FLV 低延迟" : "FLV",
+                ("http_hls", "fmp4") => "HLS 抗弱网 · fMP4",
+                ("http_hls", "ts") => "HLS 抗弱网 · TS",
+                _ => $"{r.Format.ToUpperInvariant()}"
+            };
+            var detailParts = new List<string>();
+            if (hasHevc || string.Equals(r.Codec, "hevc", StringComparison.OrdinalIgnoreCase))
+                detailParts.Add(r.Codec.ToUpperInvariant());
+            if (!string.IsNullOrEmpty(hostTag))
+                detailParts.Add(hostTag);
+            var suffix = detailParts.Count > 0 ? $" ({string.Join(" · ", detailParts)})" : "";
+
+            result.Add(new LiveStreamLine
+            {
+                Index = idx,
+                Key = $"{r.Protocol}:{r.Format}:{r.Codec}:{r.GroupSlot}",
+                Url = r.Url,
+                Host = r.Host,
+                HostTag = hostTag,
+                Protocol = r.Protocol,
+                Format = r.Format,
+                Codec = r.Codec,
+                Qn = r.Qn,
+                ShortLabel = $"线路 {idx}",
+                DisplayLabel = $"线路 {idx} · {protoDesc}{suffix}"
+            });
+        }
+
+        return result;
+    }
+
+    private static int GetLiveRoutePriority(string protocol, string format, string codec)
+    {
+        var isHevc = string.Equals(codec, "hevc", StringComparison.OrdinalIgnoreCase);
+        return (protocol, format, isHevc) switch
+        {
+            ("http_stream", "flv", false) => 0,
+            ("http_stream", "flv", true) => 1,
+            ("http_hls", "fmp4", false) => 2,
+            ("http_hls", "fmp4", true) => 3,
+            ("http_hls", "ts", false) => 4,
+            ("http_hls", "ts", true) => 5,
+            _ => 9
+        };
+    }
+
+    private static string FormatLiveHostTag(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return "";
+        var s = host.Trim();
+        if (Uri.TryCreate(s, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host))
+            s = uri.Host;
+        foreach (var suffix in new[] { ".bilivideo.com", ".bilivideo.cn", ".hdslb.com", ".biliapi.net" })
+        {
+            if (s.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[..^suffix.Length];
+                break;
+            }
+        }
+        var dblDash = s.IndexOf("--", StringComparison.Ordinal);
+        if (dblDash >= 0 && dblDash + 2 < s.Length)
+            s = s[(dblDash + 2)..];
+        if (s.StartsWith("cn-", StringComparison.OrdinalIgnoreCase) && s.Length > 5)
+            s = s[3..];
+        return s.Length > 18 ? s[..18] : s;
     }
 
 }

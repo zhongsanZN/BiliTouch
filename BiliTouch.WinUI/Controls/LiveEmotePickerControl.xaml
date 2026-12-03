@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="BiliTouch.WinUI.Controls.LiveEmotePickerControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
+    Width="388" Height="356">
+
+    <Grid RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部分类过滤（全部 / 房间专属 / 收藏集 / 大表情 / 小表情）+ 刷新 -->
+        <Grid Grid.Row="0" ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <ScrollViewer Grid.Column="0" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+                          HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left">
+                    <RadioButton x:Name="CatAll" Content="全部" GroupName="WinUiLiveEmoteCat" IsChecked="True"
+                                 Style="{StaticResource BiliPillTabStyle}" FontSize="11.5" Padding="8,4" MinHeight="28"
+                                 Checked="OnCategoryChecked" />
+                    <RadioButton x:Name="CatRoom" Content="房间" GroupName="WinUiLiveEmoteCat"
+                                 Style="{StaticResource BiliPillTabStyle}" FontSize="11.5" Padding="8,4" MinHeight="28"
+                                 Checked="OnCategoryChecked" />
+                    <RadioButton x:Name="CatSuite" Content="收藏集" GroupName="WinUiLiveEmoteCat"
+                                 Style="{StaticResource BiliPillTabStyle}" FontSize="11.5" Padding="8,4" MinHeight="28"
+                                 Checked="OnCategoryChecked" />
+                    <RadioButton x:Name="CatOfficial" Content="大表情" GroupName="WinUiLiveEmoteCat"
+                                 Style="{StaticResource BiliPillTabStyle}" FontSize="11.5" Padding="8,4" MinHeight="28"
+                                 Checked="OnCategoryChecked" />
+                    <RadioButton x:Name="CatInline" Content="小表情" GroupName="WinUiLiveEmoteCat"
+                                 Style="{StaticResource BiliPillTabStyle}" FontSize="11.5" Padding="8,4" MinHeight="28"
+                                 Checked="OnCategoryChecked" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <Button x:Name="BtnRefresh" Grid.Column="1" Content="刷新"
+                    Style="{StaticResource BiliSubtleButtonStyle}" Padding="8,3" MinHeight="26"
+                    FontSize="11" Click="OnRefreshClick" ToolTipService.ToolTip="重新拉取直播间专属、通用与收藏集表情" />
+        </Grid>
+
+        <!-- 表情包分组条（支持鼠标侧滚轮左右滚动） -->
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+            <StackPanel x:Name="PackageStrip" Orientation="Horizontal" Spacing="6" Padding="0,0,0,4" />
+        </ScrollViewer>
+
+        <!-- 当前选中包的表情网格（支持文字混排小表情 + 独立大表情/收藏集贴纸） -->
+        <Grid Grid.Row="2">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <controls:WrapPanel x:Name="EmoteWrap" HorizontalSpacing="6" VerticalSpacing="6" />
+            </ScrollViewer>
+            <StackPanel x:Name="StatusHost" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Visibility="Collapsed">
+                <ProgressRing x:Name="LoadingRing" Width="22" Height="22" IsActive="False" HorizontalAlignment="Center" />
+                <TextBlock x:Name="StatusText" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="300"
+                           Foreground="{StaticResource BiliTextSecondaryBrush}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 底部提示（显示当前包名称 + 交互方式：直接发送大表情 vs 插入输入框） -->
+        <Border Grid.Row="3" Padding="0,6,0,0" BorderBrush="{StaticResource BiliDividerBrush}" BorderThickness="0,1,0,0">
+            <Grid>
+                <TextBlock x:Name="PackageTitleText" FontSize="11.5" FontWeight="Bold"
+                           TextTrimming="CharacterEllipsis" Margin="0,0,126,0"
+                           Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="FooterHint" HorizontalAlignment="Right" FontSize="11"
+                           Foreground="{StaticResource BiliTextTertiaryBrush}" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

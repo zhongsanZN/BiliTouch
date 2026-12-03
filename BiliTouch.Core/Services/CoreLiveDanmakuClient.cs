@@ -272,40 +272,29 @@ public sealed class CoreLiveDanmakuClient : IDisposable
             if (cmd.StartsWith("DANMU_MSG", StringComparison.Ordinal))
             {
                 if (!root.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Array) return;
-                var infoLen = info.GetArrayLength();
-                var text = infoLen > 1 && info[1].ValueKind == JsonValueKind.String ? info[1].GetString() ?? "" : "";
-                if (text.Length == 0) return;
+                var entry = ParseDanmuMsg(info);
+                if (entry != null) DispatchChat(entry, gen);
+                return;
+            }
 
-                var user = "";
-                long uid = 0;
-                if (infoLen > 2 && info[2].ValueKind == JsonValueKind.Array)
+            if (cmd == "GUARD_BUY")
+            {
+                if (root.TryGetProperty("data", out var gd) && gd.ValueKind == JsonValueKind.Object)
                 {
-                    var uLen = info[2].GetArrayLength();
-                    if (uLen > 0) uid = ParseJsonLong(info[2][0]);
-                    if (uLen > 1 && info[2][1].ValueKind == JsonValueKind.String) user = info[2][1].GetString() ?? "";
+                    var uname = LiveJson.Text(gd, "username");
+                    var giftName = LiveJson.Text(gd, "gift_name");
+                    if (!string.IsNullOrWhiteSpace(uname) && !string.IsNullOrWhiteSpace(giftName))
+                    {
+                        DispatchChat(new LiveChatEntry
+                        {
+                            UserId = LiveJson.Number(gd, "uid"),
+                            User = uname,
+                            Badge = giftName,
+                            Text = $"开通了 {giftName}",
+                            Kind = LiveChatKind.System
+                        }, gen);
+                    }
                 }
-
-                var medalLevel = 0;
-                var medalName = "";
-                if (infoLen > 3 && info[3].ValueKind == JsonValueKind.Array && info[3].GetArrayLength() > 1)
-                {
-                    medalLevel = info[3][0].ValueKind == JsonValueKind.Number ? info[3][0].GetInt32() : 0;
-                    medalName = info[3][1].ValueKind == JsonValueKind.String ? info[3][1].GetString() ?? "" : "";
-                }
-
-                uint color = 0xFFFFFF;
-                if (infoLen > 0 && info[0].ValueKind == JsonValueKind.Array && info[0].GetArrayLength() > 3)
-                    color = ParseJsonColor(info[0][3]);
-
-                var entry = new LiveChatEntry
-                {
-                    UserId = uid,
-                    User = user,
-                    Text = text,
-                    Color = color,
-                    Medal = medalLevel > 0 ? $"{medalName} {medalLevel}" : ""
-                };
-                DispatchChat(entry, gen);
                 return;
             }
 
@@ -350,10 +339,133 @@ public sealed class CoreLiveDanmakuClient : IDisposable
         }
     }
 
+    internal static LiveChatEntry? ParseDanmuMsg(JsonElement info)
+    {
+        if (info.ValueKind != JsonValueKind.Array) return null;
+        var infoLen = info.GetArrayLength();
+        var text = infoLen > 1 && info[1].ValueKind == JsonValueKind.String ? info[1].GetString() ?? "" : "";
+
+        var user = "";
+        long uid = 0;
+        var isAdmin = false;
+        if (infoLen > 2 && info[2].ValueKind == JsonValueKind.Array)
+        {
+            var uLen = info[2].GetArrayLength();
+            if (uLen > 0) uid = ParseJsonLong(info[2][0]);
+            if (uLen > 1 && info[2][1].ValueKind == JsonValueKind.String) user = info[2][1].GetString() ?? "";
+            if (uLen > 2) isAdmin = ParseJsonLong(info[2][2]) == 1;
+        }
+
+        var medalLevel = 0;
+        var medalName = "";
+        if (infoLen > 3 && info[3].ValueKind == JsonValueKind.Array && info[3].GetArrayLength() > 1)
+        {
+            medalLevel = info[3][0].ValueKind == JsonValueKind.Number ? info[3][0].GetInt32() : 0;
+            medalName = info[3][1].ValueKind == JsonValueKind.String ? info[3][1].GetString() ?? "" : "";
+        }
+
+        var guardLevel = infoLen > 7 ? (int)ParseJsonLong(info[7]) : 0;
+        var badge = isAdmin ? "房管" : guardLevel switch { 1 => "总督", 2 => "提督", 3 => "舰长", _ => "" };
+
+        uint color = 0xFFFFFF;
+        int mode = 1;
+        var stickerUrl = "";
+        var stickerUnique = "";
+        var stickerW = 0;
+        var stickerH = 0;
+        var replyMid = 0L;
+        var replyUname = "";
+        var emotes = new Dictionary<string, CommentEmote>(StringComparer.Ordinal);
+
+        if (infoLen > 0 && info[0].ValueKind == JsonValueKind.Array)
+        {
+            var meta = info[0];
+            var mLen = meta.GetArrayLength();
+            if (mLen > 1)
+            {
+                var rawMode = (int)ParseJsonLong(meta[1]);
+                if (rawMode is 1 or 4 or 5) mode = rawMode;
+            }
+            if (mLen > 3) color = ParseJsonColor(meta[3]);
+
+            // info[0][13]: 大表情/房间专属/收藏集贴纸对象（含 url, width, height, emoticon_unique）
+            if (mLen > 13 && meta[13].ValueKind == JsonValueKind.Object)
+            {
+                var emoObj = meta[13];
+                stickerUrl = UrlUtil.Normalize(LiveJson.Text(emoObj, "url"));
+                stickerUnique = LiveJson.Text(emoObj, "emoticon_unique");
+                stickerW = (int)LiveJson.Number(emoObj, "width");
+                stickerH = (int)LiveJson.Number(emoObj, "height");
+            }
+
+            // info[0][15].extra: JSON 字符串，包含 emots 字典、reply_mid/reply_uname、emoticon_unique
+            if (mLen > 15 && meta[15].ValueKind == JsonValueKind.Object &&
+                meta[15].TryGetProperty("extra", out var extraProp))
+            {
+                JsonElement extraObj = default;
+                JsonDocument? extraDoc = null;
+                try
+                {
+                    if (extraProp.ValueKind == JsonValueKind.String)
+                    {
+                        var rawExtra = extraProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(rawExtra) && rawExtra.TrimStart().StartsWith('{'))
+                        {
+                            extraDoc = JsonDocument.Parse(rawExtra);
+                            extraObj = extraDoc.RootElement;
+                        }
+                    }
+                    else if (extraProp.ValueKind == JsonValueKind.Object)
+                    {
+                        extraObj = extraProp;
+                    }
+
+                    if (extraObj.ValueKind == JsonValueKind.Object)
+                    {
+                        emotes = ApiClient.ParseLiveEmotsObject(extraObj);
+                        if (string.IsNullOrEmpty(stickerUnique))
+                            stickerUnique = LiveJson.Text(extraObj, "emoticon_unique");
+                        replyMid = LiveJson.Number(extraObj, "reply_mid");
+                        replyUname = LiveJson.Text(extraObj, "reply_uname");
+                    }
+                }
+                catch { }
+                finally
+                {
+                    extraDoc?.Dispose();
+                }
+            }
+        }
+
+        if (text.Length == 0 && string.IsNullOrWhiteSpace(stickerUrl)) return null;
+
+        return new LiveChatEntry
+        {
+            UserId = uid,
+            User = user,
+            Text = text,
+            Color = color,
+            Mode = mode,
+            IsAdmin = isAdmin,
+            GuardLevel = guardLevel,
+            Badge = badge,
+            Medal = medalLevel > 0 ? $"{medalName} {medalLevel}" : "",
+            EmoticonUrl = stickerUrl,
+            EmoticonUnique = stickerUnique,
+            EmoticonWidth = stickerW,
+            EmoticonHeight = stickerH,
+            ReplyMid = replyMid,
+            ReplyUserName = replyUname,
+            Emotes = emotes,
+            Kind = LiveChatKind.Danmaku
+        };
+    }
+
     private static bool IsActionablePacket(ReadOnlySpan<byte> body)
     {
         if (body.IndexOf("DANMU_MSG"u8) >= 0) return true;
         if (body.IndexOf("SUPER_CHAT_MESSAGE"u8) >= 0) return true;
+        if (body.IndexOf("GUARD_BUY"u8) >= 0) return true;
         if (body.IndexOf("WATCHED_CHANGE"u8) >= 0) return true;
         if (body.IndexOf("\"PREPARING\""u8) >= 0 || body.IndexOf("\"LIVE\""u8) >= 0) return true;
         if (body.IndexOf("ROOM_CHANGE"u8) >= 0 || body.IndexOf("ROOM_LOCK"u8) >= 0 ||

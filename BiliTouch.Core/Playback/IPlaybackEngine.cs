@@ -41,6 +41,7 @@ public sealed record MediaSourceRequest
     public double InitialRate { get; init; } = 1.0;
     public int InitialVolume { get; init; } = 100;
     public bool InitialMuted { get; init; }
+    public bool IsLive { get; init; }
     public IReadOnlyList<string>? ExternalSubtitles { get; init; }
 }
 

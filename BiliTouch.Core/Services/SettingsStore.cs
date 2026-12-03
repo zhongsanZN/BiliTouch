@@ -329,6 +329,25 @@ public class SettingsStore
     /// <summary>弹幕关键词屏蔽(换行/逗号分隔, "re:" 前缀表示正则)</summary>
     public string DanmakuBlockKeywords { get; set; } = "";
 
+    /// <summary>发弹幕默认颜色（RGB 24-bit，默认纯白 0xFFFFFF）。</summary>
+    public uint DanmakuSendColor { get; set; } = 0xFFFFFFu;
+    /// <summary>发弹幕默认模式（1=滚动, 4=底部, 5=顶部）。</summary>
+    public int DanmakuSendMode { get; set; } = 1;
+    /// <summary>发弹幕默认字号（18=小, 25=标准, 36=大）。</summary>
+    public int DanmakuSendFontSize { get; set; } = 25;
+
+    public void UpdateDanmakuSendStyle(uint? color = null, int? mode = null, int? fontSize = null)
+    {
+        var nextColor = color.HasValue ? (color.Value & 0xFFFFFFu) : DanmakuSendColor;
+        var nextMode = mode.HasValue ? (mode.Value is 1 or 4 or 5 ? mode.Value : 1) : DanmakuSendMode;
+        var nextSize = fontSize.HasValue ? (fontSize.Value is 18 or 25 or 36 ? fontSize.Value : 25) : DanmakuSendFontSize;
+        if (nextColor == DanmakuSendColor && nextMode == DanmakuSendMode && nextSize == DanmakuSendFontSize) return;
+        DanmakuSendColor = nextColor;
+        DanmakuSendMode = nextMode;
+        DanmakuSendFontSize = nextSize;
+        Save();
+    }
+
     /// <summary>
     /// 弹幕类型过滤: 只显示勾选的类型(滚动/固定/彩色/高级)。
     ///
@@ -831,6 +850,9 @@ public class SettingsStore
         DanmakuSmartFilter = s.DanmakuSmartFilter;
         DanmakuColorful = s.DanmakuColorful;
         DanmakuBlockKeywords = s.DanmakuBlockKeywords ?? "";
+        DanmakuSendColor = s.DanmakuSendColor.HasValue ? (s.DanmakuSendColor.Value & 0xFFFFFFu) : 0xFFFFFFu;
+        DanmakuSendMode = s.DanmakuSendMode is 1 or 4 or 5 ? s.DanmakuSendMode : 1;
+        DanmakuSendFontSize = s.DanmakuSendFontSize is 18 or 25 or 36 ? s.DanmakuSendFontSize : 25;
         DanmakuFilterScroll = s.DanmakuFilterScroll;
         DanmakuFilterFixed = s.DanmakuFilterFixed;
         DanmakuFilterColorful = s.DanmakuFilterColorful;
@@ -1096,6 +1118,9 @@ public class SettingsStore
         DanmakuSmartFilter = DanmakuSmartFilter,
         DanmakuColorful = DanmakuColorful,
         DanmakuBlockKeywords = DanmakuBlockKeywords,
+        DanmakuSendColor = DanmakuSendColor,
+        DanmakuSendMode = DanmakuSendMode,
+        DanmakuSendFontSize = DanmakuSendFontSize,
         DanmakuTypeSelectionVersion = DanmakuTypeSelectionVersion,
         DanmakuFilterScroll = DanmakuFilterScroll,
         DanmakuFilterFixed = DanmakuFilterFixed,

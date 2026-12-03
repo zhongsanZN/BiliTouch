@@ -182,6 +182,62 @@ public sealed class WinUiCommentText : UserControl
         AppendCommentBody(p, sub, text);
     }
 
+    /// <summary>渲染直播间聊天弹幕正文（支持 [花]/[dog]/收藏集内联表情图片、@提及高亮与回复前缀）。</summary>
+    public void RenderLiveChat(LiveChatEntry? entry)
+    {
+        _rtb.Blocks.Clear();
+        var p = new Paragraph();
+        _rtb.Blocks.Add(p);
+
+        if (entry == null)
+        {
+            _rawPlainText = "";
+            return;
+        }
+
+        var text = entry.Text ?? "";
+        _rawPlainText = text;
+        if (!string.IsNullOrWhiteSpace(entry.ReplyUserName))
+        {
+            var accent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
+            p.Inlines.Add(new Run
+            {
+                Text = $"@{entry.ReplyUserName} ",
+                FontWeight = FontWeights.SemiBold,
+                Foreground = accent
+            });
+        }
+
+        if (text.Contains('['))
+            CoreSvc.Api.PopulateLiveKnownEmotes(entry);
+
+        var emotes = entry.Emotes;
+        var hasEmotes = emotes != null && emotes.Count > 0;
+        var hasMentions = text.Contains('@');
+        if (!hasEmotes && !hasMentions)
+        {
+            p.Inlines.Add(new Run { Text = text });
+            return;
+        }
+
+        var mentionBrush = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
+        var segments = hasMentions
+            ? MentionParser.Split(text)
+            : new List<(string Text, bool IsMention)> { (text, false) };
+
+        foreach (var (segText, isMention) in segments)
+        {
+            if (isMention)
+            {
+                var run = new Run { Text = segText };
+                if (mentionBrush != null) run.Foreground = mentionBrush;
+                p.Inlines.Add(run);
+                continue;
+            }
+            AppendTextWithEmotes(p, segText, emotes);
+        }
+    }
+
     private void AppendCommentBody(Paragraph p, CommentItem? item, string text)
     {
         if (string.IsNullOrEmpty(text)) return;

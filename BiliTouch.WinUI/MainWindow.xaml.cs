@@ -1077,33 +1077,34 @@ public sealed partial class MainWindow : Window
 
     private bool OnLegacyHorizontalWheel(int delta, Windows.Foundation.Point screenPoint)
     {
-        if (delta == 0 || PartitionPanel.Visibility == Visibility.Visible) return false;
+        if (delta == 0) return false;
+
+        // 0. 弹出层（表情包分组条等）内的原生横向滚动容器最高优先
+        if (WinUiHorizontalSwipe.TryScrollOpenPopupHorizontal(this, delta, screenPoint))
+            return true;
+
+        if (PartitionPanel.Visibility == Visibility.Visible) return false;
         if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer != null)
             return _embeddedPlayer.HandleLegacyHorizontalWheel(this, delta, screenPoint);
 
-        // 1. 内嵌二级页：先检查有横滑分页器的页面（如 UP 主空间 视频/动态），其余非横滑页面（动态详情/分区/专栏/番剧）优雅兜底竖滑
+        // 1. 内嵌二级页：先命中原生横向 ScrollViewer，再命中横滑分页器（如 UP 主空间 视频/动态），绝不劫持为上下竖滚
         if (EmbeddedHost.Visibility == Visibility.Visible)
         {
+            if (WinUiHorizontalSwipe.TryScrollHorizontalViewer(this, EmbeddedContent, delta, screenPoint))
+                return true;
             if (_embeddedStack.Count > 0 && _embeddedStack.Peek().Content is UserSpacePage usp &&
                 usp.SwipeHostController is { } uspSwipe)
             {
                 return uspSwipe.HandleExternalHorizontalWheel(delta);
             }
-            return WinUiHorizontalSwipe.TryScrollVerticalFallback(this, EmbeddedContent, delta, screenPoint);
+            return true;
         }
 
-        // 2. 动态页特例：左侧 UP 竖向列表走竖滑兜底；平板顶部横向头像条让原生横向滚动处理
-        if (_activeNav == 1 && _followPage != null)
-        {
-            if (_followPage.TabletUpStripElement.Visibility == Visibility.Visible &&
-                WinUiPrecisionTouchpadInput.ContainsViewportPoint(this, _followPage.TabletUpStripElement, screenPoint))
-                return false;
-            if (_followPage.LeftUpPaneElement.Visibility == Visibility.Visible &&
-                WinUiPrecisionTouchpadInput.ContainsViewportPoint(this, _followPage.LeftUpPaneElement, screenPoint))
-                return WinUiHorizontalSwipe.TryScrollVerticalFallback(this, _followPage.LeftUpPaneElement, delta, screenPoint);
-        }
+        // 2. 当前页原生横向滚动条（如平板动态顶部头像条、横向卡片条等）优先左右滚动
+        if (WinUiHorizontalSwipe.TryScrollHorizontalViewer(this, PageHost, delta, screenPoint))
+            return true;
 
-        // 3. 首页 / 动态 / 我的 / 设置 / 消息 / 搜索 全部顶层多标签页：优先直通横滑翻页器！
+        // 3. 首页 / 动态 / 我的 / 设置 / 消息 / 搜索 全部顶层多标签页：一律优先左右横滑切页，不再抢先转成上下竖滑！
         var activeSwipe = _activeNav switch
         {
             0 => _homePage.SwipeHostController,
@@ -1117,8 +1118,7 @@ public sealed partial class MainWindow : Window
         if (activeSwipe != null)
             return activeSwipe.HandleExternalHorizontalWheel(delta);
 
-        // 4. 其余非横滑场景兜底竖滑
-        return WinUiHorizontalSwipe.TryScrollVerticalFallback(this, PageHost, delta, screenPoint);
+        return true;
     }
 
     private bool OnMouseXButtonDown(int button)

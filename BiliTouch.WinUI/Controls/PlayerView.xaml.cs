@@ -139,6 +139,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private bool _seekingByDrag;
     private bool _pointerOverControlBar;
     private bool _flyoutOpen;
+    private bool _danmakuInputFocused;
+    private bool _sendingDanmaku;
+    private uint _dmSendColor = 0xFFFFFFu;
+    private int _dmSendMode = 1;
+    private int _dmSendFontSize = 25;
+    private Flyout? _dmStyleFlyout;
+    private Flyout? _dmKaomojiFlyout;
+    private Flyout? _compactDmFlyout;
     private bool _controlBarVisible = true;
     private int _playbackSessionGen;
     private int _streamGen;
@@ -325,6 +333,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         RefreshSkinSurfaces();
         ApplyLayoutMode();
         UpdateEnhancementButtonVisual();
+        _dmSendColor = CoreSvc.Settings.DanmakuSendColor;
+        _dmSendMode = CoreSvc.Settings.DanmakuSendMode;
+        _dmSendFontSize = CoreSvc.Settings.DanmakuSendFontSize;
+        UpdateDanmakuStyleVisual();
         SelectSideTab(_sideTab);
         MoveSideTabIndicator(animate: false);
 
@@ -348,7 +360,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _controlAutoHideTimer.Tick += (_, _) =>
             {
                 _controlAutoHideTimer.Stop();
-                if (!_pointerOverControlBar && !_flyoutOpen && !_seekingByDrag && _engine?.State == PlaybackState.Playing && !_listenMode)
+                if (!_pointerOverControlBar && !_flyoutOpen && !_danmakuInputFocused && !_seekingByDrag && _engine?.State == PlaybackState.Playing && !_listenMode)
                     SetControlBarVisible(false);
             };
         }
@@ -2776,6 +2788,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var shortStage = stageH > 0 && stageH < 250;
 
         DanmakuInputBoxHost.Visibility = hideDanmakuInput ? Visibility.Collapsed : Visibility.Visible;
+        BtnCompactSendDanmaku.Visibility = hideDanmakuInput ? Visibility.Visible : Visibility.Collapsed;
         BtnSubtitle.Visibility = hideSecondaryBtns ? Visibility.Collapsed : Visibility.Visible;
         BtnDanmakuSettings.Visibility = hideSecondaryBtns ? Visibility.Collapsed : Visibility.Visible;
         BtnRate.Visibility = ultraCompact ? Visibility.Collapsed : Visibility.Visible;
@@ -3125,25 +3138,303 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _engine?.Danmaku.ApplySettings(CoreSvc.Settings);
     }
 
+    private void UpdateDanmakuStyleVisual()
+    {
+        if (DmStyleColorDot != null)
+            DmStyleColorDot.Background = new SolidColorBrush(DanmakuComposerHelper.RgbToColor(_dmSendColor));
+        if (BtnDanmakuStyle != null)
+            ToolTipService.SetToolTip(BtnDanmakuStyle,
+                $"弹幕样式：{DanmakuComposerHelper.ModeShortLabel(_dmSendMode)} · #{_dmSendColor:X6}（点击修改）");
+    }
+
+    private void OnDanmakuInputGotFocus(object sender, RoutedEventArgs e)
+    {
+        _danmakuInputFocused = true;
+        _controlAutoHideTimer?.Stop();
+        SetControlBarVisible(true);
+    }
+
+    private void OnDanmakuInputLostFocus(object sender, RoutedEventArgs e)
+    {
+        _danmakuInputFocused = false;
+        ResetControlAutoHide();
+    }
+
+    private void OnDanmakuInputTextChanged(object sender, TextChangedEventArgs e)
+    {
+        var len = (DanmakuInput.Text ?? "").Length;
+        DmCharCountText.Visibility = len >= 50 ? Visibility.Visible : Visibility.Collapsed;
+        if (len >= 50)
+        {
+            DmCharCountText.Text = $"{len}/100";
+            DmCharCountText.Foreground = len >= 95
+                ? (Application.Current.Resources["BiliAccentTextBrush"] as Brush)
+                : new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
+        }
+    }
+
+    private void InsertTextIntoDanmakuInput(TextBox target, string text)
+    {
+        var current = target.Text ?? "";
+        var start = Math.Clamp(target.SelectionStart, 0, current.Length);
+        var len = Math.Clamp(target.SelectionLength, 0, current.Length - start);
+        var next = current.Remove(start, len).Insert(start, text);
+        if (target.MaxLength > 0 && next.Length > target.MaxLength)
+        {
+            ShowHud($"弹幕不能超过 {target.MaxLength} 字", "\uE783");
+            return;
+        }
+        target.Text = next;
+        target.SelectionStart = Math.Min(next.Length, start + text.Length);
+        target.Focus(FocusState.Programmatic);
+    }
+
+    private void OnDanmakuStyleClick(object sender, RoutedEventArgs e)
+    {
+        var content = DanmakuComposerHelper.BuildStyleFlyoutContent(
+            _dmSendColor,
+            _dmSendMode,
+            _dmSendFontSize,
+            (color, mode, size) =>
+            {
+                _dmSendColor = color;
+                _dmSendMode = mode;
+                _dmSendFontSize = size;
+                CoreSvc.Settings.UpdateDanmakuSendStyle(color: color, mode: mode, fontSize: size);
+                UpdateDanmakuStyleVisual();
+            });
+        if (_dmStyleFlyout == null)
+        {
+            _dmStyleFlyout = new Flyout();
+            BindControlBarFlyout(_dmStyleFlyout);
+        }
+        _dmStyleFlyout.Content = content;
+        _dmStyleFlyout.ShowAt(BtnDanmakuStyle);
+    }
+
+    private void OnDanmakuKaomojiClick(object sender, RoutedEventArgs e)
+    {
+        var content = DanmakuComposerHelper.BuildKaomojiFlyoutContent(kaomoji =>
+        {
+            InsertTextIntoDanmakuInput(DanmakuInput, kaomoji);
+            _dmKaomojiFlyout?.Hide();
+        });
+        if (_dmKaomojiFlyout == null)
+        {
+            _dmKaomojiFlyout = new Flyout();
+            BindControlBarFlyout(_dmKaomojiFlyout);
+        }
+        _dmKaomojiFlyout.Content = content;
+        _dmKaomojiFlyout.ShowAt(BtnDanmakuKaomoji);
+    }
+
+    private void OnCompactSendDanmakuClick(object sender, RoutedEventArgs e)
+    {
+        var root = new StackPanel { Spacing = 8, Width = 320 };
+        root.Children.Add(new TextBlock { Text = "发送弹幕", FontSize = 13, FontWeight = FontWeights.Bold });
+
+        var input = new TextBox
+        {
+            PlaceholderText = "发个友善的弹幕见证当下…",
+            Text = DanmakuInput.Text ?? "",
+            MaxLength = 100,
+            FontSize = 12.5
+        };
+        var countText = new TextBlock
+        {
+            Text = $"{(input.Text ?? "").Length}/100",
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush
+        };
+        input.TextChanged += (_, _) => countText.Text = $"{(input.Text ?? "").Length}/100";
+
+        var dot = new Border
+        {
+            Width = 11,
+            Height = 11,
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(DanmakuComposerHelper.RgbToColor(_dmSendColor)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x66, 0x88, 0x88, 0x88)),
+            BorderThickness = new Thickness(1)
+        };
+        var modeLabel = new TextBlock { Text = DanmakuComposerHelper.ModeShortLabel(_dmSendMode), FontSize = 11.5 };
+        var styleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        styleRow.Children.Add(dot);
+        styleRow.Children.Add(modeLabel);
+        var styleBtn = new Button
+        {
+            Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style,
+            Padding = new Thickness(8, 4, 8, 4),
+            Content = styleRow
+        };
+        styleBtn.Click += (_, _) =>
+        {
+            var sf = new Flyout
+            {
+                Content = DanmakuComposerHelper.BuildStyleFlyoutContent(_dmSendColor, _dmSendMode, _dmSendFontSize, (c, m, sz) =>
+                {
+                    _dmSendColor = c;
+                    _dmSendMode = m;
+                    _dmSendFontSize = sz;
+                    CoreSvc.Settings.UpdateDanmakuSendStyle(color: c, mode: m, fontSize: sz);
+                    UpdateDanmakuStyleVisual();
+                    dot.Background = new SolidColorBrush(DanmakuComposerHelper.RgbToColor(c));
+                    modeLabel.Text = DanmakuComposerHelper.ModeShortLabel(m);
+                })
+            };
+            sf.ShowAt(styleBtn);
+        };
+
+        var kaoBtn = new Button
+        {
+            Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style,
+            Padding = new Thickness(8, 4, 8, 4),
+            Content = "颜文字",
+            FontSize = 11.5
+        };
+        kaoBtn.Click += (_, _) =>
+        {
+            Flyout? kf = null;
+            kf = new Flyout
+            {
+                Content = DanmakuComposerHelper.BuildKaomojiFlyoutContent(k =>
+                {
+                    InsertTextIntoDanmakuInput(input, k);
+                    kf?.Hide();
+                })
+            };
+            kf.ShowAt(kaoBtn);
+        };
+
+        var toolBar = new Grid();
+        var leftTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        leftTools.Children.Add(styleBtn);
+        leftTools.Children.Add(kaoBtn);
+        toolBar.Children.Add(leftTools);
+        toolBar.Children.Add(countText);
+        root.Children.Add(toolBar);
+
+        var sendBtn = new Button
+        {
+            Content = "发送",
+            Style = Application.Current.Resources["BiliAccentButtonStyle"] as Style,
+            Padding = new Thickness(14, 6, 14, 6),
+            FontSize = 12
+        };
+
+        async Task SubmitCompactAsync()
+        {
+            var t = (input.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(t)) return;
+            sendBtn.IsEnabled = false;
+            try
+            {
+                await SendDanmakuAsync(t, onSentSuccess: () =>
+                {
+                    input.Text = "";
+                    DanmakuInput.Text = "";
+                    _compactDmFlyout?.Hide();
+                });
+            }
+            finally
+            {
+                sendBtn.IsEnabled = true;
+            }
+        }
+
+        sendBtn.Click += (_, _) => _ = SubmitCompactAsync();
+        input.KeyDown += (_, args) =>
+        {
+            if (args.Key == VirtualKey.Enter) { args.Handled = true; _ = SubmitCompactAsync(); }
+        };
+
+        var inputGrid = new Grid { ColumnSpacing = 6 };
+        inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        inputGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(input, 0);
+        Grid.SetColumn(sendBtn, 1);
+        inputGrid.Children.Add(input);
+        inputGrid.Children.Add(sendBtn);
+        root.Children.Add(inputGrid);
+
+        var compactFlyout = new Flyout { Content = root };
+        _compactDmFlyout = compactFlyout;
+        BindControlBarFlyout(compactFlyout, () => DanmakuInput.Text = input.Text ?? "");
+        compactFlyout.ShowAt(BtnCompactSendDanmaku);
+        input.Focus(FocusState.Programmatic);
+    }
+
     private void OnDanmakuInputKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter) { e.Handled = true; _ = SendDanmakuAsync(); }
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            _ = SendDanmakuAsync();
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            DanmakuInput.IsEnabled = false;
+            DanmakuInput.IsEnabled = true;
+        }
     }
 
     private void OnSendDanmakuClick(object sender, RoutedEventArgs e) => _ = SendDanmakuAsync();
 
-    private async Task SendDanmakuAsync()
+    private async Task SendDanmakuAsync(string? overrideText = null, Action? onSentSuccess = null)
     {
-        var txt = DanmakuInput.Text.Trim();
+        if (_disposed || _sendingDanmaku) return;
+        var txt = (overrideText ?? DanmakuInput.Text ?? "").Trim();
         if (string.IsNullOrEmpty(txt)) return;
-        DanmakuInput.Text = "";
-        _engine?.Danmaku.EmitComment(txt, 0xFB7299, mode: 1, isSelf: true);
+        if (txt.Length > 100)
+        {
+            ShowHud("弹幕内容不能超过 100 字", "\uE783");
+            return;
+        }
+        if (!CoreSvc.Session.HasLogin)
+        {
+            ShowHud("请先登录后再发送弹幕", "\uE77B");
+            return;
+        }
+        if (string.IsNullOrEmpty(_activeBvid) || _activeCid <= 0)
+        {
+            ShowHud("当前为本地或无弹幕视频，无法发送云端弹幕", "\uE783");
+            return;
+        }
 
-        if (CoreSvc.Session.HasLogin && !string.IsNullOrEmpty(_activeBvid) && _activeCid > 0)
+        _sendingDanmaku = true;
+        BtnSendDanmaku.IsEnabled = false;
+        try
         {
             var ms = (long)((_engine?.Position.TotalMilliseconds) ?? 0);
-            var res = await CoreSvc.Api.SendDanmakuAsync(_activeCid, _activeBvid, txt, ms);
-            if (!res.ok) ShowHud($"云端弹幕发送失败：{res.err}");
+            var res = await CoreSvc.Api.SendDanmakuAsync(
+                _activeCid,
+                _activeBvid,
+                txt,
+                ms,
+                color: _dmSendColor,
+                mode: _dmSendMode,
+                fontSize: _dmSendFontSize);
+            if (_disposed) return;
+
+            if (res.ok)
+            {
+                if (onSentSuccess != null) onSentSuccess();
+                else DanmakuInput.Text = "";
+                _engine?.Danmaku.EmitComment(txt, _dmSendColor, mode: _dmSendMode, isSelf: true);
+                ShowHud("弹幕已发送", "\uE8FB");
+            }
+            else
+            {
+                ShowHud($"弹幕发送失败：{res.err ?? "请稍后重试"}", "\uE783");
+            }
+        }
+        finally
+        {
+            _sendingDanmaku = false;
+            if (!_disposed) BtnSendDanmaku.IsEnabled = true;
         }
     }
 
@@ -4212,7 +4503,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_controlAutoHideTimer == null) return;
         _controlAutoHideTimer.Stop();
-        if (_engine?.State == PlaybackState.Playing && !_listenMode && !_pointerOverControlBar)
+        if (_engine?.State == PlaybackState.Playing && !_listenMode && !_pointerOverControlBar && !_flyoutOpen && !_danmakuInputFocused)
             _controlAutoHideTimer.Start();
     }
 
@@ -5006,7 +5297,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public bool HandleLegacyHorizontalWheel(Window window, int delta, Windows.Foundation.Point screenPoint)
     {
         if (_disposed || delta == 0 || _activeTouches.Count > 0) return false;
-        // 网页停靠时视频叠在右侧栏上方，先测视频区域再测右侧栏；B 站网页端触控板模式下禁用视频区双指横滑拖进度，避免误触
+
+        // 0. 打开的弹层（表情面板分组条等）内原生横向 ScrollViewer 最高优先
+        if (WinUiHorizontalSwipe.TryScrollOpenPopupHorizontal(window, delta, screenPoint))
+            return true;
+
+        // 1. 网页停靠时视频叠在右侧栏上方，先测视频区域再测右侧栏；B 站网页端触控板模式下禁用视频区横滑拖进度
         if (!CoreSvc.Settings.PlayerTouchpadWebStyle &&
             (_legacyHWheelRegion == 1 || (_legacyHWheelRegion == 0 && WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, VideoStage, screenPoint))))
         {
@@ -5027,21 +5323,18 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return true;
         }
 
-        // 2. 右侧面板（并排：简介↔评论；网页/竖屏：简介↔推荐）优先直通横滑翻页器
-        if (SidePanelHost.Visibility == Visibility.Visible && _sideSwipe != null &&
-            WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, SidePanelHost, screenPoint))
+        // 2. 光标下的原生横向 ScrollViewer（如合集/分P横向条）优先左右滚
+        if (WinUiHorizontalSwipe.TryScrollHorizontalViewer(window, LayoutRoot, delta, screenPoint))
+            return true;
+
+        // 3. 右侧面板（并排：简介↔评论；网页/竖屏：简介↔推荐）优先直通横滑翻页器，不再把侧滚轮劫持成左栏上下竖滑
+        if (SidePanelHost.Visibility == Visibility.Visible && _sideSwipe != null)
         {
             return _sideSwipe.HandleExternalHorizontalWheel(delta);
         }
 
-        // 3. 网页/竖屏左列独立评论区（非横滑竖向长列）：兜底为竖滑
-        if (WebLeftPane.Visibility == Visibility.Visible &&
-            WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, WebLeftPane, screenPoint))
-        {
-            return WinUiHorizontalSwipe.TryScrollVerticalFallback(window, WebLeftPane, delta, screenPoint);
-        }
-
-        return false;
+        // 吞掉未匹配的横向滚轮避免被鼠标驱动或竖向 ScrollViewer 误转为上下滑
+        return true;
     }
 
     private void ResetLegacyHorizontalWheel()
@@ -5512,6 +5805,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _seekingByDrag = false;
         _holdSpeedActive = false;
         _flyoutOpen = false;
+        _danmakuInputFocused = false;
+        _sendingDanmaku = false;
+        DanmakuInput.Text = "";
+        DmCharCountText.Visibility = Visibility.Collapsed;
         _activeTouches.Clear();
         _touchSession = null;
         _updatingSlider = true;

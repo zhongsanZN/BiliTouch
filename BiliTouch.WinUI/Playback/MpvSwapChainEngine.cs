@@ -69,6 +69,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private const ulong PropVideoH = 6;
     private const ulong PropPausedForCache = 7;
     private const ulong PropVideoRotate = 8;
+    private const ulong PropEofReached = 9;
 
     private sealed class ProbeRequest(string? saveBmpPath)
     {
@@ -139,6 +140,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private bool _isPaused;
     private bool _isBuffering;
     private bool _isIdle = true;
+    private volatile bool _fileLoaded;
+    private volatile bool _eofReached;
+    private int _eofNotified;
     private string _engineVersion = "";
     private string _gpuAdapterName = "";
     private uint _gpuVendorId;
@@ -338,6 +342,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         SetOpt("demuxer-max-bytes", "80MiB");
         SetOpt("demuxer-max-back-bytes", "32MiB");
         SetOpt("network-timeout", "20");
+        // 开启 FFmpeg HTTP 短暂断网/丢包透明重连（尤其是 HTTP-FLV 直播长连接，避免偶发丢包直接 EOF 停播）
+        SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
         SetOpt("tls-verify", "no");
 
         var initRc = LibMpvNative.mpv_initialize(_mpv);
@@ -389,6 +395,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         LibMpvNative.mpv_observe_property(_mpv, PropVideoH, "video-params/dh", LibMpvNative.MPV_FORMAT_INT64);
         LibMpvNative.mpv_observe_property(_mpv, PropVideoRotate, "video-params/rotate", LibMpvNative.MPV_FORMAT_INT64);
         LibMpvNative.mpv_observe_property(_mpv, PropPausedForCache, "paused-for-cache", LibMpvNative.MPV_FORMAT_FLAG);
+        // 关键：keep-open=yes 时流抵达 EOF 不会触发 END_FILE，而是置 eof-reached=yes + pause=yes；必须监听 eof-reached 才能准确通知 EndReached
+        LibMpvNative.mpv_observe_property(_mpv, PropEofReached, "eof-reached", LibMpvNative.MPV_FORMAT_FLAG);
 
         // 7. 启动独立渲染线程与事件泵线程
         _renderThread = new Thread(RenderLoop)
@@ -490,7 +498,29 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
         }
 
+        if (request.IsLive)
+        {
+            LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "12");
+            LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", "8");
+            LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", "6");
+            LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=3");
+        }
+        else
+        {
+            var vodCacheSecs = CoreSvc.Settings.AutoBufferPolicy
+                ? 20
+                : Math.Clamp((int)Math.Ceiling(CoreSvc.Settings.NetworkCachingMs / 100.0), 4, 40);
+            var cacheStr = vodCacheSecs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "20");
+            LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", cacheStr);
+            LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", cacheStr);
+            LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
+        }
+
         _hasVideoFrame = false;
+        _fileLoaded = false;
+        _eofReached = false;
+        Interlocked.Exchange(ref _eofNotified, 0);
         _videoWidth = 0;
         _videoHeight = 0;
         _sourceVideoWidth = 0;
@@ -541,6 +571,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     {
         if (!IsInitialized) return;
         _hasVideoFrame = false;
+        _fileLoaded = false;
+        _eofReached = false;
+        Interlocked.Exchange(ref _eofNotified, 0);
         _videoWidth = 0;
         _videoHeight = 0;
         _sourceVideoWidth = 0;
@@ -552,6 +585,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public void Seek(TimeSpan position)
     {
         if (!IsInitialized) return;
+        _eofReached = false;
+        Interlocked.Exchange(ref _eofNotified, 0);
         var sec = Math.Max(0, position.TotalSeconds);
         LibMpvNative.Command(_mpv, "seek", sec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "absolute");
     }
@@ -559,6 +594,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public void SeekRelative(double deltaSeconds)
     {
         if (!IsInitialized) return;
+        _eofReached = false;
+        Interlocked.Exchange(ref _eofNotified, 0);
         LibMpvNative.Command(_mpv, "seek", deltaSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "relative");
     }
 
@@ -2187,6 +2224,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 switch (ev.EventId)
                 {
                     case LibMpvNative.MPV_EVENT_FILE_LOADED:
+                        _fileLoaded = true;
+                        _eofReached = false;
+                        Interlocked.Exchange(ref _eofNotified, 0);
                         EnsureExternalAudioAttached();
                         QueryAndEmitDisplayVideoSize();
                         RecomputeState();
@@ -2194,6 +2234,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         break;
 
                     case LibMpvNative.MPV_EVENT_PLAYBACK_RESTART:
+                        _eofReached = false;
+                        Interlocked.Exchange(ref _eofNotified, 0);
                         RecomputeState();
                         SignalRender();
                         break;
@@ -2204,11 +2246,16 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             var end = *(LibMpvNative.MpvEventEndFile*)ev.Data;
                             if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_EOF)
                             {
+                                _eofReached = true;
                                 UpdateState(PlaybackState.Ended);
-                                PostEvent(() => EndReached?.Invoke());
+                                if (Interlocked.Exchange(ref _eofNotified, 1) == 0)
+                                    PostEvent(() => EndReached?.Invoke());
                             }
                             else if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_ERROR)
                             {
+                                _fileLoaded = false;
+                                _eofReached = false;
+                                Interlocked.Exchange(ref _eofNotified, 0);
                                 var msg = LibMpvNative.ErrorString(end.Error);
                                 UpdateState(PlaybackState.Error);
                                 PostEvent(() => ErrorOccurred?.Invoke($"播放错误: {msg}"));
@@ -2315,6 +2362,24 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 RecomputeState();
                 break;
 
+            case PropEofReached when prop.Format == LibMpvNative.MPV_FORMAT_FLAG:
+                var eof = (*(int*)prop.Data) != 0;
+                _eofReached = eof;
+                if (eof)
+                {
+                    if (_fileLoaded && !_isLooping && Interlocked.Exchange(ref _eofNotified, 1) == 0)
+                    {
+                        UpdateState(PlaybackState.Ended);
+                        PostEvent(() => EndReached?.Invoke());
+                    }
+                }
+                else
+                {
+                    Interlocked.Exchange(ref _eofNotified, 0);
+                    RecomputeState();
+                }
+                break;
+
             case PropVideoW:
             case PropVideoH:
             case PropVideoRotate:
@@ -2386,6 +2451,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private void RecomputeState()
     {
+        if (_eofReached && _fileLoaded && !_isLooping)
+        {
+            UpdateState(PlaybackState.Ended);
+            return;
+        }
         var next = _isBuffering
             ? PlaybackState.Buffering
             : _isPaused

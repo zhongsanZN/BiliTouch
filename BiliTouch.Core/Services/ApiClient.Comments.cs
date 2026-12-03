@@ -499,7 +499,17 @@ public partial class ApiClient
         return string.IsNullOrEmpty(msg) ? "未知错误" : msg;
     }
 
-    public async Task<(bool ok, string? err)> SendDanmakuAsync(long cid, string bvid, string message, long progressMs)
+    public Task<(bool ok, string? err)> SendDanmakuAsync(long cid, string bvid, string message, long progressMs)
+        => SendDanmakuAsync(cid, bvid, message, progressMs, color: 0xFFFFFFu, mode: 1, fontSize: 25);
+
+    public async Task<(bool ok, string? err)> SendDanmakuAsync(
+        long cid,
+        string bvid,
+        string message,
+        long progressMs,
+        uint color,
+        int mode = 1,
+        int fontSize = 25)
     {
         if (!SessionManager.Instance.HasLogin) return (false, "请先登录后再发送弹幕");
         message = message.Trim();
@@ -507,14 +517,17 @@ public partial class ApiClient
         if (message.Length == 0 || message.Length > 100) return (false, "弹幕内容须为 1–100 字");
         var mixin = await GetMixinKeyAsync();
         if (mixin == null) return (false, "弹幕签名获取失败，请稍后重试");
+        var safeMode = mode is 1 or 4 or 5 ? mode : 1;
+        var safeSize = fontSize is 18 or 25 or 36 ? fontSize : 25;
+        var safeColor = color & 0xFFFFFFu;
         var query = new Dictionary<string, string> { ["web_location"] = "1315873", ["csrf"] = SessionManager.Instance.Current.BiliJct ?? "" };
         SignParams(query, mixin);
         var url = "https://api.bilibili.com/x/v2/dm/post?" + string.Join("&", query.Select(kv => $"{kv.Key}={Enc(kv.Value)}"));
         var result = await PostFormAsync(url, new Dictionary<string, string>
         {
             ["type"] = "1", ["oid"] = cid.ToString(), ["bvid"] = bvid, ["msg"] = message,
-            ["progress"] = Math.Max(0, progressMs).ToString(), ["color"] = "16777215", ["fontsize"] = "25",
-            ["pool"] = "0", ["mode"] = "1", ["rnd"] = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000).ToString()
+            ["progress"] = Math.Max(0, progressMs).ToString(), ["color"] = safeColor.ToString(), ["fontsize"] = safeSize.ToString(),
+            ["pool"] = "0", ["mode"] = safeMode.ToString(), ["rnd"] = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000).ToString()
         }, "https://www.bilibili.com/video/" + bvid);
         return result.ok ? result : (false, FriendlyRiskMessage(result.err));
     }

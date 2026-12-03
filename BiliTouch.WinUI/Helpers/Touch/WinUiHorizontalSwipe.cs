@@ -27,8 +27,10 @@ namespace BiliTouch.WinUI.Helpers.Touch;
 /// </summary>
 public sealed class WinUiHorizontalSwipe
 {
+    private static readonly object PagerTagMarker = new();
     private static long _globalSuppressTapUntil;
     private static bool _anyDragging;
+    private readonly HashSet<UIElement> _preInterceptTargets = new();
 
     public static bool AnyTouchHorizontalActive => _anyDragging;
     public static bool ShouldSuppressTap => _anyDragging || Environment.TickCount64 < _globalSuppressTapUntil;
@@ -101,6 +103,7 @@ public sealed class WinUiHorizontalSwipe
 
         _pager = new ScrollViewer
         {
+            Tag = PagerTagMarker,
             HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
             VerticalScrollMode = ScrollMode.Disabled,
@@ -323,7 +326,7 @@ public sealed class WinUiHorizontalSwipe
             if (_views[i].Translation != Vector3.Zero)
                 _views[i].Translation = Vector3.Zero;
             if (shouldShow && _configuredSubtrees.Add(_views[i]))
-                ConfigureVerticalScrollViewersInSubtree(_views[i]);
+                ConfigureVerticalScrollViewersInSubtree(_views[i], AttachChildWheelPreIntercept);
         }
     }
 
@@ -440,28 +443,65 @@ public sealed class WinUiHorizontalSwipe
             _globalSuppressTapUntil = Environment.TickCount64 + 260;
     }
 
+    private void AttachChildWheelPreIntercept(ScrollViewer sv)
+    {
+        if (sv.Content is UIElement content && _preInterceptTargets.Add(content))
+        {
+            content.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnChildContentPointerWheelChanged), handledEventsToo: false);
+        }
+    }
+
+    private void OnChildContentPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_views.Count <= 1 || e.Handled) return;
+        var props = e.GetCurrentPoint(_pager).Properties;
+        var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (!props.IsHorizontalMouseWheel && !shiftDown) return;
+
+        // Win32 层 24ms 内已处理过同一格横向滚轮则直接吞掉，彻底阻止内层竖向 ScrollViewer 抢先竖滚！
+        if (Environment.TickCount64 - WinUiPrecisionTouchpadInput.LastHorizontalWheelTick < 24)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var hDelta = props.IsHorizontalMouseWheel ? props.MouseWheelDelta : -props.MouseWheelDelta;
+        if (HandleExternalHorizontalWheel(hDelta))
+            e.Handled = true;
+    }
+
     /// <summary>
     /// 防止竖向鼠标滚轮在短页面上意外横向滚动分页器；
-    /// 同时把传统鼠标横向倾斜滚轮（IsHorizontalMouseWheel）收敛为干净的单页步进。
+    /// 同时把传统鼠标横向倾斜滚轮（IsHorizontalMouseWheel）与 Shift+滚轮收敛为干净的单页步进。
     /// 精密触控板双指滑动走原生 DirectManipulation，不经过此事件，零冲突。
     /// </summary>
     private void OnPagerPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_views.Count <= 1) return;
+        if (_views.Count <= 1 || e.Handled) return;
         var props = e.GetCurrentPoint(_pager).Properties;
-        if (!props.IsHorizontalMouseWheel)
+        var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (!props.IsHorizontalMouseWheel && !shiftDown)
         {
             // 绝不允许普通竖向滚轮触发外层横向分页器！
             e.Handled = true;
             return;
         }
 
-        if (HandleExternalHorizontalWheel(props.MouseWheelDelta))
+        if (Environment.TickCount64 - WinUiPrecisionTouchpadInput.LastHorizontalWheelTick < 24)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var hDelta = props.IsHorizontalMouseWheel ? props.MouseWheelDelta : -props.MouseWheelDelta;
+        if (HandleExternalHorizontalWheel(hDelta))
             e.Handled = true;
     }
 
     /// <summary>
-    /// Win32 WM_MOUSEHWHEEL（鼠标侧键横向滚轮 / 倾斜滚轮）直通入口：
+    /// Win32 WM_MOUSEHWHEEL / WM_POINTERHWHEEL / Shift+WM_MOUSEWHEEL 直通入口：
     /// 优先确保横滑翻页 100% 可用，不被内层竖向 ScrollViewer 或鼠标驱动劫持为竖滑；
     /// 若精密触控板正在通过 DirectManipulation 拖拽则静默吞掉尾包避免双跳。
     /// </summary>
@@ -478,18 +518,78 @@ public sealed class WinUiHorizontalSwipe
         _hWheelReset.Stop();
         _hWheelReset.Start();
 
-        if (Math.Abs(_hWheelAccum) >= 90)
+        // 阈值 60 兼顾高分辨率平滑侧滚轮（30/60 delta）与标准倾斜滚轮（120 delta），单拨即切页
+        if (Math.Abs(_hWheelAccum) >= 60)
         {
             var dir = _hWheelAccum > 0 ? 1 : -1;
             _hWheelAccum = 0;
-            _hWheelCooldownUntil = now + 240;
+            _hWheelCooldownUntil = now + 220;
             Step(dir);
         }
         return true;
     }
 
     /// <summary>
-    /// 非横滑场景兜底：将鼠标侧键横向滚轮转为平滑竖向滚动（仅在无横向翻页器或光标位于独立竖滑区时调用）。
+    /// 优先检查当前打开的弹出层/Flyout 中是否存在可横向滚动的 ScrollViewer（如表情包分组条），用侧滚轮平滑横滑。
+    /// </summary>
+    public static bool TryScrollOpenPopupHorizontal(Window window, int delta, Point screenPoint)
+    {
+        if (delta == 0 || window.Content is not FrameworkElement root || root.XamlRoot == null) return false;
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot))
+        {
+            if (popup.Child != null && TryScrollHorizontalViewer(window, popup.Child, delta, screenPoint))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 优先命中光标下方的原生横向 ScrollViewer（排除外层分页器 _pager 自身），确保鼠标侧滚轮优先左右滚动。
+    /// </summary>
+    public static bool TryScrollHorizontalViewer(Window window, DependencyObject? searchRoot, int delta, Point screenPoint)
+    {
+        if (searchRoot == null || delta == 0) return false;
+
+        ScrollViewer? best = null;
+        double bestArea = double.MaxValue;
+        var stack = new Stack<DependencyObject>();
+        stack.Push(searchRoot);
+        var visited = new HashSet<DependencyObject>();
+
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (!visited.Add(node)) continue;
+            if (node is UIElement ui && ui.Visibility != Visibility.Visible) continue;
+
+            if (node is ScrollViewer sv
+                && !ReferenceEquals(sv.Tag, PagerTagMarker)
+                && sv.HorizontalScrollMode != ScrollMode.Disabled
+                && sv.ScrollableWidth > 1.0
+                && WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, sv, screenPoint))
+            {
+                var area = sv.ActualWidth * sv.ActualHeight;
+                if (area > 0 && area < bestArea)
+                {
+                    bestArea = area;
+                    best = sv;
+                }
+            }
+
+            var count = VisualTreeHelper.GetChildrenCount(node);
+            for (var i = 0; i < count; i++)
+                stack.Push(VisualTreeHelper.GetChild(node, i));
+        }
+
+        if (best == null) return false;
+        var step = (delta / 120.0) * 140.0;
+        var target = Math.Clamp(best.HorizontalOffset + step, 0, best.ScrollableWidth);
+        best.ChangeView(target, null, null, disableAnimation: false);
+        return true;
+    }
+
+    /// <summary>
+    /// 非横滑场景兜底：将鼠标侧键横向滚轮转为平滑竖向滚动（仅在调用方显式需要时使用）。
     /// </summary>
     public static bool TryScrollVerticalFallback(Window window, DependencyObject? searchRoot, int delta, Point screenPoint)
     {
@@ -533,10 +633,10 @@ public sealed class WinUiHorizontalSwipe
     public void ConfigureChildScrollViewers()
     {
         for (var i = 0; i < _views.Count; i++)
-            ConfigureVerticalScrollViewersInSubtree(_views[i]);
+            ConfigureVerticalScrollViewersInSubtree(_views[i], AttachChildWheelPreIntercept);
     }
 
-    public static void ConfigureVerticalScrollViewersInSubtree(DependencyObject? root)
+    public static void ConfigureVerticalScrollViewersInSubtree(DependencyObject? root, Action<ScrollViewer>? onVerticalConfigured = null)
     {
         if (root == null) return;
         var visited = new HashSet<DependencyObject>();
@@ -569,6 +669,7 @@ public sealed class WinUiHorizontalSwipe
                         sv.IsVerticalScrollChainingEnabled = false;
                     if (sv.ZoomMode != ZoomMode.Disabled)
                         sv.ZoomMode = ZoomMode.Disabled;
+                    onVerticalConfigured?.Invoke(sv);
                 }
             }
 
