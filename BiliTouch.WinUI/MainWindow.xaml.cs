@@ -1530,44 +1530,62 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
 
-        var cts = new System.Threading.CancellationTokenSource();
-        dlg.PrimaryButtonClick += async (_, args) =>
+        using var cts = new System.Threading.CancellationTokenSource();
+        var downloading = false;
+        dlg.PrimaryButtonClick += (dialogSender, args) =>
         {
             if (!info.HasSetup)
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(info.ReleaseUrl) { UseShellExecute = true });
+                LinkLauncher.OpenInSystemBrowser(info.ReleaseUrl);
                 return;
             }
-            var deferral = args.GetDeferral();
+            // 不在 PrimaryButtonClick 里长持 deferral（否则弹窗关闭按钮彻底卡死无法取消下载）：
+            // 取消关闭事件后在后台异步下载，用户随时可点击「取消下载」中止
             args.Cancel = true;
+            if (downloading) return;
+            downloading = true;
             dlg.IsPrimaryButtonEnabled = false;
             dlg.IsSecondaryButtonEnabled = false;
+            dlg.CloseButtonText = "取消下载";
             progressBar.Visibility = Visibility.Visible;
             statusText.Visibility = Visibility.Visible;
             statusText.Text = "正在下载安装包并校验 SHA-256…";
-            try
+
+            _ = Task.Run(async () =>
             {
-                var path = await CoreUpdateService.DownloadInstallerAsync(
-                    info,
-                    new Progress<double>(p => DispatcherQueue.TryEnqueue(() =>
+                try
+                {
+                    var path = await CoreUpdateService.DownloadInstallerAsync(
+                        info,
+                        new Progress<double>(p => DispatcherQueue.TryEnqueue(() =>
+                        {
+                            progressBar.Value = p * 100.0;
+                            statusText.Text = $"正在下载安装包：{p * 100:0}%";
+                        })),
+                        cts.Token);
+                    if (cts.IsCancellationRequested) return;
+                    DispatcherQueue.TryEnqueue(() =>
                     {
-                        progressBar.Value = p * 100.0;
-                        statusText.Text = $"正在下载安装包：{p * 100:0}%";
-                    })),
-                    cts.Token);
-                statusText.Text = "校验通过，正在启动静默安装…";
-                CoreUpdateService.LaunchSilentUpgradeAndExit(path, () => WinUiTrayService.Instance.RequestExit());
-            }
-            catch (Exception ex)
-            {
-                statusText.Text = $"下载失败：{ex.Message}（可点击重试或前往 GitHub 下载）";
-                dlg.IsPrimaryButtonEnabled = true;
-                dlg.IsSecondaryButtonEnabled = allowSkip;
-            }
-            finally
-            {
-                deferral.Complete();
-            }
+                        statusText.Text = "校验通过，正在启动静默安装…";
+                        CoreUpdateService.LaunchSilentUpgradeAndExit(path, () => WinUiTrayService.Instance.RequestExit());
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    // 用户取消下载，静默退出
+                }
+                catch (Exception ex)
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        downloading = false;
+                        statusText.Text = $"下载失败：{ex.Message}（可点击重试或前往 GitHub 下载）";
+                        dlg.IsPrimaryButtonEnabled = true;
+                        dlg.IsSecondaryButtonEnabled = allowSkip;
+                        dlg.CloseButtonText = "以后再说";
+                    });
+                }
+            });
         };
 
         var res = await WinUiDialogService.ShowAsync(dlg, RootGrid.XamlRoot);

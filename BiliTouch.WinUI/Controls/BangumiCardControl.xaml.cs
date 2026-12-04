@@ -222,15 +222,8 @@ public sealed partial class BangumiCardControl : UserControl
             var url = !string.IsNullOrWhiteSpace(item.Url)
                 ? item.Url
                 : $"https://www.bilibili.com/bangumi/play/ss{item.SeasonId}";
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                CoreHost.ReportError(ex);
-                AppShell.ShowToast($"无法打开浏览器：{ex.Message}");
-            }
+            if (!LinkLauncher.OpenInSystemBrowser(url))
+                AppShell.ShowToast("无法打开浏览器：链接无效或协议不受支持");
         };
         flyout.Items.Add(miOpenBrowser);
 

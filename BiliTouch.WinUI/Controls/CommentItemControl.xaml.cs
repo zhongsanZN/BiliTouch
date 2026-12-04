@@ -14,15 +14,38 @@ namespace BiliTouch.WinUI.Controls;
 
 public sealed partial class CommentItemControl : UserControl
 {
+    private bool _isFocusHeaderMode;
+    private bool _isDetailReplyMode;
+
     public long TargetOid { get; set; }
     public int ReplyType { get; set; } = 1;
-    public bool IsFocusHeaderMode { get; set; }
-    public bool IsDetailReplyMode { get; set; }
+    public bool IsFocusHeaderMode
+    {
+        get => _isFocusHeaderMode;
+        set
+        {
+            if (_isFocusHeaderMode == value) return;
+            _isFocusHeaderMode = value;
+            if (Item != null) BindItem(Item);
+        }
+    }
+    public bool IsDetailReplyMode
+    {
+        get => _isDetailReplyMode;
+        set
+        {
+            if (_isDetailReplyMode == value) return;
+            _isDetailReplyMode = value;
+            if (Item != null) BindItem(Item);
+        }
+    }
 
     public event Action<CommentItem>? ReplyRequested;
     public event Action<CommentItem>? DetailRequested;
     public event Action<CommentItem>? ViewConversationRequested;
     public event Action<CommentItemControl, CommentPicture, IReadOnlyList<CommentPicture>>? PictureClicked;
+    public event Action<double>? TimestampClicked;
+    public event Action<CommentItem>? Deleted;
 
     public ContentControl InlinePictureSlotElement => InlinePictureSlot;
     public FrameworkElement PicturesWrapElement => PicturesWrap;
@@ -43,6 +66,7 @@ public sealed partial class CommentItemControl : UserControl
     {
         InitializeComponent();
         DislikePath.Data = BiliIcons.ParseGeometry(BiliIcons.LikePath);
+        ContentText.TimestampClicked += sec => TimestampClicked?.Invoke(sec);
         DataContextChanged += (_, args) =>
         {
             if (args.NewValue is CommentItem ci && !ReferenceEquals(Item, ci)) Item = ci;
@@ -92,8 +116,9 @@ public sealed partial class CommentItemControl : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        // 1:1 渲染富文本正文（@提及 + 小黄脸 + 收藏集大表情 + 动态 GIF 表情）
+        // 1:1 渲染富文本正文（@提及 + 小黄脸 + 收藏集大表情 + 动态 GIF 表情 + 视频评论时间锚点空降）
         ContentText.TextForeground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
+        ContentText.EnableTimestamps = ReplyType == 1;
         ContentText.RenderComment(item);
 
         // WrapPanel 多图缩略图（按原始比例高 140px，自动换行不截断；点击走原生展开方案！）
@@ -180,8 +205,10 @@ public sealed partial class CommentItemControl : UserControl
                 TextFontSize = 13,
                 TextLineHeight = 20,
                 TextForeground = secondary,
-                IsSelectable = false
+                IsSelectable = false,
+                EnableTimestamps = ReplyType == 1
             };
+            ct.TimestampClicked += sec => TimestampClicked?.Invoke(sec);
             // 使用真实粉色 UP 图标徽章渲染楼中楼预览（绝不显示纯文本 [UP]）
             ct.RenderPreviewReply(sub, tertiary);
 
@@ -444,6 +471,47 @@ public sealed partial class CommentItemControl : UserControl
             var miSpace = new MenuFlyoutItem { Text = $"进入 {item.UserName} 的主页", Icon = new FontIcon { Glyph = "\uE77B" } };
             miSpace.Click += (_, _) => AppShell.OpenUserSpace(item.Mid, item.UserName);
             menu.Items.Add(miSpace);
+        }
+        if (CoreSvc.Session.HasLogin
+            && TargetOid > 0
+            && item.Rpid > 0
+            && long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid)
+            && myMid > 0
+            && myMid == item.Mid)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var miDel = new MenuFlyoutItem { Text = "删除评论", Icon = new FontIcon { Glyph = "\uE74D" } };
+            miDel.Click += async (_, _) =>
+            {
+                try
+                {
+                    if (XamlRoot != null)
+                    {
+                        var dlg = new ContentDialog
+                        {
+                            XamlRoot = XamlRoot,
+                            Title = "删除评论",
+                            Content = "确定要删除这条评论吗？删除后将无法恢复。",
+                            PrimaryButtonText = "删除",
+                            CloseButtonText = "取消",
+                            DefaultButton = ContentDialogButton.Close
+                        };
+                        if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+                    }
+                    var res = await CoreSvc.Api.DeleteCommentAsync(TargetOid, item.Rpid, ReplyType);
+                    if (res.ok)
+                    {
+                        AppShell.ShowToast("评论已删除");
+                        Deleted?.Invoke(item);
+                    }
+                    else
+                    {
+                        AppShell.ShowToast($"删除失败：{res.err}");
+                    }
+                }
+                catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"删除失败：{ex.Message}"); }
+            };
+            menu.Items.Add(miDel);
         }
         menu.ShowAt((FrameworkElement)sender, e.GetPosition((FrameworkElement)sender));
     }

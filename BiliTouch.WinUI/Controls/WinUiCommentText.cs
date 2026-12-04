@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Text.RegularExpressions;
 using BiliTouch.Helpers;
 using BiliTouch.Models;
 using BiliTouch.WinUI.Services;
@@ -20,9 +21,15 @@ namespace BiliTouch.WinUI.Controls;
 /// </summary>
 public sealed class WinUiCommentText : UserControl
 {
+    private static readonly Regex TimestampRegex = new(
+        @"(?<![\d:])(?:(?<h>[0-9]|1[0-9]|2[0-3])[:：])?(?<m>[0-5]?\d)[:：](?<s>[0-5]\d)(?![\d:])",
+        RegexOptions.Compiled);
+
     private readonly RichTextBlock _rtb;
 
     public event Action<DynamicRichNode>? DynamicNodeActivated;
+    public event Action<double>? TimestampClicked;
+    public bool EnableTimestamps { get; set; }
 
     public double TextFontSize
     {
@@ -251,8 +258,9 @@ public sealed class WinUiCommentText : UserControl
         var emotes = item?.Emotes;
         var hasEmotes = emotes != null && emotes.Count > 0;
         var hasMentions = text.Contains('@');
+        var hasTimestampCandidate = EnableTimestamps && (text.Contains(':') || text.Contains('：'));
 
-        if (!hasEmotes && !hasMentions)
+        if (!hasEmotes && !hasMentions && !hasTimestampCandidate)
         {
             p.Inlines.Add(new Run { Text = text });
             return;
@@ -271,7 +279,7 @@ public sealed class WinUiCommentText : UserControl
                 p.Inlines.Add(run);
                 continue;
             }
-            AppendTextWithEmotes(p, segText, emotes);
+            AppendTextWithEmotes(p, segText, emotes, parseTimestamps: EnableTimestamps);
         }
     }
 
@@ -341,11 +349,11 @@ public sealed class WinUiCommentText : UserControl
         _rawPlainText = sb.Length > 0 ? sb.ToString() : (fallbackText ?? "");
     }
 
-    private void AppendTextWithEmotes(Paragraph p, string text, IReadOnlyDictionary<string, CommentEmote>? emotes)
+    private void AppendTextWithEmotes(Paragraph p, string text, IReadOnlyDictionary<string, CommentEmote>? emotes, bool parseTimestamps = false)
     {
         if (emotes == null || emotes.Count == 0 || !text.Contains('['))
         {
-            p.Inlines.Add(new Run { Text = text });
+            AppendPlainTextOrTimestamps(p, text, parseTimestamps);
             return;
         }
 
@@ -353,7 +361,7 @@ public sealed class WinUiCommentText : UserControl
         void Flush()
         {
             if (buf.Length == 0) return;
-            p.Inlines.Add(new Run { Text = buf.ToString() });
+            AppendPlainTextOrTimestamps(p, buf.ToString(), parseTimestamps);
             buf.Clear();
         }
 
@@ -395,5 +403,36 @@ public sealed class WinUiCommentText : UserControl
             i++;
         }
         Flush();
+    }
+
+    private void AppendPlainTextOrTimestamps(Paragraph p, string text, bool parseTimestamps)
+    {
+        if (!parseTimestamps || (!text.Contains(':') && !text.Contains('：')))
+        {
+            p.Inlines.Add(new Run { Text = text });
+            return;
+        }
+
+        var accent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
+        var lastIdx = 0;
+        foreach (Match m in TimestampRegex.Matches(text))
+        {
+            if (m.Index > lastIdx)
+                p.Inlines.Add(new Run { Text = text.Substring(lastIdx, m.Index - lastIdx) });
+
+            var h = m.Groups["h"].Success ? int.Parse(m.Groups["h"].Value) : 0;
+            var min = int.Parse(m.Groups["m"].Value);
+            var sec = int.Parse(m.Groups["s"].Value);
+            var totalSeconds = h * 3600 + min * 60 + sec;
+
+            var link = new Hyperlink { UnderlineStyle = UnderlineStyle.None };
+            if (accent != null) link.Foreground = accent;
+            link.Inlines.Add(new Run { Text = m.Value, FontWeight = FontWeights.SemiBold });
+            link.Click += (_, _) => TimestampClicked?.Invoke(totalSeconds);
+            p.Inlines.Add(link);
+            lastIdx = m.Index + m.Length;
+        }
+        if (lastIdx < text.Length)
+            p.Inlines.Add(new Run { Text = text[lastIdx..] });
     }
 }

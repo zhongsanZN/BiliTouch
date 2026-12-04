@@ -67,6 +67,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private AudioQuality _actualAudioQuality = AudioQuality.Auto;
     private List<SubtitleTrack> _subtitleTracks = new();
     private IReadOnlyList<SubtitleCue> _activeSubCues = Array.Empty<SubtitleCue>();
+    private string _activeSubtitleKey = "";
     private List<SponsorSegment> _sponsorSegments = new();
     private readonly HashSet<string> _skippedSponsors = new();
     private double _lastSkipFromSec = -1;
@@ -134,7 +135,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private long _seamlessStartedAtMs;
     private bool _isFillWindow;
     private bool _isFullscreen;
+    private bool _isPip;
     private bool _isPinnedTop;
+    private bool _autoPlayNext = true;
+    private WinUiSmtcBridge? _smtc;
     private bool _updatingSlider;
     private bool _seekingByDrag;
     private bool _pointerOverControlBar;
@@ -228,6 +232,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public event Action? EmbeddedBackRequested;
     public event Action? WindowCloseRequested;
     public event Action<bool>? FullscreenToggleRequested;
+    public event Action<bool>? PipToggleRequested;
     public event Action<bool>? PinTopToggleRequested;
 
     public PlayerView()
@@ -251,6 +256,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
         UpdateCommentSortButtons();
         SyncLocalScaleRegistration();
 
+        UserStateBus.Instance.SubscribeFollow(this, static (p, e) =>
+        {
+            if (!p._disposed && p._detail != null && p._detail.OwnerMid == e.Mid)
+            {
+                p._isFollowing = e.Followed;
+                p.UpdateInteractionButtons();
+            }
+        });
+
         // WinUI 3 Button 会内部吞掉 PointerPressed/Released，必须用 handledEventsToo=true 挂载长按监听（点赞三连 / 长按收藏选夹）
         BtnLike.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnLikePointerPressed), true);
         BtnLike.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnLikePointerReleased), true);
@@ -261,6 +275,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         BtnFav.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnFavPointerReleased), true);
         BtnFav.AddHandler(UIElement.PointerExitedEvent, new PointerEventHandler(OnFavPointerReleased), true);
         BtnFav.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(OnFavPointerReleased), true);
+
+        // 视频简介：触屏长按 / 鼠标右键自动复制完整简介（保持 ManipulationMode=System，绝不影响竖滑/横切）
+        WinUiQuickCopyHelper.Attach(
+            DetailDescHost,
+            () => _detail?.Desc?.Trim(),
+            label: "视频简介",
+            onFeedback: msg => ShowHud(msg, "\uE8C8"));
 
         Loaded += OnLoaded;
     }
@@ -291,9 +312,18 @@ public sealed partial class PlayerView : UserControl, IDisposable
         PlayerWindowButtons.AttachWindow(window);
         PlayerWindowButtons.Visibility = Visibility.Visible;
         SyncLocalScaleRegistration();
+        EnsureSmtcAttached();
     }
 
-    public void SetHostWindow(Window window) => _hostWindow = window;
+    public void SetHostWindow(Window window)
+    {
+        _hostWindow = window;
+        if (_engine != null && window != null)
+            _engine.SetHostWindowHandle(WinRT.Interop.WindowNative.GetWindowHandle(window));
+        EnsureSmtcAttached();
+    }
+
+    public void RefreshDisplayMetrics() => _engine?.RefreshDisplayMetrics();
 
     public void SetEmbeddedMode(bool embedded)
     {
@@ -309,11 +339,72 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _isFullscreen = isFullscreen;
         if (isFullscreen) CloseCommentPicture();
-        TopBarRow.Height = isFullscreen ? new GridLength(0) : new GridLength(44);
-        PlayerTopBar.Visibility = isFullscreen ? Visibility.Collapsed : Visibility.Visible;
+        var hideChrome = _isFullscreen || _isPip;
+        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
+        PlayerTopBar.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
         FullscreenGlyph.Text = isFullscreen ? "\uE73F" : "\uE92D";
         ApplyLayoutMode();
         UpdateCommentFloatingChromeVisibility();
+    }
+
+    public void SetPipUi(bool isPip)
+    {
+        _isPip = isPip;
+        if (isPip) CloseCommentPicture();
+        var hideChrome = _isFullscreen || _isPip;
+        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
+        PlayerTopBar.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
+        ApplyLayoutMode();
+        UpdateCommentFloatingChromeVisibility();
+    }
+
+    private void EnsureSmtcAttached()
+    {
+        if (_disposed || _hostWindow == null) return;
+        try
+        {
+            if (_smtc == null)
+            {
+                _smtc = new WinUiSmtcBridge(DispatcherQueue);
+                _smtc.PlayRequested += () => { if (!_disposed) _engine?.Play(); };
+                _smtc.PauseRequested += () => { if (!_disposed) _engine?.Pause(); };
+                _smtc.StopRequested += () => { if (!_disposed) _engine?.Pause(); };
+                _smtc.NextRequested += () => { if (!_disposed) PlayNextEpisode(forceAdvance: true); };
+                _smtc.PreviousRequested += () => { if (!_disposed) PlayPreviousEpisode(); };
+            }
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow);
+            if (hwnd != 0) _smtc.Attach(hwnd);
+        }
+        catch { }
+    }
+
+    private void SyncSmtcMetadata()
+    {
+        EnsureSmtcAttached();
+        if (_smtc == null) return;
+
+        var title = _detail?.Title;
+        if (string.IsNullOrWhiteSpace(title)) title = TopTitleText.Text;
+        var artist = _detail?.Owner ?? AuthorNameText.Text;
+        var cover = _detail?.Pic ?? _currentCoverUrl;
+
+        var (canPrev, canNext) = GetEpisodeNavigationAvailability();
+        _smtc.UpdateMetadata(title, artist, cover, canNext, canPrev);
+    }
+
+    private (bool canPrev, bool canNext) GetEpisodeNavigationAvailability()
+    {
+        if (_detail != null && _detail.Pages.Count > 1)
+        {
+            var idx = _detail.Pages.FindIndex(p => p.Cid == _activeCid);
+            if (idx >= 0) return (idx > 0, idx + 1 < _detail.Pages.Count);
+        }
+        if (_seasonEpisodes is { Count: > 1 } eps && !string.IsNullOrEmpty(_activeBvid))
+        {
+            var sIdx = eps.FindIndex(ep => string.Equals(ep.Bvid, _activeBvid, StringComparison.OrdinalIgnoreCase));
+            if (sIdx >= 0) return (sIdx > 0, sIdx + 1 < eps.Count);
+        }
+        return (false, false);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -413,7 +504,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         try
         {
             created = new MpvSwapChainEngine();
-            created.AttachPanel(VideoSwapChainPanel, DispatcherQueue, CurrentMonitorDpiScale());
+            var hostHwnd = _hostWindow != null ? WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow) : IntPtr.Zero;
+            created.AttachPanel(VideoSwapChainPanel, DispatcherQueue, CurrentMonitorDpiScale(), hostHwnd);
             _engine = created;
             _engine.PositionChanged += OnPositionChanged;
             _engine.DurationChanged += OnDurationChanged;
@@ -584,6 +676,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeCid = cid;
         _activeEpId = epId;
         _activeRedirectUrl = "";
+        HistorySyncService.Instance.Reset();
         ClearStreamFailoverState();
         _seasonEpisodes = null;
         if (!alreadyPrebound)
@@ -602,8 +695,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _coinCount = 0;
         _isFav = false;
         _isWatchLater = false;
+        _isFollowing = false;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
+        _activeSubtitleKey = "";
         _engine?.Danmaku.SetSubtitleText("");
         _sponsorSegments.Clear();
         _skippedSponsors.Clear();
@@ -780,10 +875,30 @@ public sealed partial class PlayerView : UserControl, IDisposable
         EnsureEngineInitialized();
         if (_engine == null || !_engine.IsInitialized) return;
 
-        var videoPath = entry.IsExternalClientCache && !string.IsNullOrWhiteSpace(entry.ExternalVideoPath)
-            ? entry.ExternalVideoPath
-            : entry.FilePath;
-        var audioPath = entry.IsExternalClientCache ? entry.ExternalAudioPath : null;
+        string videoPath;
+        string? audioPath = null;
+        if (entry.IsExternalClientCache)
+        {
+            ShowLoadingOverlay("正在准备官方客户端离线缓存…");
+            try
+            {
+                videoPath = await BilibiliClientCacheScanner.PreparePlayableMediaAsync(entry);
+            }
+            catch (Exception ex)
+            {
+                if (_disposed || sessionGen != _playbackSessionGen) return;
+                HideLoadingOverlay();
+                CoreHost.ReportError(ex);
+                ShowErrorOverlay("离线缓存无法播放", ex.Message);
+                return;
+            }
+            if (_disposed || sessionGen != _playbackSessionGen) return;
+            HideLoadingOverlay();
+        }
+        else
+        {
+            videoPath = entry.FilePath;
+        }
 
         _activeBvid = entry.Bvid;
         _activeCid = entry.Cid;
@@ -975,6 +1090,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         CoinActionText.Text = d.CoinCount > 0 ? VideoItem.FormatCount(d.CoinCount) : "投币";
         FavActionText.Text = d.FavoriteCount > 0 ? VideoItem.FormatCount(d.FavoriteCount) : "收藏";
         UpdateInteractionButtons();
+        SyncSmtcMetadata();
     }
 
     private async Task LoadDanmakuAsync(string bvid, long cid, int durationSec, int? expectedSessionGen = null)
@@ -1054,8 +1170,40 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_disposed || sessionGen != _playbackSessionGen || _activeCid != cid) return;
             _subtitleTracks = tracks;
             SubtitleBtnText.Text = _subtitleTracks.Count > 0 ? $"字幕({_subtitleTracks.Count})" : "字幕";
+
+            // 自动启用首选字幕（遵守 SettingsStore.SubtitleEnabled 与 PreferredSubtitleLang）
+            if (CoreSvc.Settings.SubtitleEnabled && _subtitleTracks.Count > 0 && _activeSubCues.Count == 0)
+            {
+                var chosen = PickPreferredSubtitleTrack(_subtitleTracks, CoreSvc.Settings.PreferredSubtitleLang);
+                if (chosen != null)
+                {
+                    var cues = await CoreSvc.Api.DownloadSubtitleCuesAsync(chosen.SubtitleUrl);
+                    if (_disposed || sessionGen != _playbackSessionGen || _activeCid != cid) return;
+                    if (cues.Count > 0)
+                    {
+                        _activeSubCues = cues;
+                        _activeSubtitleKey = chosen.Lan;
+                    }
+                }
+            }
         }
         catch { }
+    }
+
+    private static SubtitleTrack? PickPreferredSubtitleTrack(IReadOnlyList<SubtitleTrack> tracks, string? preferredLang)
+    {
+        if (tracks.Count == 0) return null;
+        if (!string.IsNullOrWhiteSpace(preferredLang))
+        {
+            var exact = tracks.FirstOrDefault(t => string.Equals(t.Lan, preferredLang, StringComparison.OrdinalIgnoreCase));
+            if (exact != null) return exact;
+            var prefix = tracks.FirstOrDefault(t => t.Lan.StartsWith(preferredLang, StringComparison.OrdinalIgnoreCase));
+            if (prefix != null) return prefix;
+        }
+        // 默认优先中文人工字幕，其次中文 AI 字幕，最后首轨
+        return tracks.FirstOrDefault(t => t.Lan.StartsWith("zh", StringComparison.OrdinalIgnoreCase) && !t.IsAi)
+            ?? tracks.FirstOrDefault(t => t.Lan.Contains("zh", StringComparison.OrdinalIgnoreCase))
+            ?? tracks[0];
     }
 
     private async Task LoadSponsorBlockAsync(string bvid, long cid = 0, int? expectedSessionGen = null)
@@ -1067,7 +1215,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             var raw = await CoreSvc.SponsorBlock.GetRawAsync(bvid, targetCid);
             if (_disposed || sessionGen != _playbackSessionGen || _activeBvid != bvid || _activeCid != targetCid) return;
-            _sponsorSegments = raw.Where(s => s.ActionType == "skip" && s.Votes >= 0).ToList();
+            _sponsorSegments = SponsorBlockService.Select(raw, targetCid, CoreSvc.Settings.SponsorBlockCategories).ToList();
             RenderSponsorMarks();
         }
         catch { }
@@ -1405,6 +1553,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         var pos = _engine.Position.TotalSeconds;
+        _smtc?.UpdateTimeline(_engine.Position, _engine.Duration);
 
         if (_activeSubCues.Count > 0)
         {
@@ -1463,11 +1612,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    private void ReportCurrentHistory()
+    private void ReportCurrentHistory(bool force = false)
     {
         if (!CoreSvc.Session.HasLogin || _activeAid <= 0 || _activeCid <= 0 || _engine == null) return;
         var sec = (long)_engine.Position.TotalSeconds;
-        if (sec > 3) _ = CoreSvc.Api.ReportHistoryAsync(_activeAid, _activeCid, sec);
+        if (force)
+            _ = HistorySyncService.Instance.ReportNowAsync(_activeAid, _activeCid, sec);
+        else
+            _ = HistorySyncService.Instance.ReportAsync(_activeAid, _activeCid, sec);
     }
 
     // ---- 自动化烟雾探针（保留 --poc-smoke 像素级弹幕验证） ----
@@ -1706,8 +1858,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
 
-        // 全屏或用户手动点击「铺满窗口」：先卸载网页/竖屏重挂载，再纯全幅展示视频
-        if (_isFullscreen || _isFillWindow)
+        // 全屏、画中画或用户手动点击「铺满窗口」：先卸载网页/竖屏重挂载，再纯全幅展示视频
+        if (_isFullscreen || _isFillWindow || _isPip)
         {
             if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
                 UnmountDetachedLayout();
@@ -2885,6 +3037,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             SetControlBarVisible(true);
         }
+
+        if (_smtc == null || (_detail == null && !string.IsNullOrWhiteSpace(TopTitleText.Text)))
+            SyncSmtcMetadata();
+        _smtc?.UpdatePlaybackState(state);
+        if (_engine != null && state is PlaybackState.Playing or PlaybackState.Paused)
+            _smtc?.UpdateTimeline(_engine.Position, _engine.Duration, force: true);
     }
 
     private void ShowLoadingOverlay(string text)
@@ -2967,9 +3125,16 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    private void OnEndReached()
+    private void OnEndReached() => PlayNextEpisode(forceAdvance: false);
+
+    private void PlayNextEpisode(bool forceAdvance)
     {
         if (_disposed) return;
+        if (!forceAdvance && !_autoPlayNext)
+        {
+            EndOverlay.Visibility = Visibility.Visible;
+            return;
+        }
         if (_detail != null && _detail.Pages.Count > 1)
         {
             var idx = _detail.Pages.FindIndex(p => p.Cid == _activeCid);
@@ -2989,7 +3154,36 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
         }
-        EndOverlay.Visibility = Visibility.Visible;
+        if (!forceAdvance)
+            EndOverlay.Visibility = Visibility.Visible;
+        else
+            ShowHud("已经是最后一集了");
+    }
+
+    private void PlayPreviousEpisode()
+    {
+        if (_disposed) return;
+        if (_detail != null && _detail.Pages.Count > 1)
+        {
+            var idx = _detail.Pages.FindIndex(p => p.Cid == _activeCid);
+            if (idx > 0)
+            {
+                SwitchToPart(_detail, _detail.Pages[idx - 1]);
+                return;
+            }
+        }
+        if (_seasonEpisodes is { Count: > 1 } eps && !string.IsNullOrEmpty(_activeBvid))
+        {
+            var sIdx = eps.FindIndex(ep => string.Equals(ep.Bvid, _activeBvid, StringComparison.OrdinalIgnoreCase));
+            if (sIdx > 0)
+            {
+                var prevEp = eps[sIdx - 1];
+                _ = PlayBvidAsync(prevEp.Bvid, prevEp.Title, prevEp.Cid);
+                return;
+            }
+        }
+        _engine?.Seek(TimeSpan.Zero);
+        _engine?.Danmaku.ResetClock(0);
     }
 
     private void OnReplayClick(object sender, RoutedEventArgs e)
@@ -3001,7 +3195,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     }
 
     private void OnPlayPauseClick(object sender, RoutedEventArgs e) => _engine?.TogglePlayPause();
-    private void OnNextEpisodeClick(object sender, RoutedEventArgs e) => OnEndReached();
+    private void OnNextEpisodeClick(object sender, RoutedEventArgs e) => PlayNextEpisode(forceAdvance: true);
 
     private void OnSeekSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -3640,14 +3834,29 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnSubtitleMenuClick(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
-        var off = new MenuFlyoutItem { Text = "关闭字幕" };
-        off.Click += (_, _) => { _activeSubCues = Array.Empty<SubtitleCue>(); _engine?.Danmaku.SetSubtitleText(""); ShowHud("字幕已关闭"); };
+        var off = new ToggleMenuFlyoutItem
+        {
+            Text = "关闭字幕",
+            IsChecked = string.IsNullOrEmpty(_activeSubtitleKey) && _activeSubCues.Count == 0
+        };
+        off.Click += (_, _) =>
+        {
+            _activeSubCues = Array.Empty<SubtitleCue>();
+            _activeSubtitleKey = "";
+            _engine?.Danmaku.SetSubtitleText("");
+            CoreSvc.Settings.UpdateSubtitleSettings(enabled: false);
+            ShowHud("字幕已关闭");
+        };
         menu.Items.Add(off);
 
         foreach (var tr in _subtitleTracks)
         {
             var track = tr;
-            var mi = new MenuFlyoutItem { Text = track.DisplayLabel };
+            var mi = new ToggleMenuFlyoutItem
+            {
+                Text = track.DisplayLabel,
+                IsChecked = string.Equals(_activeSubtitleKey, track.Lan, StringComparison.OrdinalIgnoreCase) && _activeSubCues.Count > 0
+            };
             mi.Click += async (_, _) =>
             {
                 try
@@ -3656,14 +3865,92 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     var cues = await CoreSvc.Api.DownloadSubtitleCuesAsync(track.SubtitleUrl);
                     if (_disposed || gen != _playbackSessionGen) return;
                     _activeSubCues = cues;
+                    _activeSubtitleKey = track.Lan;
+                    CoreSvc.Settings.UpdateSubtitleSettings(enabled: true, preferredLang: track.Lan);
                     ShowHud($"已加载字幕：{track.DisplayLabel} ({_activeSubCues.Count} 条)");
                 }
                 catch (Exception ex) { CoreHost.ReportError(ex); }
             };
             menu.Items.Add(mi);
         }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var scaleSub = new MenuFlyoutSubItem { Text = $"字幕字号（{CoreSvc.Settings.SubtitleFontScalePercent}%）" };
+        foreach (var pct in new[] { 80, 90, 100, 115, 130, 150, 175 })
+        {
+            var p = pct;
+            var si = new ToggleMenuFlyoutItem { Text = $"{p}%", IsChecked = CoreSvc.Settings.SubtitleFontScalePercent == p };
+            si.Click += (_, _) =>
+            {
+                CoreSvc.Settings.UpdateSubtitleSettings(fontScalePercent: p);
+                ShowHud($"字幕字号：{p}%");
+            };
+            scaleSub.Items.Add(si);
+        }
+        menu.Items.Add(scaleSub);
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var importSub = new MenuFlyoutItem
+        {
+            Text = "导入本地字幕 (.srt / .vtt / .ass)…",
+            Icon = new FontIcon { Glyph = "\uE8E5" }
+        };
+        importSub.Click += (_, _) => _ = ImportLocalSubtitleAsync();
+        menu.Items.Add(importSub);
+
         BindControlBarFlyout(menu);
         menu.ShowAt(BtnSubtitle);
+    }
+
+    private async Task ImportLocalSubtitleAsync()
+    {
+        try
+        {
+            var host = _hostWindow ?? App.MainWindow;
+            if (host == null) return;
+            var picker = new Windows.Storage.Pickers.FileOpenPicker
+            {
+                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary
+            };
+            picker.FileTypeFilter.Add(".srt");
+            picker.FileTypeFilter.Add(".vtt");
+            picker.FileTypeFilter.Add(".ass");
+            picker.FileTypeFilter.Add(".ssa");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(host));
+
+            var file = await picker.PickSingleFileAsync();
+            if (_disposed || file == null) return;
+
+            var ext = IOPath.GetExtension(file.Path).ToLowerInvariant();
+            if (ext is ".srt" or ".vtt")
+            {
+                var content = await File.ReadAllTextAsync(file.Path);
+                var cues = SubtitleParser.ParseSrtOrVtt(content);
+                if (cues.Count == 0)
+                {
+                    ShowHud("字幕文件解析为空，请确认编码为 UTF-8");
+                    return;
+                }
+                _activeSubCues = cues;
+                _activeSubtitleKey = "local:" + file.Name;
+                SubtitleBtnText.Text = "外挂";
+                ShowHud($"已导入本地字幕：{file.Name} ({cues.Count} 条)");
+            }
+            else
+            {
+                _activeSubCues = Array.Empty<SubtitleCue>();
+                _engine?.Danmaku.SetSubtitleText("");
+                _engine?.AddSubtitleTrack(file.Path);
+                _activeSubtitleKey = "mpv:" + file.Name;
+                SubtitleBtnText.Text = "外挂";
+                ShowHud($"已挂载外挂字幕：{file.Name}");
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!_disposed) ShowHud($"导入字幕失败：{ex.Message}");
+        }
     }
 
     private void OnRateMenuClick(object sender, RoutedEventArgs e)
@@ -3821,6 +4108,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         RecommendedScroll.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
         if (!detached && _sideTab == 0)
             CloseCommentDetail(restoreScroll: false);
+        else if (!detached && _sideTab == 1 && _pendingTabRestoreCommentOffset is double savedY)
+        {
+            _pendingTabRestoreCommentOffset = null;
+            RestoreCommentsScrollPosition(savedY);
+        }
         UpdateCommentFloatingChromeVisibility();
         MoveSideTabIndicator(animate: true);
 
@@ -3916,13 +4208,17 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
         t.Tick += async (_, _) =>
         {
-            t.Stop();
-            ResetTripleRings();
-            _tripleTriggered = true;
-            TripleBadge.Visibility = Visibility.Visible;
-            await RunTripleAsync();
-            await Task.Delay(1200);
-            TripleBadge.Visibility = Visibility.Collapsed;
+            try
+            {
+                t.Stop();
+                ResetTripleRings();
+                _tripleTriggered = true;
+                TripleBadge.Visibility = Visibility.Visible;
+                await RunTripleAsync();
+                await Task.Delay(1200);
+                if (!_disposed) TripleBadge.Visibility = Visibility.Collapsed;
+            }
+            catch (Exception ex) { CoreHost.ReportError(ex); }
         };
         return t;
     }
@@ -3942,7 +4238,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (res.ok)
             {
                 _isLiked = next;
-                if (next) WinUiThemeAudio.PlayLike();
+                if (next)
+                {
+                    WinUiThemeAudio.PlayLike();
+                    ThemeReactionHost.Show(WinUiThemeReaction.Like, BtnLike);
+                }
                 UpdateInteractionButtons();
                 ShowHud(next ? "点赞成功" : "已取消点赞");
             }
@@ -3969,7 +4269,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _coinCount = Math.Max(1, _coinCount);
             _isFav = true;
             WinUiThemeAudio.PlayLike();
+            ThemeReactionHost.Show(WinUiThemeReaction.Like, BtnLike);
             UpdateInteractionButtons();
+            if (_activeAid > 0) CoreSvc.UserState.PublishFavorite(_activeAid, _activeBvid, true);
             ShowHud("一键三连成功！");
         }
         else ShowHud($"三连失败：{res.Error}");
@@ -3984,8 +4286,30 @@ public sealed partial class PlayerView : UserControl, IDisposable
         sp.Children.Add(new TextBlock { Text = "给 UP 主投币", FontWeight = FontWeights.Bold });
         var b1 = new Button { Content = "投 1 个硬币", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, HorizontalAlignment = HorizontalAlignment.Stretch };
         var b2 = new Button { Content = "投 2 个硬币", Style = Application.Current.Resources["BiliAccentButtonStyle"] as Style, HorizontalAlignment = HorizontalAlignment.Stretch };
-        b1.Click += async (_, _) => { flyout.Hide(); var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 1, _activeBvid, true); if (r.ok) { _coinCount = Math.Min(2, _coinCount + 1); UpdateInteractionButtons(); ShowHud("投币 1 个成功！"); } else ShowHud(r.err ?? "投币失败"); };
-        b2.Click += async (_, _) => { flyout.Hide(); var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 2, _activeBvid, true); if (r.ok) { _coinCount = 2; UpdateInteractionButtons(); ShowHud("投币 2 个成功！"); } else ShowHud(r.err ?? "投币失败"); };
+        b1.Click += async (_, _) =>
+        {
+            try
+            {
+                flyout.Hide();
+                var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 1, _activeBvid, true);
+                if (_disposed) return;
+                if (r.ok) { _coinCount = Math.Min(2, _coinCount + 1); ThemeReactionHost.Show(WinUiThemeReaction.Coin, BtnCoin); UpdateInteractionButtons(); ShowHud("投币 1 个成功！"); }
+                else ShowHud(r.err ?? "投币失败");
+            }
+            catch (Exception ex) { CoreHost.ReportError(ex); }
+        };
+        b2.Click += async (_, _) =>
+        {
+            try
+            {
+                flyout.Hide();
+                var r = await CoreSvc.Api.CoinVideoAsync(_activeAid, 2, _activeBvid, true);
+                if (_disposed) return;
+                if (r.ok) { _coinCount = 2; ThemeReactionHost.Show(WinUiThemeReaction.Coin, BtnCoin); UpdateInteractionButtons(); ShowHud("投币 2 个成功！"); }
+                else ShowHud(r.err ?? "投币失败");
+            }
+            catch (Exception ex) { CoreHost.ReportError(ex); }
+        };
         sp.Children.Add(b1);
         sp.Children.Add(b2);
         flyout.ShowAt(BtnCoin);
@@ -4074,6 +4398,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 FavActionText.Text = _detail.FavoriteCount > 0 ? VideoItem.FormatCount(_detail.FavoriteCount) : "收藏";
             }
             UpdateInteractionButtons();
+            if (_isFav) ThemeReactionHost.Show(WinUiThemeReaction.Favorite, BtnFav);
             CoreSvc.UserState.PublishFavorite(aid, bvid, _isFav);
             ShowHud(remove ? "已取消收藏" : $"已收藏到「{target.Title}」", "\uE734");
         }
@@ -4330,11 +4655,165 @@ public sealed partial class PlayerView : UserControl, IDisposable
         ShowHud("已复制视频链接");
     }
 
-    private void OnCacheVideoClick(object sender, RoutedEventArgs e)
+    private async void OnCacheVideoClick(object sender, RoutedEventArgs e)
     {
-        if (_detail == null || _activeCid <= 0) return;
-        CoreOfflineDownloadService.Instance.Enqueue(_detail.Bvid, _activeCid, _detail.Title, _detail.Owner, _detail.Pic, _activeQn);
-        ShowHud("已加入离线缓存队列");
+        try
+        {
+            if (_disposed || _detail == null || _activeCid <= 0) return;
+            var detail = _detail;
+            var pages = detail.Pages;
+            var seasonEps = _seasonEpisodes;
+            var hasMultiPages = pages.Count > 1;
+            var hasSeasonEps = !hasMultiPages && seasonEps is { Count: > 1 };
+
+            if (XamlRoot == null)
+            {
+                CoreOfflineDownloadService.Instance.Enqueue(detail.Bvid, _activeCid, detail.Title, detail.Owner, detail.Pic, _activeQn);
+                ShowHud("已加入离线缓存队列");
+                return;
+            }
+
+            // 画质选项列表：优先用当前视频返回的真实画质列表，兜底常用清晰度
+            var qualityChoices = new List<(int qn, string label)>();
+            if (_availableQualities.Count > 0)
+            {
+                foreach (var (qn, desc) in _availableQualities)
+                    qualityChoices.Add((qn, desc));
+            }
+            else
+            {
+                qualityChoices.AddRange([
+                    (120, "4K 超清"),
+                    (116, "1080P 60帧"),
+                    (112, "1080P+ 高码率"),
+                    (80, "1080P 高清"),
+                    (64, "720P 高清"),
+                    (32, "480P 清晰")
+                ]);
+            }
+            if (!qualityChoices.Any(q => q.qn == _activeQn))
+                qualityChoices.Insert(0, (_activeQn, QualityLabel(_activeQn)));
+
+            var qualityBox = new ComboBox
+            {
+                Header = "离线缓存画质",
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            var selectedIdx = 0;
+            for (var i = 0; i < qualityChoices.Count; i++)
+            {
+                qualityBox.Items.Add(new ComboBoxItem { Content = qualityChoices[i].label, Tag = qualityChoices[i].qn });
+                if (qualityChoices[i].qn == _activeQn) selectedIdx = i;
+            }
+            qualityBox.SelectedIndex = selectedIdx;
+
+            var contentPanel = new StackPanel { Spacing = 10, MinWidth = 340 };
+            contentPanel.Children.Add(qualityBox);
+
+            var checkBoxes = new List<(CheckBox Box, string Bvid, long Cid, string Title, string PartTitle, int Page, string Cover)>();
+            if (hasMultiPages)
+            {
+                var headerRow = new Grid();
+                headerRow.Children.Add(new TextBlock { Text = $"选择分 P（共 {pages.Count} P）", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold });
+                var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+                var btnAll = new Button { Content = "全选", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, Padding = new Thickness(8, 3, 8, 3), FontSize = 12 };
+                var btnInv = new Button { Content = "反选", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, Padding = new Thickness(8, 3, 8, 3), FontSize = 12 };
+                btnAll.Click += (_, _) => { foreach (var item in checkBoxes) item.Box.IsChecked = true; };
+                btnInv.Click += (_, _) => { foreach (var item in checkBoxes) item.Box.IsChecked = item.Box.IsChecked != true; };
+                btnRow.Children.Add(btnAll);
+                btnRow.Children.Add(btnInv);
+                headerRow.Children.Add(btnRow);
+                contentPanel.Children.Add(headerRow);
+
+                var listStack = new StackPanel { Spacing = 4 };
+                foreach (var p in pages)
+                {
+                    var partLabel = string.IsNullOrWhiteSpace(p.Part) ? $"P{p.Page}" : $"P{p.Page} · {p.Part}";
+                    var cb = new CheckBox
+                    {
+                        Content = new TextBlock { Text = partLabel, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 310 },
+                        IsChecked = p.Cid == _activeCid
+                    };
+                    listStack.Children.Add(cb);
+                    checkBoxes.Add((cb, detail.Bvid, p.Cid, detail.Title, partLabel, p.Page, detail.Pic));
+                }
+                contentPanel.Children.Add(new ScrollViewer { MaxHeight = 260, Content = listStack });
+            }
+            else if (hasSeasonEps && seasonEps != null)
+            {
+                var headerRow = new Grid();
+                headerRow.Children.Add(new TextBlock { Text = $"选择合集剧集（共 {seasonEps.Count} 集）", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold });
+                var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+                var btnAll = new Button { Content = "全选", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, Padding = new Thickness(8, 3, 8, 3), FontSize = 12 };
+                var btnInv = new Button { Content = "反选", Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style, Padding = new Thickness(8, 3, 8, 3), FontSize = 12 };
+                btnAll.Click += (_, _) => { foreach (var item in checkBoxes) item.Box.IsChecked = true; };
+                btnInv.Click += (_, _) => { foreach (var item in checkBoxes) item.Box.IsChecked = item.Box.IsChecked != true; };
+                btnRow.Children.Add(btnAll);
+                btnRow.Children.Add(btnInv);
+                headerRow.Children.Add(btnRow);
+                contentPanel.Children.Add(headerRow);
+
+                var listStack = new StackPanel { Spacing = 4 };
+                for (var i = 0; i < seasonEps.Count; i++)
+                {
+                    var ep = seasonEps[i];
+                    var label = $"第 {i + 1} 集 · {ep.Title}";
+                    var cb = new CheckBox
+                    {
+                        Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 310 },
+                        IsChecked = string.Equals(ep.Bvid, _activeBvid, StringComparison.OrdinalIgnoreCase)
+                    };
+                    listStack.Children.Add(cb);
+                    checkBoxes.Add((cb, ep.Bvid, ep.Cid, ep.Title, label, i + 1, string.IsNullOrWhiteSpace(ep.Cover) ? detail.Pic : ep.Cover));
+                }
+                contentPanel.Children.Add(new ScrollViewer { MaxHeight = 260, Content = listStack });
+            }
+            else
+            {
+                contentPanel.Children.Add(new TextBlock
+                {
+                    Text = detail.Title,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 13,
+                    Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush
+                });
+            }
+
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = hasMultiPages || hasSeasonEps ? "批量离线缓存" : "离线缓存视频",
+                Content = contentPanel,
+                PrimaryButtonText = "开始缓存",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var chosenQn = qualityBox.SelectedItem is ComboBoxItem ci && ci.Tag is int qVal ? qVal : _activeQn;
+            if (checkBoxes.Count > 0)
+            {
+                var queued = 0;
+                foreach (var item in checkBoxes)
+                {
+                    if (item.Box.IsChecked != true || string.IsNullOrWhiteSpace(item.Bvid) || item.Cid <= 0) continue;
+                    CoreOfflineDownloadService.Instance.Enqueue(item.Bvid, item.Cid, item.Title, detail.Owner, item.Cover, chosenQn, item.PartTitle, item.Page);
+                    queued++;
+                }
+                if (queued > 0) ShowHud($"已加入 {queued} 集离线缓存队列（{QualityLabel(chosenQn)}）");
+                else ShowHud("未勾选任何分集");
+            }
+            else
+            {
+                CoreOfflineDownloadService.Instance.Enqueue(detail.Bvid, _activeCid, detail.Title, detail.Owner, detail.Pic, chosenQn);
+                ShowHud($"已加入离线缓存队列（{QualityLabel(chosenQn)}）");
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!_disposed) ShowHud($"加入缓存失败：{ex.Message}");
+        }
     }
 
     private async void OnFollowUpClick(object sender, RoutedEventArgs e)
@@ -4448,6 +4927,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _listenMode = !_listenMode;
         ListenOverlay.Visibility = _listenMode ? Visibility.Visible : Visibility.Collapsed;
+        // 听视频模式直接向 libmpv 下发 vid=no 停掉视频硬解与 D3D11 渲染，大幅降低 GPU 功耗
+        _engine?.SetVideoOutputEnabled(!_listenMode);
         if (_listenMode)
         {
             _listenStartedAt = DateTime.Now;
@@ -4921,15 +5402,32 @@ public sealed partial class PlayerView : UserControl, IDisposable
         };
         menu.Items.Add(muteItem);
 
-        var loopItem = new ToggleMenuFlyoutItem { Text = "单集循环 / 洗脑循环 (L)", IsChecked = _engine?.IsLooping == true };
-        loopItem.Click += (_, _) =>
+        var endModeSub = new MenuFlyoutSubItem { Text = "播完行为" };
+        var isLoopNow = _engine?.IsLooping == true;
+        var modeAutoNext = new ToggleMenuFlyoutItem { Text = "自动连播下一集", IsChecked = !isLoopNow && _autoPlayNext };
+        modeAutoNext.Click += (_, _) =>
         {
-            if (_engine == null) return;
-            var next = !_engine.IsLooping;
-            _engine.SetLoopFile(next);
-            ShowHud(next ? "已开启单集循环" : "已关闭单集循环", "\uE8EE");
+            _autoPlayNext = true;
+            _engine?.SetLoopFile(false);
+            ShowHud("播完行为：自动连播下一集", "\uE893");
         };
-        menu.Items.Add(loopItem);
+        var modeLoop = new ToggleMenuFlyoutItem { Text = "单集循环 / 洗脑循环 (L)", IsChecked = isLoopNow };
+        modeLoop.Click += (_, _) =>
+        {
+            _engine?.SetLoopFile(true);
+            ShowHud("播完行为：单集循环", "\uE8EE");
+        };
+        var modeStop = new ToggleMenuFlyoutItem { Text = "播完暂停", IsChecked = !isLoopNow && !_autoPlayNext };
+        modeStop.Click += (_, _) =>
+        {
+            _autoPlayNext = false;
+            _engine?.SetLoopFile(false);
+            ShowHud("播完行为：播完暂停", "\uE769");
+        };
+        endModeSub.Items.Add(modeAutoNext);
+        endModeSub.Items.Add(modeLoop);
+        endModeSub.Items.Add(modeStop);
+        menu.Items.Add(endModeSub);
 
         var mirrorItem = new ToggleMenuFlyoutItem { Text = "镜像画面（水平翻转）", IsChecked = _engine?.IsMirrored == true };
         mirrorItem.Click += (_, _) =>
@@ -4955,6 +5453,26 @@ public sealed partial class PlayerView : UserControl, IDisposable
             aspectSub.Items.Add(item);
         }
         menu.Items.Add(aspectSub);
+
+        var rotateSub = new MenuFlyoutSubItem { Text = $"画面旋转（{_engine?.VideoRotation ?? 0}°）" };
+        var curRot = _engine?.VideoRotation ?? 0;
+        foreach (var (deg, label) in new[] { (0, "0°（正常）"), (90, "90°（顺时针）"), (180, "180°（倒置）"), (270, "270°（逆时针）") })
+        {
+            var d = deg;
+            var lbl = label;
+            var item = new ToggleMenuFlyoutItem { Text = lbl, IsChecked = curRot == d };
+            item.Click += (_, _) =>
+            {
+                _engine?.SetVideoRotation(d);
+                ShowHud($"画面旋转：{lbl}", "\uE7AD");
+            };
+            rotateSub.Items.Add(item);
+        }
+        menu.Items.Add(rotateSub);
+
+        var shotItem = new MenuFlyoutItem { Text = "截取当前画面 (Ctrl+S)", Icon = new FontIcon { Glyph = "\uE722" } };
+        shotItem.Click += (_, _) => _ = CaptureScreenshotAsync();
+        menu.Items.Add(shotItem);
 
         menu.Items.Add(new MenuFlyoutSeparator());
 
@@ -5010,6 +5528,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var fillItem = new ToggleMenuFlyoutItem { Text = "铺满窗口 / 网页全屏 (W)", IsChecked = _isFillWindow };
         fillItem.Click += (_, _) => ToggleFillWindow();
         viewSub.Items.Add(fillItem);
+
+        if (PipToggleRequested != null && !_embeddedMode)
+        {
+            var pipItem = new ToggleMenuFlyoutItem { Text = "画中画小窗 (P)", IsChecked = _isPip };
+            pipItem.Click += (_, _) => PipToggleRequested?.Invoke(!_isPip);
+            viewSub.Items.Add(pipItem);
+        }
 
         var listenItem = new ToggleMenuFlyoutItem { Text = "听视频模式", IsChecked = _listenMode };
         listenItem.Click += (_, _) => OnListenModeClick(this, new RoutedEventArgs());
@@ -5103,15 +5628,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         var url = GetCurrentShareUrl();
         if (string.IsNullOrWhiteSpace(url)) return;
-        try
-        {
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            CoreHost.ReportError(ex);
-            ShowHud($"无法打开浏览器：{ex.Message}", "\uE783");
-        }
+        if (!LinkLauncher.OpenInSystemBrowser(url))
+            ShowHud("无法打开浏览器：链接无效或协议不受支持", "\uE783");
     }
 
     private void ToggleStatsOverlay()
@@ -5176,7 +5694,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             "← / →               快退 / 快进 5 秒（长按 → 临时 2.0x 快进）\n" +
             "Shift + ← / →       快退 / 快进 30 秒\n" +
             "↑ / ↓               音量 +5% / -5%\n" +
-            "F / W               全屏 / 铺满窗口（网页全屏）\n" +
+            "F / W / P           全屏 / 铺满窗口 / 画中画小窗\n" +
+            "Ctrl + S            截取当前视频画面并复制到剪贴板\n" +
             "M / D / L           静音 / 弹幕开关 / 单集循环\n" +
             "[ / ]               减慢 / 加快播放倍速\n" +
             ", / .               逐帧后退 / 逐帧前进\n" +
@@ -5463,6 +5982,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl && !alt && !shift && e.Key == VirtualKey.S)
+        {
+            _ = CaptureScreenshotAsync();
+            e.Handled = true;
+            return true;
+        }
         if (ctrl || alt) return false;
 
         switch (e.Key)
@@ -5546,6 +6071,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 ToggleFillWindow();
                 e.Handled = true;
                 return true;
+
+            case VirtualKey.P:
+                if (PipToggleRequested != null && !_embeddedMode)
+                {
+                    PipToggleRequested.Invoke(!_isPip);
+                    e.Handled = true;
+                    return true;
+                }
+                return false;
 
             case VirtualKey.D:
                 OnToggleDanmakuClick(this, new RoutedEventArgs());
@@ -5634,6 +6168,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 if (_commentGallery != null) CloseCommentPicture();
                 else if (IsCommentDetailOpen) CloseCommentDetail(restoreScroll: true);
                 else if (_isFullscreen) FullscreenToggleRequested?.Invoke(false);
+                else if (_isPip) PipToggleRequested?.Invoke(false);
                 else if (_isFillWindow) ToggleFillWindow();
                 else if (_embeddedMode) EmbeddedBackRequested?.Invoke();
                 else WindowCloseRequested?.Invoke();
@@ -5692,9 +6227,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private static string QualityLabel(int qn) => qn switch
     {
+        127 => "8K",
+        126 => "杜比视界",
+        125 => "HDR",
         >= 120 => "4K",
         >= 116 => "1080P60",
         >= 112 => "1080P+",
+        100 => "智能修复",
         >= 80 => "1080P",
         >= 64 => "720P",
         >= 32 => "480P",
@@ -5751,7 +6290,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void ResetForReuse()
     {
         if (_disposed) return;
-        ReportCurrentHistory();
+        ReportCurrentHistory(force: true);
+        HistorySyncService.Instance.Reset();
         CloseCommentPicture();
         CloseCommentDetail(restoreScroll: false);
         SetComposerOpen(false);
@@ -5798,12 +6338,20 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _commentRpids.Clear();
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
+        _activeSubtitleKey = "";
         _sponsorSegments.Clear();
         _skippedSponsors.Clear();
         SponsorMarks.Children.Clear();
         SubtitleBtnText.Text = "字幕";
         _seekingByDrag = false;
         _holdSpeedActive = false;
+        _rightKeyDown = false;
+        _rightKeyFastForward = false;
+        _isPinnedTop = false;
+        _isFollowing = false;
+        _pendingTabRestoreCommentOffset = null;
+        BtnPinTop.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
+        PinTopGlyph.Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
         _flyoutOpen = false;
         _danmakuInputFocused = false;
         _sendingDanmaku = false;
@@ -5831,6 +6379,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         BtnListenMode.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
         BtnListenMode.Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
         _isFillWindow = false;
+        _isPip = false;
+        _smtc?.Clear();
         FillWindowGlyph.Text = "\uE9A6";
         LoadingPosterImg.Source = null;
         LoadingPosterImg.Visibility = Visibility.Collapsed;
@@ -5875,7 +6425,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         CoreSvc.Settings.AudioSettingsChanged -= OnAudioSettingsChanged;
         WinUiThemeManager.SkinChanged -= RefreshSkinSurfaces;
         WinUiThemeManager.ThemeChanged -= RefreshSkinSurfaces;
-        ReportCurrentHistory();
+        ReportCurrentHistory(force: true);
+        HistorySyncService.Instance.Reset();
+        UserStateBus.Instance.Unsubscribe(this);
         _uiTimer?.Stop();
         _historyTimer?.Stop();
         _hudTimer?.Stop();
@@ -5890,5 +6442,46 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _favHoldTimer?.Stop();
         _skipNoticeTimer?.Stop();
         DetachAndDisposeEngine(background: backgroundEngine);
+        _smtc?.Dispose();
+        _smtc = null;
+    }
+
+    private async Task CaptureScreenshotAsync()
+    {
+        var eng = _engine;
+        if (_disposed || eng == null || !eng.IsInitialized) return;
+        try
+        {
+            var dir = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "BiliTouch");
+            Directory.CreateDirectory(dir);
+            var fileName = $"BiliTouch_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+            var outPath = IOPath.Combine(dir, fileName);
+
+            var ok = await Task.Run(() => eng.CaptureScreenshotToFile(outPath, includeSubtitles: false));
+            if (_disposed) return;
+            if (!ok || !File.Exists(outPath))
+            {
+                ShowHud("截图失败，请等待画面加载完成", "\uE783");
+                return;
+            }
+            try
+            {
+                var sf = await Windows.Storage.StorageFile.GetFileFromPathAsync(outPath);
+                var dp = new DataPackage();
+                dp.SetStorageItems(new[] { sf });
+                dp.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(sf));
+                Clipboard.SetContent(dp);
+                ShowHud($"已保存并复制截图：{fileName}", "\uE722");
+            }
+            catch
+            {
+                ShowHud($"截图已保存至 图片/BiliTouch/{fileName}", "\uE722");
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!_disposed) ShowHud($"截图失败：{ex.Message}", "\uE783");
+        }
     }
 }

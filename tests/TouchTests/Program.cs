@@ -52,6 +52,7 @@ internal static class Program
             else if(args.Contains("--foundation")) FoundationTests.Run(Check);
             else if(args.Contains("--audit-fixes")) AuditFixesTests.Run(Check);
             else if(args.Contains("--v041-fixes")) V041StabilizationTests.Run(Check);
+            else if(args.Contains("--v043-fixes")) V043AuditFixesTests.Run(Check);
             else if(args.Contains("--decoder-settings")) VideoDecodeTests.Settings(Check);
             else if(args.Contains("--decoder-hardware")) VideoDecodeTests.Hardware(Check, args);
             else if(args.Contains("--precision-touchpad")) PrecisionTouchpadTests.Run(Check);
@@ -201,6 +202,7 @@ internal static class Program
         FollowSortTests.Run(Check, Artifacts);
         CorePlaybackTests.Run(Check);
         V041StabilizationTests.Run(Check);
+        V043AuditFixesTests.Run(Check);
     }
 
     private static void Check(bool condition, string description)

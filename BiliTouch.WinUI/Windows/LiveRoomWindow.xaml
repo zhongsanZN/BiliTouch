@@ -409,11 +409,21 @@
                                       HorizontalContentAlignment="Stretch"
                                       Margin="10,8,10,0"
                                       Header="直播公告">
-                                <TextBlock x:Name="AnnouncementText"
-                                           FontSize="12"
-                                           LineHeight="18"
-                                           TextWrapping="Wrap"
-                                           Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                <Border x:Name="AnnouncementHost"
+                                        Background="Transparent"
+                                        CornerRadius="4"
+                                        Padding="2,1"
+                                        Margin="-2,-1"
+                                        ToolTipService.ToolTip="右键或长按自动复制公告">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.16" />
+                                    </Border.OpacityTransition>
+                                    <TextBlock x:Name="AnnouncementText"
+                                               FontSize="12"
+                                               LineHeight="18"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                </Border>
                             </Expander>
 
                             <!-- 醒目留言 · SC 置顶条（收到 SC 时自动显示并实时倒计时） -->

@@ -55,7 +55,7 @@ public sealed partial class DynamicCardControl : UserControl
         else if (node.IsTopic && !string.IsNullOrWhiteSpace(node.Text))
             AppShell.OpenSearch(node.Text.Trim('#'));
         else if (node.IsLink && !string.IsNullOrWhiteSpace(node.JumpUrl))
-            AppShell.OpenBrowser(node.JumpUrl, node.Text);
+            _ = BiliLinkRouter.TryOpenAsync(node.JumpUrl, node.Text, fallbackBrowser: true);
     }
 
     private static void OnItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -204,7 +204,7 @@ public sealed partial class DynamicCardControl : UserControl
             LivePanel.Visibility = Visibility.Collapsed;
         }
 
-        // 转发原动态
+        // 转发原动态（支持文字、视频卡、九宫格原图、专栏卡、直播卡完整渲染）
         if (item.IsForward && (item.Original != null || item.OriginalDeleted))
         {
             ForwardPanel.Visibility = Visibility.Visible;
@@ -213,20 +213,102 @@ public sealed partial class DynamicCardControl : UserControl
                 ForwardAuthorText.Text = "原动态已删除";
                 ForwardBodyText.RenderDynamic(null, "");
                 ForwardVideoPanel.Visibility = Visibility.Collapsed;
+                ForwardPicturesPanel.Children.Clear();
+                ForwardPicturesPanel.Visibility = Visibility.Collapsed;
+                ForwardArticlePanel.Visibility = Visibility.Collapsed;
+                ForwardLivePanel.Visibility = Visibility.Collapsed;
             }
             else
             {
-                ForwardAuthorText.Text = "@" + item.Original.AuthorName;
+                var orig = item.Original;
+                ForwardAuthorText.Text = "@" + orig.AuthorName;
                 ForwardBodyText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
-                ForwardBodyText.RenderDynamic(item.Original.RichNodes, item.Original.Text);
-                if (item.Original.Video != null)
+                ForwardBodyText.RenderDynamic(orig.RichNodes, orig.Text);
+
+                if (orig.Video != null)
                 {
                     ForwardVideoPanel.Visibility = Visibility.Visible;
-                    ForwardVideoTitle.Text = item.Original.Video.Title;
+                    ForwardVideoTitle.Text = orig.Video.Title;
                     WinUiImageCache.SetDecodeWidth(ForwardVideoCover, 320);
-                    WinUiImageCache.SetUrl(ForwardVideoCover, item.Original.Video.Cover);
+                    WinUiImageCache.SetUrl(ForwardVideoCover, orig.Video.Cover);
                 }
                 else ForwardVideoPanel.Visibility = Visibility.Collapsed;
+
+                // 原动态图片九宫格
+                ForwardPicturesPanel.Children.Clear();
+                ForwardPicturesPanel.ColumnDefinitions.Clear();
+                ForwardPicturesPanel.RowDefinitions.Clear();
+                if (orig.Pictures.Count > 0)
+                {
+                    ForwardPicturesPanel.Visibility = Visibility.Visible;
+                    var fUrls = orig.Pictures.Select(p => p.Url).ToList();
+                    var fCols = orig.Pictures.Count == 1 ? 1 : (orig.Pictures.Count is 2 or 4 ? 2 : 3);
+                    var fRows = (int)Math.Ceiling(Math.Min(9, orig.Pictures.Count) / (double)fCols);
+                    for (var c = 0; c < fCols; c++)
+                        ForwardPicturesPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = fCols == 1 ? GridLength.Auto : new GridLength(1, GridUnitType.Star) });
+                    for (var r = 0; r < fRows; r++)
+                        ForwardPicturesPanel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    ForwardPicturesPanel.ColumnSpacing = 6;
+                    ForwardPicturesPanel.RowSpacing = 6;
+                    ForwardPicturesPanel.MaxWidth = fCols == 1 ? 400 : (fCols == 2 ? 380 : 480);
+                    ForwardPicturesPanel.HorizontalAlignment = HorizontalAlignment.Left;
+
+                    for (var i = 0; i < Math.Min(9, orig.Pictures.Count); i++)
+                    {
+                        var idx = i;
+                        var pic = orig.Pictures[i];
+                        var img = new Image { Stretch = Stretch.UniformToFill };
+                        WinUiImageCache.SetDecodeWidth(img, fCols == 1 ? 480 : 280);
+                        WinUiImageCache.SetUrl(img, pic.Url);
+                        Border cell;
+                        if (fCols == 1)
+                        {
+                            var w = pic.Width > 0 && pic.Height > 0 ? Math.Clamp(240.0 * pic.Width / pic.Height, 140, 380) : 320.0;
+                            var h = pic.Width > 0 && pic.Height > 0 ? Math.Clamp(w * pic.Height / pic.Width, 140, 260) : 200.0;
+                            cell = new Border { CornerRadius = new CornerRadius(8), Width = w, Height = h, Background = Application.Current.Resources["BiliPlaceholderBrush"] as Brush, Child = img };
+                        }
+                        else
+                        {
+                            cell = new Border { CornerRadius = new CornerRadius(6), Height = fCols == 2 ? 150 : 124, Background = Application.Current.Resources["BiliPlaceholderBrush"] as Brush, Child = img };
+                        }
+                        cell.Tapped += (_, e) =>
+                        {
+                            e.Handled = true;
+                            if (ImageRequested != null) ImageRequested.Invoke(fUrls, idx, orig.AuthorName);
+                            else AppShell.OpenImagePreview(fUrls, idx);
+                        };
+                        Grid.SetRow(cell, i / fCols);
+                        Grid.SetColumn(cell, i % fCols);
+                        ForwardPicturesPanel.Children.Add(cell);
+                    }
+                }
+                else
+                {
+                    ForwardPicturesPanel.Visibility = Visibility.Collapsed;
+                }
+
+                // 原动态专栏卡
+                if (orig.Kind == DynamicKind.Article || !string.IsNullOrWhiteSpace(orig.ArticleId) || !string.IsNullOrWhiteSpace(orig.OpusId))
+                {
+                    ForwardArticlePanel.Visibility = Visibility.Visible;
+                    ForwardArticleTitle.Text = !string.IsNullOrWhiteSpace(orig.ArticleTitle) ? orig.ArticleTitle : orig.ContentTitle;
+                    if (!string.IsNullOrWhiteSpace(orig.ArticleCover))
+                    {
+                        ForwardArticleCoverWrap.Visibility = Visibility.Visible;
+                        WinUiImageCache.SetDecodeWidth(ForwardArticleCover, 440);
+                        WinUiImageCache.SetUrl(ForwardArticleCover, orig.ArticleCover);
+                    }
+                    else ForwardArticleCoverWrap.Visibility = Visibility.Collapsed;
+                }
+                else ForwardArticlePanel.Visibility = Visibility.Collapsed;
+
+                // 原动态直播卡
+                if (orig.Kind == DynamicKind.Live && orig.LiveRoomId > 0)
+                {
+                    ForwardLivePanel.Visibility = Visibility.Visible;
+                    ForwardLiveTitle.Text = string.IsNullOrWhiteSpace(orig.ContentTitle) ? $"进入 {orig.AuthorName} 的直播间" : orig.ContentTitle;
+                }
+                else ForwardLivePanel.Visibility = Visibility.Collapsed;
             }
         }
         else
@@ -324,6 +406,13 @@ public sealed partial class DynamicCardControl : UserControl
 
         menu.Items.Add(new MenuFlyoutSeparator());
 
+        if (!string.IsNullOrWhiteSpace(item.Id))
+        {
+            var miRepost = new MenuFlyoutItem { Text = "站内转发动态", Icon = new FontIcon { Glyph = "\uE72D" } };
+            miRepost.Click += (_, _) => _ = ShowRepostDialogAsync(item);
+            menu.Items.Add(miRepost);
+        }
+
         var miCopy = new MenuFlyoutItem { Text = "复制动态链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
         miCopy.Click += OnCopyLinkClick;
         menu.Items.Add(miCopy);
@@ -405,6 +494,22 @@ public sealed partial class DynamicCardControl : UserControl
         }
     }
 
+    private void OnForwardArticleTapped(object sender, TappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        var orig = Item?.Original;
+        if (orig == null) return;
+        var id = !string.IsNullOrWhiteSpace(orig.OpusId) ? orig.OpusId : orig.ArticleId;
+        if (!string.IsNullOrWhiteSpace(id)) AppShell.OpenArticle(id, orig.ArticleTitle);
+    }
+
+    private void OnForwardLiveTapped(object sender, TappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        var orig = Item?.Original;
+        if (orig != null && orig.LiveRoomId > 0) AppShell.OpenLiveRoom(orig.LiveRoomId, orig.ContentTitle);
+    }
+
     private async void OnLikeClick(object sender, RoutedEventArgs e)
     {
         var item = Item;
@@ -433,6 +538,65 @@ public sealed partial class DynamicCardControl : UserControl
         {
             item.IsLiking = false;
         }
+    }
+
+    private void OnForwardShareClick(object sender, RoutedEventArgs e)
+    {
+        var item = Item;
+        if (item == null || sender is not FrameworkElement anchor) return;
+        var menu = new MenuFlyout();
+        if (!string.IsNullOrWhiteSpace(item.Id))
+        {
+            var miRepost = new MenuFlyoutItem { Text = "站内转发动态", Icon = new FontIcon { Glyph = "\uE72D" } };
+            miRepost.Click += (_, _) => _ = ShowRepostDialogAsync(item);
+            menu.Items.Add(miRepost);
+        }
+        var miCopy = new MenuFlyoutItem { Text = "复制动态链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        miCopy.Click += OnCopyLinkClick;
+        menu.Items.Add(miCopy);
+        menu.ShowAt(anchor);
+    }
+
+    private async System.Threading.Tasks.Task ShowRepostDialogAsync(DynamicItem item)
+    {
+        try
+        {
+            if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+            if (XamlRoot == null || string.IsNullOrWhiteSpace(item.Id)) return;
+
+            var box = new TextBox
+            {
+                PlaceholderText = "说点什么吧（可选，留空将直接转发）…",
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLength = 233,
+                MinHeight = 84
+            };
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = $"转发 @{item.AuthorName} 的动态",
+                Content = box,
+                PrimaryButtonText = "立即转发",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var res = await CoreSvc.Api.RepostDynamicAsync(item.Id, box.Text.Trim());
+            if (res.ok)
+            {
+                item.ForwardCount++;
+                if (ReferenceEquals(Item, item)) RefreshActionCounts(item);
+                BiliTouch.Services.UserStateBus.Instance.PublishDynamicMutated(item.Id, repostDelta: 1, alreadyAppliedTo: item);
+                AppShell.ShowToast("已转发到你的动态");
+            }
+            else
+            {
+                AppShell.ShowToast($"转发失败：{res.err}");
+            }
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"转发失败：{ex.Message}"); }
     }
 
     private void OnCopyLinkClick(object sender, RoutedEventArgs e)

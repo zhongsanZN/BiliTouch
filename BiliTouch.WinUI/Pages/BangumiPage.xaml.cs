@@ -20,6 +20,10 @@ public sealed partial class BangumiPage : Page
         InitializeComponent();
         _seasonId = seasonId;
         _epId = epId;
+        BiliTouch.WinUI.Helpers.Touch.WinUiQuickCopyHelper.Attach(
+            DescHost,
+            () => _detail?.Evaluate?.Trim(),
+            label: "番剧简介");
         Loaded += (_, _) =>
         {
             if (_loadedOnce) return;
@@ -33,7 +37,7 @@ public sealed partial class BangumiPage : Page
         LoadingRing.IsActive = true;
         try
         {
-            var (ok, err, detail) = await CoreSvc.Api.GetBangumiDetailAsync(_seasonId);
+            var (ok, err, detail) = await CoreSvc.Api.GetBangumiDetailAsync(_seasonId, _epId);
             if (!ok || detail == null)
             {
                 AppShell.ShowToast(err ?? "加载番剧详情失败");
@@ -41,6 +45,7 @@ public sealed partial class BangumiPage : Page
             }
 
             _detail = detail;
+            _isFollowed = detail.IsFollowed;
             DetailCard.Visibility = Visibility.Visible;
             TitleText.Text = detail.Title;
             ScoreText.Text = detail.ScoreText;
@@ -49,6 +54,32 @@ public sealed partial class BangumiPage : Page
             DescText.Text = detail.Evaluate;
             WinUiImageCache.SetDecodeWidth(PosterImg, 360);
             WinUiImageCache.SetUrl(PosterImg, detail.Cover);
+            UpdateFollowButtonUi();
+
+            // 同系列多季切换
+            SeasonsRow.Children.Clear();
+            if (detail.Seasons.Count > 1)
+            {
+                SeasonsSection.Visibility = Visibility.Visible;
+                foreach (var s in detail.Seasons)
+                {
+                    var sRef = s;
+                    var isCurrent = sRef.SeasonId == detail.SeasonId;
+                    var sBtn = new Button
+                    {
+                        Content = string.IsNullOrWhiteSpace(sRef.Badge) ? sRef.SeasonTitle : $"{sRef.SeasonTitle} · {sRef.Badge}",
+                        Style = Application.Current.Resources[isCurrent ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
+                        Padding = new Thickness(14, 7, 14, 7)
+                    };
+                    if (!isCurrent)
+                        sBtn.Click += (_, _) => AppShell.OpenBangumi(sRef.SeasonId);
+                    SeasonsRow.Children.Add(sBtn);
+                }
+            }
+            else
+            {
+                SeasonsSection.Visibility = Visibility.Collapsed;
+            }
 
             if (detail.Episodes.Count > 0)
             {
@@ -71,10 +102,105 @@ public sealed partial class BangumiPage : Page
                 }
                 EpisodesRepeater.ItemsSource = buttons;
             }
+
+            // 预告 / PV / 花絮分区
+            ExtraSectionsPanel.Children.Clear();
+            if (detail.Sections.Count > 0)
+            {
+                ExtraSectionsPanel.Visibility = Visibility.Visible;
+                foreach (var sec in detail.Sections)
+                {
+                    var secBox = new StackPanel { Spacing = 8 };
+                    secBox.Children.Add(new TextBlock
+                    {
+                        Text = $"{sec.Title}（{sec.Episodes.Count}）",
+                        Style = Application.Current.Resources["BiliSectionTitleStyle"] as Style
+                    });
+                    var rep = new ItemsRepeater
+                    {
+                        Layout = new UniformGridLayout
+                        {
+                            MinItemWidth = 210,
+                            MinItemHeight = 46,
+                            MinColumnSpacing = 10,
+                            MinRowSpacing = 10,
+                            ItemsStretch = UniformGridLayoutItemsStretch.Fill
+                        }
+                    };
+                    var secBtns = new List<Button>();
+                    foreach (var ep in sec.Episodes)
+                    {
+                        var e = ep;
+                        var btn = new Button
+                        {
+                            Content = new TextBlock { Text = e.DisplayTitle, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12.5 },
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                            HorizontalContentAlignment = HorizontalAlignment.Left,
+                            Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style
+                        };
+                        btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
+                        secBtns.Add(btn);
+                    }
+                    rep.ItemsSource = secBtns;
+                    secBox.Children.Add(rep);
+                    ExtraSectionsPanel.Children.Add(secBox);
+                }
+            }
+            else
+            {
+                ExtraSectionsPanel.Visibility = Visibility.Collapsed;
+            }
         }
         finally
         {
             LoadingRing.IsActive = false;
+        }
+    }
+
+    private bool _isFollowed;
+    private bool _followBusy;
+
+    private void UpdateFollowButtonUi()
+    {
+        var isCinema = _detail?.SeasonTypeName is "电影" or "纪录片" or "电视剧" or "综艺";
+        BtnFollowBangumi.Content = _isFollowed ? (isCinema ? "✓ 已追剧" : "✓ 已追番") : (isCinema ? "+ 追剧" : "+ 追番");
+        BtnFollowBangumi.Style = Application.Current.Resources[_isFollowed ? "BiliSubtleButtonStyle" : "BiliAccentButtonStyle"] as Style;
+    }
+
+    private async void OnToggleFollowClick(object sender, RoutedEventArgs e)
+    {
+        if (_followBusy || _seasonId <= 0) return;
+        if (!CoreSvc.Session.HasLogin)
+        {
+            AppShell.ShowToast("请先登录后再追番");
+            return;
+        }
+        _followBusy = true;
+        BtnFollowBangumi.IsEnabled = false;
+        var next = !_isFollowed;
+        try
+        {
+            var res = await CoreSvc.Api.FollowBangumiAsync(_seasonId, next);
+            if (res.ok)
+            {
+                _isFollowed = next;
+                UpdateFollowButtonUi();
+                AppShell.ShowToast(next ? "追番成功" : "已取消追番");
+            }
+            else
+            {
+                AppShell.ShowToast($"操作失败：{res.err}");
+            }
+        }
+        catch (System.Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            AppShell.ShowToast($"操作失败：{ex.Message}");
+        }
+        finally
+        {
+            _followBusy = false;
+            BtnFollowBangumi.IsEnabled = true;
         }
     }
 

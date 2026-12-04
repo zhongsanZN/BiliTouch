@@ -7,6 +7,11 @@ namespace BiliTouch.Utils;
 public static class UrlParser
 {
     private static readonly Regex BvidRegex = new(@"/(BV[0-9A-Za-z]{10})", RegexOptions.Compiled);
+    private static readonly Regex AvidRegex = new(@"(?:/|^)av(\d+)(?:/|\?|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex EpRegex = new(@"(?:/|^)ep(\d+)(?:/|\?|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SeasonRegex = new(@"(?:/|^)ss(\d+)(?:/|\?|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex LiveRoomRegex = new(@"^/(?:blanc/|h5/)?(\d+)(?:/|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DynamicIdRegex = new(@"^/(\d{10,})(?:/|$)", RegexOptions.Compiled);
     private static readonly Regex UidRegex = new(@"/space/(\d+)", RegexOptions.Compiled);
     private static readonly Regex SpaceHostUidRegex = new(@"^/(\d+)(?:/|$)", RegexOptions.Compiled);
     private static readonly Regex CvRegex = new(@"/read/cv(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -79,6 +84,74 @@ public static class UrlParser
         if (!TryParseUri(urlOrUri, out var uri)) return null;
         var m = OpusRegex.Match(uri.AbsolutePath);
         return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// <summary>提取 AV 号（如 av170001 或 https://www.bilibili.com/video/av170001）。</summary>
+    public static long? ExtractAvid(string urlOrUri)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrUri)) return null;
+        var trimmed = urlOrUri.Trim();
+        var bare = AvidRegex.Match(trimmed);
+        if (bare.Success && long.TryParse(bare.Groups[1].Value, out var bareAid) && bareAid > 0)
+            return bareAid;
+        if (!TryParseUri(trimmed, out var uri)) return null;
+        var m = AvidRegex.Match(uri.AbsolutePath);
+        return m.Success && long.TryParse(m.Groups[1].Value, out var aid) && aid > 0 ? aid : null;
+    }
+
+    /// <summary>提取番剧剧集 ep 号（如 ep123456 或 /bangumi/play/ep123456）。</summary>
+    public static long? ExtractEpId(string urlOrUri)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrUri)) return null;
+        var trimmed = urlOrUri.Trim();
+        if (Regex.IsMatch(trimmed, @"^ep\d+$", RegexOptions.IgnoreCase) && long.TryParse(trimmed[2..], out var bareEp) && bareEp > 0)
+            return bareEp;
+        if (!TryParseUri(trimmed, out var uri)) return null;
+        var m = EpRegex.Match(uri.AbsolutePath);
+        return m.Success && long.TryParse(m.Groups[1].Value, out var ep) && ep > 0 ? ep : null;
+    }
+
+    /// <summary>提取番剧季 ss 号（如 ss12345 或 /bangumi/play/ss12345）。</summary>
+    public static long? ExtractSeasonId(string urlOrUri)
+    {
+        if (string.IsNullOrWhiteSpace(urlOrUri)) return null;
+        var trimmed = urlOrUri.Trim();
+        if (Regex.IsMatch(trimmed, @"^ss\d+$", RegexOptions.IgnoreCase) && long.TryParse(trimmed[2..], out var bareSs) && bareSs > 0)
+            return bareSs;
+        if (!TryParseUri(trimmed, out var uri)) return null;
+        var m = SeasonRegex.Match(uri.AbsolutePath);
+        return m.Success && long.TryParse(m.Groups[1].Value, out var ss) && ss > 0 ? ss : null;
+    }
+
+    /// <summary>提取直播间房号（live.bilibili.com/123456）。</summary>
+    public static long? ExtractLiveRoomId(string urlOrUri)
+    {
+        if (!TryParseUri(urlOrUri, out var uri)) return null;
+        if (!uri.Host.Equals("live.bilibili.com", StringComparison.OrdinalIgnoreCase)) return null;
+        var m = LiveRoomRegex.Match(uri.AbsolutePath);
+        return m.Success && long.TryParse(m.Groups[1].Value, out var room) && room > 0 ? room : null;
+    }
+
+    /// <summary>提取动态 ID（t.bilibili.com/1234567890123 或 m.bilibili.com/dynamic/1234567890123）。</summary>
+    public static string? ExtractDynamicId(string urlOrUri)
+    {
+        if (!TryParseUri(urlOrUri, out var uri)) return null;
+        if (uri.Host.Equals("t.bilibili.com", StringComparison.OrdinalIgnoreCase))
+        {
+            var m = DynamicIdRegex.Match(uri.AbsolutePath);
+            if (m.Success) return m.Groups[1].Value;
+        }
+        var m2 = Regex.Match(uri.AbsolutePath, @"^/dynamic/(\d{10,})(?:/|$)", RegexOptions.IgnoreCase);
+        return m2.Success ? m2.Groups[1].Value : null;
+    }
+
+    /// <summary>判断是否为 b23.tv / b22.top / bili2233.cn 短链。</summary>
+    public static bool IsB23ShortUrl(string urlOrUri)
+    {
+        if (!TryParseUri(urlOrUri, out var uri)) return false;
+        return uri.Host.Equals("b23.tv", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("b22.top", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("bili2233.cn", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>从 /search?... 中提取 keyword(手动解析, 不依赖 System.Web)</summary>

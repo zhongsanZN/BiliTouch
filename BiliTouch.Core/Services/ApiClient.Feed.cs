@@ -171,18 +171,22 @@ public partial class ApiClient
         }
     }
 
+    private int _webRecommendFreshIdx;
+
     private async Task<(bool ok, string? err, List<VideoItem>? items)> GetWebRecommendCoreAsync()
     {
         try
         {
-            // 现行 web 首页推荐接口(top feed), 需要 WBI 签名
+            var idx = Interlocked.Increment(ref _webRecommendFreshIdx);
+            var idxStr = idx.ToString();
+            // 现行 web 首页推荐接口(top feed), 需要 WBI 签名；每次下拉推进会话游标降低重复率
             var ps = new Dictionary<string, string>
             {
                 ["fresh_type"] = "4",
                 ["ps"] = "30",
-                ["fresh_idx"] = "1",
-                ["fresh_idx_1h"] = "1",
-                ["brush"] = "1",
+                ["fresh_idx"] = idxStr,
+                ["fresh_idx_1h"] = idxStr,
+                ["brush"] = idxStr,
                 ["web_location"] = "1430650"
             };
             var (code, msg, data) = await GetJsonAsync(
@@ -367,9 +371,9 @@ public partial class ApiClient
             var detail = new VideoDetail
             {
                 Bvid = bvid,
-                Title = GetStr(d, "title"),
+                Title = GetStr(d, "title").StripHtml(),
                 Pic = UrlUtil.Normalize(GetStr(d, "pic")),
-                Desc = GetStr(d, "desc"),
+                Desc = GetStr(d, "desc").StripHtml(),
                 DurationSec = GetInt(d, "duration")
             };
             if (d.TryGetProperty("owner", out var o))
@@ -426,7 +430,7 @@ public partial class ApiClient
                         // page 字段可能缺失(极少), 这时用数组下标 +1 兜底 —— 序号从 1 起是硬约定
                         Page = GetInt(p, "page") > 0 ? GetInt(p, "page") : detail.Pages.Count + 1,
                         Part = p.TryGetProperty("part", out var pt) && pt.ValueKind == JsonValueKind.String
-                            ? pt.GetString() ?? "" : "",
+                            ? (pt.GetString() ?? "").StripHtml() : "",
                         DurationSec = GetInt(p, "duration"),
                         VideoWidth = pw,
                         VideoHeight = ph,
@@ -909,26 +913,31 @@ public partial class ApiClient
     ///   把它们串起来当"选集"会让用户从第 307 话一路翻到花絮区去。
     /// </summary>
     public async Task<(bool ok, string? err, BangumiDetail? data)>
-        GetBangumiDetailAsync(long seasonId)
+        GetBangumiDetailAsync(long seasonId, long epId = 0)
     {
-        if (seasonId <= 0) return (false, "番剧 ID 无效", null);
+        if (seasonId <= 0 && epId <= 0) return (false, "番剧 ID 无效", null);
         try
         {
+            var query = new Dictionary<string, string>();
+            if (seasonId > 0) query["season_id"] = seasonId.ToString();
+            else query["ep_id"] = epId.ToString();
+
             // ★ payloadKey: "result" —— 这个接口把内容放在根级 result 下, 没有 data。
             //   照常取 data 会拿到 null, 而 code 是 0、message 是 success(接口完全正常)。
             var (code, msg, data) = await GetJsonAsync(
                 "https://api.bilibili.com/pgc/view/web/season",
-                new Dictionary<string, string> { ["season_id"] = seasonId.ToString() },
+                query,
                 referer: "https://www.bilibili.com/",
                 payloadKey: "result");
 
             if (code != 0 || data == null) return (false, msg ?? $"加载番剧详情失败({code})", null);
 
             var res = data.Value;
+            var resolvedSeasonId = seasonId > 0 ? seasonId : GetLong(res, "season_id");
 
             var detail = new BangumiDetail
             {
-                SeasonId = seasonId,
+                SeasonId = resolvedSeasonId,
                 Title = GetStr(res, "title").StripHtml(),
                 Cover = UrlUtil.Normalize(GetStr(res, "cover")),
                 Subtitle = GetStr(res, "subtitle").StripHtml(),
@@ -975,6 +984,9 @@ public partial class ApiClient
             if (TryObject(res, "publish") is { } pub)
                 detail.PublishDate = GetStr(pub, "pub_time_show");
 
+            if (TryObject(res, "user_status") is { } us)
+                detail.IsFollowed = GetInt(us, "follow") == 1;
+
             if (res.TryGetProperty("episodes", out var eps) && eps.ValueKind == JsonValueKind.Array)
             {
                 foreach (var ep in eps.EnumerateArray())
@@ -987,6 +999,54 @@ public partial class ApiClient
                 }
             }
 
+            // 同系列多季切换
+            if (res.TryGetProperty("seasons", out var seasons) && seasons.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var s in seasons.EnumerateArray())
+                {
+                    if (s.ValueKind != JsonValueKind.Object) continue;
+                    var sid = GetLong(s, "season_id");
+                    var stitle = GetStr(s, "season_title").StripHtml();
+                    if (string.IsNullOrEmpty(stitle)) stitle = GetStr(s, "title").StripHtml();
+                    if (sid <= 0 || string.IsNullOrEmpty(stitle)) continue;
+                    detail.Seasons.Add(new BangumiSeasonRef
+                    {
+                        SeasonId = sid,
+                        SeasonTitle = stitle,
+                        Cover = UrlUtil.Normalize(GetStr(s, "cover")),
+                        Badge = GetStr(s, "badge").StripHtml()
+                    });
+                }
+            }
+
+            // 预告 / PV / 花絮独立分区（不混入正片 Episodes）
+            if (res.TryGetProperty("section", out var sections) && sections.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var sec in sections.EnumerateArray())
+                {
+                    if (sec.ValueKind != JsonValueKind.Object) continue;
+                    var secTitle = GetStr(sec, "title").StripHtml();
+                    if (!sec.TryGetProperty("episodes", out var secEps) || secEps.ValueKind != JsonValueKind.Array) continue;
+                    var list = new List<BangumiEpisode>();
+                    foreach (var ep in secEps.EnumerateArray())
+                    {
+                        if (ep.ValueKind != JsonValueKind.Object) continue;
+                        var parsed = ParseBangumiEpisode(ep);
+                        if (parsed != null && (!string.IsNullOrEmpty(parsed.Bvid) || (parsed.EpId > 0 && parsed.Cid > 0)))
+                            list.Add(parsed);
+                    }
+                    if (list.Count > 0)
+                        detail.Sections.Add(new BangumiSection { Title = string.IsNullOrEmpty(secTitle) ? "相关花絮" : secTitle, Episodes = list });
+                }
+            }
+
+            // 登录态额外查询一次权威追番状态（/season 有时不回传 user_status）
+            if (SessionManager.Instance.HasLogin && !detail.IsFollowed)
+            {
+                var followStatus = await GetBangumiFollowStatusAsync(seasonId);
+                if (followStatus.HasValue) detail.IsFollowed = followStatus.Value;
+            }
+
             return (true, null, detail);
         }
         catch (Exception ex)
@@ -994,6 +1054,23 @@ public partial class ApiClient
             CoreHost.ReportError(ex);
             return (false, "加载番剧详情失败: " + ex.Message, null);
         }
+    }
+
+    public async Task<bool?> GetBangumiFollowStatusAsync(long seasonId)
+    {
+        if (seasonId <= 0 || !SessionManager.Instance.HasLogin) return null;
+        try
+        {
+            var (code, _, data) = await GetJsonAsync(
+                "https://api.bilibili.com/pgc/view/web/season/user/status",
+                new Dictionary<string, string> { ["season_id"] = seasonId.ToString() },
+                referer: $"https://www.bilibili.com/bangumi/play/ss{seasonId}",
+                payloadKey: "result");
+            if (code == 0 && data != null && data.Value.ValueKind == JsonValueKind.Object)
+                return GetInt(data.Value, "follow") == 1;
+        }
+        catch { }
+        return null;
     }
 
     /// <summary>
@@ -1080,6 +1157,53 @@ public partial class ApiClient
             // status: 2/13 = 已播; 0 = 预告未播
             IsAired = GetInt(ep, "status") is 2 or 13
         };
+    }
+
+    /// <summary>将旧版 AV 号解析为对应的 BV 号与标题。</summary>
+    public async Task<(bool ok, string? bvid, string? title)> ResolveAidToBvidAsync(long aid)
+    {
+        if (aid <= 0) return (false, null, null);
+        try
+        {
+            await EnsureBuvidAsync();
+            var (code, _, data) = await GetJsonAsync(
+                "https://api.bilibili.com/x/web-interface/view",
+                new Dictionary<string, string> { ["aid"] = aid.ToString() },
+                sign: false,
+                referer: $"https://www.bilibili.com/video/av{aid}");
+            if (code == 0 && data.HasValue && data.Value.ValueKind == JsonValueKind.Object)
+            {
+                var bvid = GetStr(data.Value, "bvid");
+                var title = GetStr(data.Value, "title").StripHtml();
+                if (!string.IsNullOrWhiteSpace(bvid))
+                    return (true, bvid, title);
+            }
+        }
+        catch { }
+        return (false, null, null);
+    }
+
+    /// <summary>解析 b23.tv / b22.top / bili2233.cn 短链接的最终跳转目标 URL。</summary>
+    public async Task<string?> ResolveShortUrlAsync(string shortUrl, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(shortUrl) || !BiliTouch.Utils.UrlParser.IsB23ShortUrl(shortUrl)) return null;
+        var normalized = shortUrl.Trim();
+        if (!normalized.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            normalized = "https://" + normalized.TrimStart('/');
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(6));
+            using var req = new HttpRequestMessage(HttpMethod.Get, normalized);
+            req.Headers.TryAddWithoutValidation("User-Agent", Ua);
+            using var resp = await SendThrottledAsync(req, cts.Token, completionOption: HttpCompletionOption.ResponseHeadersRead);
+            return resp?.RequestMessage?.RequestUri?.AbsoluteUri;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
 }

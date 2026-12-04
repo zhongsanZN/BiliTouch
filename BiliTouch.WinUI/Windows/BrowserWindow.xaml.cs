@@ -60,7 +60,7 @@ public sealed partial class BrowserWindow : Window
 
     private void OnOpenExternalClick(object sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrWhiteSpace(_currentUrl))
-            Process.Start(new ProcessStartInfo(_currentUrl) { UseShellExecute = true });
+        if (!string.IsNullOrWhiteSpace(_currentUrl) && !BiliTouch.Services.LinkLauncher.OpenInSystemBrowser(_currentUrl))
+            AppShell.ShowToast("不支持打开该协议链接");
     }
 }

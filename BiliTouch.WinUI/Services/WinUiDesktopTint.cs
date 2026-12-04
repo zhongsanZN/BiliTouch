@@ -20,15 +20,38 @@ public static class WinUiDesktopTint
     public const double DarkChroma = 0.10;
 
     private static Color? _cached;
+    private static int _computing;
 
     public static Color Get()
     {
         if (_cached is { } c) return c;
-        _cached = Compute();
-        return _cached.Value;
+        // 绝不在 UI 线程同步等待 WinRT BitmapDecoder；首次调用立即返回中性兜底并在后台异步采样壁纸，完成后自动刷新主题
+        if (System.Threading.Interlocked.CompareExchange(ref _computing, 1, 0) == 0)
+        {
+            _ = System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    var color = await ComputeAsync().ConfigureAwait(false);
+                    _cached = color;
+                    if (color.A > 0)
+                        CoreHost.PostToUi(WinUiThemeManager.ApplyAll);
+                }
+                catch { }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _computing, 0);
+                }
+            });
+        }
+        return Color.FromArgb(0, 0, 0, 0);
     }
 
-    public static void Invalidate() => _cached = null;
+    public static void Invalidate()
+    {
+        _cached = null;
+        _ = Get();
+    }
 
     public static Color TintedBase(double lightness, double chroma = LightChroma)
     {
@@ -57,7 +80,7 @@ public static class WinUiDesktopTint
         return (max - min) / 255.0;
     }
 
-    private static Color Compute()
+    private static async System.Threading.Tasks.Task<Color> ComputeAsync()
     {
         try
         {
@@ -67,31 +90,26 @@ public static class WinUiDesktopTint
 
             using var fs = File.OpenRead(path);
             using var ras = fs.AsRandomAccessStream();
-            // 放入线程池执行 WinRT 异步解码，避免在 UI 线程同步阻塞 GetAwaiter().GetResult() 引发启动/换壁纸掉帧
-            var (buf, ok) = Task.Run(async () =>
-            {
-                var decoder = await BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
-                var origW = decoder.PixelWidth;
-                var origH = decoder.PixelHeight;
-                if (origW == 0 || origH == 0) return (Array.Empty<byte>(), false);
+            var decoder = await BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
+            var origW = decoder.PixelWidth;
+            var origH = decoder.PixelHeight;
+            if (origW == 0 || origH == 0) return Color.FromArgb(0, 0, 0, 0);
 
-                var targetW = Math.Min(origW, (uint)SampleSize);
-                var targetH = Math.Max(1u, (uint)Math.Round(origH * (double)targetW / origW));
-                var transform = new BitmapTransform
-                {
-                    ScaledWidth = targetW,
-                    ScaledHeight = targetH,
-                    InterpolationMode = BitmapInterpolationMode.Fant
-                };
-                var data = await decoder.GetPixelDataAsync(
-                    BitmapPixelFormat.Bgra8,
-                    BitmapAlphaMode.Ignore,
-                    transform,
-                    ExifOrientationMode.IgnoreExifOrientation,
-                    ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
-                return (data.DetachPixelData(), true);
-            }).GetAwaiter().GetResult();
-            if (!ok) return Color.FromArgb(0, 0, 0, 0);
+            var targetW = Math.Min(origW, (uint)SampleSize);
+            var targetH = Math.Max(1u, (uint)Math.Round(origH * (double)targetW / origW));
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = targetW,
+                ScaledHeight = targetH,
+                InterpolationMode = BitmapInterpolationMode.Fant
+            };
+            var data = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Ignore,
+                transform,
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+            var buf = data.DetachPixelData();
 
             long r = 0, g = 0, b = 0;
             var n = 0;

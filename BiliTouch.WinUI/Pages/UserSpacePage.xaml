@@ -38,7 +38,17 @@
                             <TextBlock x:Name="LevelText" FontSize="11" FontWeight="Bold" Foreground="White" />
                         </Border>
                     </StackPanel>
-                    <TextBlock x:Name="SignText" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                    <Border x:Name="SignHost"
+                            Background="Transparent"
+                            CornerRadius="4"
+                            Padding="2,1"
+                            Margin="-2,-1"
+                            ToolTipService.ToolTip="右键或长按自动复制简介">
+                        <Border.OpacityTransition>
+                            <ScalarTransition Duration="0:0:0.16" />
+                        </Border.OpacityTransition>
+                        <TextBlock x:Name="SignText" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </Border>
                     <StackPanel Orientation="Horizontal" Spacing="18" Margin="0,2,0,0">
                         <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="Auto" Padding="0" Click="OnFollowingClick">
                             <TextBlock x:Name="FollowingText" FontSize="13" FontWeight="Bold" />
@@ -52,22 +62,23 @@
             </Grid>
         </Border>
 
-        <!-- 投稿 / 动态 下划线标签 + 全站统一 20x3 弹簧粉条 -->
+        <!-- 投稿 / 动态 / 专栏 下划线标签 + 全站统一 20x3 弹簧粉条 -->
         <Grid x:Name="TabBarHost" Grid.Row="1" Margin="24,0,24,0" HorizontalAlignment="Left">
             <StackPanel Orientation="Horizontal" Spacing="4">
                 <RadioButton x:Name="TabVideos" Content="投稿视频" Tag="0" GroupName="SpaceTabs" Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
                 <RadioButton x:Name="TabDynamics" Content="动态" Tag="1" GroupName="SpaceTabs" Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabArticles" Content="专栏" Tag="2" GroupName="SpaceTabs" Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
             </StackPanel>
             <Border x:Name="TabIndicator" Width="20" Height="3" CornerRadius="1.5"
                     Background="{StaticResource BiliAccentBrush}"
                     HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,5" IsHitTestVisible="False" />
         </Grid>
 
-        <!-- 双视图触控跟手横滑宿主 -->
+        <!-- 三视图触控跟手横滑宿主 -->
         <Grid x:Name="PanesHost" Grid.Row="2">
             <controls:VideoWallControl x:Name="VideosWall" />
-            <ScrollViewer x:Name="DynamicsScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                <StackPanel MaxWidth="780" Padding="24,8,24,96">
+            <ScrollViewer x:Name="DynamicsScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" ViewChanged="OnDynamicsScrollChanged">
+                <StackPanel MaxWidth="780" Padding="24,8,24,96" Spacing="8">
                     <ItemsRepeater x:Name="DynamicsRepeater">
                         <ItemsRepeater.Layout>
                             <StackLayout Orientation="Vertical" />
@@ -78,6 +89,21 @@
                             </DataTemplate>
                         </ItemsRepeater.ItemTemplate>
                     </ItemsRepeater>
+                    <ProgressRing x:Name="DynamicsLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
+                    <TextBlock x:Name="DynamicsEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                    <Button x:Name="BtnMoreDynamics" Content="加载更多动态" Style="{StaticResource BiliSubtleButtonStyle}"
+                            HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreDynamicsClick" />
+                </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer x:Name="ArticlesScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" ViewChanged="OnArticlesScrollChanged">
+                <StackPanel MaxWidth="820" Padding="24,8,24,96" Spacing="10">
+                    <StackPanel x:Name="ArticlesStack" Spacing="10" />
+                    <ProgressRing x:Name="ArticlesLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
+                    <TextBlock x:Name="ArticlesEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
+                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                    <Button x:Name="BtnMoreArticles" Content="加载更多专栏" Style="{StaticResource BiliSubtleButtonStyle}"
+                            HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreArticlesClick" />
                 </StackPanel>
             </ScrollViewer>
         </Grid>

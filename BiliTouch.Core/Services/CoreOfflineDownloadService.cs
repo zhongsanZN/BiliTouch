@@ -27,6 +27,7 @@ public sealed class CoreOfflineDownloadService
     private readonly Dictionary<string, CancellationTokenSource> _running = new();
     private readonly HashSet<string> _removedIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _pendingImportSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _concurrencyGate = new(2, 2);
     private readonly object _stateGate = new();
     private readonly object _saveGate = new();
     private readonly JsonSerializerOptions _json = new() { WriteIndented = true };
@@ -95,7 +96,7 @@ public sealed class CoreOfflineDownloadService
         });
     }
 
-    public OfflineEntry Enqueue(string bvid, long cid, string title, string author, string coverUrl, int qualityQn, string partTitle = "")
+    public OfflineEntry Enqueue(string bvid, long cid, string title, string author, string coverUrl, int qualityQn, string partTitle = "", int page = 1)
     {
         Load();
         var existing = Items.FirstOrDefault(x => !x.IsExternalClientCache && x.Bvid == bvid && x.Cid == cid && x.State != OfflineState.Failed);
@@ -115,6 +116,7 @@ public sealed class CoreOfflineDownloadService
             Cid = cid,
             Title = title,
             PartTitle = partTitle,
+            Page = Math.Max(1, page),
             Author = author,
             CoverUrl = coverUrl,
             Quality = qualityQn,
@@ -200,8 +202,8 @@ public sealed class CoreOfflineDownloadService
         }
         if (cts != null)
         {
-            try { cts.Cancel(); } catch { }
-            cts.Dispose();
+            // 仅发出取消信号，绝不在此 Dispose：myCts 由 RunDownloadAsync 的 finally 统一释放，彻底杜绝 ObjectDisposedException
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
         }
         entry.State = OfflineState.Paused;
         Save();
@@ -227,8 +229,7 @@ public sealed class CoreOfflineDownloadService
             }
             if (cts != null)
             {
-                try { cts.Cancel(); } catch { }
-                cts.Dispose();
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
             }
             if (deleteFile) DeleteEntryFiles(entry.FilePath);
         }
@@ -284,18 +285,33 @@ public sealed class CoreOfflineDownloadService
         CoreHost.PostToUi(() =>
         {
             if (!IsActiveRun(entry.Id, myCts)) return;
-            entry.State = OfflineState.Downloading;
+            entry.State = OfflineState.Queued;
             entry.Error = "";
             entry.Notify();
             Changed?.Invoke();
         });
 
-        using var progress = CoreSvc.DownloadProgress.Begin(entry.Title);
+        var slotAcquired = false;
         var videoTmp = entry.FilePath + ".v.part";
         var audioTmp = entry.FilePath + ".a.part";
         var muxedTmp = entry.FilePath + ".mux.mp4";
         try
         {
+            await _concurrencyGate.WaitAsync(ct);
+            slotAcquired = true;
+            ct.ThrowIfCancellationRequested();
+            if (IsRemoved(entry.Id)) { DeleteEntryFiles(entry.FilePath); return; }
+
+            CoreHost.PostToUi(() =>
+            {
+                if (!IsActiveRun(entry.Id, myCts)) return;
+                entry.State = OfflineState.Downloading;
+                entry.Error = "";
+                entry.Notify();
+                Changed?.Invoke();
+            });
+
+            using var progress = CoreSvc.DownloadProgress.Begin(entry.Title);
             Directory.CreateDirectory(Path.GetDirectoryName(entry.FilePath)!);
 
             // 本地视频导入：流式复制到缓存目录，保留原文件并实时汇报进度
@@ -432,21 +448,19 @@ public sealed class CoreOfflineDownloadService
         }
         finally
         {
-            // 仅当字典里仍是本次 myCts 时才移除并释放，避免误杀 Pause+Resume 后的新 cts
-            bool shouldDispose = false;
+            if (slotAcquired) _concurrencyGate.Release();
+            // 仅当字典里仍是本次 myCts 时才从活跃表移除；myCts 一律由本次任务结束时统一释放
             lock (_stateGate)
             {
                 if (_running.TryGetValue(entry.Id, out var cur) && ReferenceEquals(cur, myCts))
-                {
                     _running.Remove(entry.Id);
-                    shouldDispose = true;
-                }
             }
-            if (shouldDispose) myCts.Dispose();
+            try { myCts.Dispose(); } catch { }
         }
     }
 
-    private static async Task DownloadFileAsync(string url, string referer, string destPath, Action<long, long> onProgress, CancellationToken ct)
+    private static async Task DownloadFileAsync(
+        string url, string referer, string destPath, Action<long, long> onProgress, CancellationToken ct, bool allowRestartOn416 = true)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Referrer = new Uri(referer);
@@ -456,8 +470,21 @@ public sealed class CoreOfflineDownloadService
         using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (resp.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
         {
-            onProgress(existing, existing);
-            return;
+            // 仅当服务端 Content-Range 明确确认远端总长 == 本地已下长度时才视为已完成；
+            // 否则本地残片已错位/损坏，必须删掉 .part 从 0 重下，绝不能静默改名为损坏 mp4！
+            var remoteTotal = resp.Content.Headers.ContentRange?.Length;
+            if (remoteTotal.HasValue && remoteTotal.Value > 0 && existing == remoteTotal.Value)
+            {
+                onProgress(existing, existing);
+                return;
+            }
+            if (allowRestartOn416)
+            {
+                AtomicFile.TryDelete(destPath);
+                await DownloadFileAsync(url, referer, destPath, onProgress, ct, allowRestartOn416: false);
+                return;
+            }
+            throw new HttpRequestException("断点续传区间异常 (HTTP 416)");
         }
         resp.EnsureSuccessStatusCode();
 

@@ -181,6 +181,33 @@
                                        Foreground="{StaticResource BiliTextPrimaryBrush}" />
                         </Grid>
                     </Border>
+                    <Grid x:Name="ForwardPicturesPanel" Visibility="Collapsed" />
+                    <Border x:Name="ForwardArticlePanel" Visibility="Collapsed" CornerRadius="8"
+                            Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1"
+                            Padding="10,8" Tapped="OnForwardArticleTapped">
+                        <StackPanel Spacing="6">
+                            <Border HorizontalAlignment="Left" CornerRadius="4" Padding="6,2" Background="{StaticResource BiliAccentSoftFillBrush}">
+                                <TextBlock Text="专栏文章" FontSize="10.5" Foreground="{StaticResource BiliAccentTextBrush}" FontWeight="Bold" />
+                            </Border>
+                            <TextBlock x:Name="ForwardArticleTitle" FontSize="13.5" FontWeight="Bold" TextWrapping="Wrap" Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                            <Border x:Name="ForwardArticleCoverWrap" CornerRadius="6" MaxHeight="160" Visibility="Collapsed">
+                                <Image x:Name="ForwardArticleCover" Stretch="UniformToFill" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="ForwardLivePanel" Visibility="Collapsed" CornerRadius="8"
+                            Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1"
+                            Padding="10,8" Tapped="OnForwardLiveTapped">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border CornerRadius="4" Padding="6,2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center">
+                                <TextBlock Text="直播中" FontSize="10.5" Foreground="White" FontWeight="Bold" />
+                            </Border>
+                            <TextBlock x:Name="ForwardLiveTitle" FontSize="13" FontWeight="Bold" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" Foreground="{StaticResource BiliTextPrimaryBrush}" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Border>
 
@@ -203,7 +230,7 @@
                     </StackPanel>
                 </Button>
 
-                <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="36" Padding="10,0" Click="OnCopyLinkClick" ToolTipService.ToolTip="复制动态链接">
+                <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="36" Padding="10,0" Click="OnForwardShareClick" ToolTipService.ToolTip="转发或分享动态">
                     <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                         <Viewbox Width="15" Height="15" VerticalAlignment="Center">
                             <Path x:Name="ShareIconPath" Width="24" Height="24" Stretch="Uniform"

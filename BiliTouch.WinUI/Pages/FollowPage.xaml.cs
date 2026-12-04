@@ -65,6 +65,29 @@ public sealed partial class FollowPage : Page
         _cardWallMode = CoreSvc.Settings.FollowCardWall;
 
         CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() => _ = ReloadAllAsync());
+        UserStateBus.Instance.SubscribeFollow(this, static (p, ev) => { if (p._initialized) _ = p.ReloadAllAsync(); });
+        UserStateBus.Instance.SubscribeDynamicPublished(this, static (p, item) =>
+        {
+            if (p._initialized && p._selectedMid == 0)
+                p._allDynamics.Insert(0, item);
+        });
+        UserStateBus.Instance.SubscribeDynamicMutated(this, static (p, m) =>
+        {
+            foreach (var list in new[] { p._allDynamics, p._videoDynamics })
+            {
+                var target = list.FirstOrDefault(x => string.Equals(x.Id, m.DynamicId, StringComparison.Ordinal));
+                if (target != null && !ReferenceEquals(target, m.AlreadyAppliedTo))
+                {
+                    if (m.Liked.HasValue && target.IsLiked != m.Liked.Value)
+                    {
+                        target.IsLiked = m.Liked.Value;
+                        target.LikeCount = Math.Max(0, target.LikeCount + (m.Liked.Value ? 1 : -1));
+                    }
+                    if (m.CommentDelta != 0) target.CommentCount = Math.Max(0, target.CommentCount + m.CommentDelta);
+                    if (m.RepostDelta != 0) target.ForwardCount = Math.Max(0, target.ForwardCount + m.RepostDelta);
+                }
+            }
+        });
         Loaded += OnLoaded;
     }
 
@@ -125,11 +148,83 @@ public sealed partial class FollowPage : Page
         MainContentGrid.Visibility = Visibility.Visible;
 
         await LoadFollowUsersAsync();
+        _ = LoadFollowingLiveAsync();
         _allowFeedSortOnce = _selectedMid == 0;
         _allLoaded = false;
         _videoLoaded = false;
         if (_activeTab == 0) await LoadAllFeedAsync(reset: true);
         else await LoadVideoFeedAsync(reset: true);
+    }
+
+    private readonly Dictionary<long, string> _upLatestDynKey = new();
+
+    private async Task LoadFollowingLiveAsync()
+    {
+        try
+        {
+            var (ok, _, lives) = await CoreSvc.Api.GetFollowingLiveAsync();
+            FollowingLiveItems.Children.Clear();
+            if (!ok || lives == null || lives.Count == 0)
+            {
+                FollowingLiveCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            FollowingLiveHeader.Text = $"正在直播 ({lives.Count})";
+            FollowingLiveCard.Visibility = Visibility.Visible;
+            foreach (var lv in lives)
+            {
+                var item = lv;
+                var avatar = new Image { Stretch = Stretch.UniformToFill };
+                WinUiImageCache.SetDecodeWidth(avatar, 96);
+                WinUiImageCache.SetUrl(avatar, !string.IsNullOrWhiteSpace(item.AuthorFace) ? item.AuthorFace : item.Cover);
+
+                var avatarRing = new Border
+                {
+                    Width = 42,
+                    Height = 42,
+                    CornerRadius = new CornerRadius(21),
+                    BorderThickness = new Thickness(2),
+                    BorderBrush = Application.Current.Resources["BiliAccentBrush"] as Brush,
+                    Background = Application.Current.Resources["BiliPlaceholderBrush"] as Brush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Child = avatar
+                };
+
+                var col = new StackPanel { Width = 96, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
+                col.Children.Add(avatarRing);
+                col.Children.Add(new TextBlock
+                {
+                    Text = item.Author,
+                    FontSize = 12,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+                col.Children.Add(new TextBlock
+                {
+                    Text = item.Title,
+                    FontSize = 10.5,
+                    Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+
+                var chip = new Border
+                {
+                    Padding = new Thickness(8, 6, 8, 6),
+                    CornerRadius = new CornerRadius(10),
+                    Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush,
+                    Child = col
+                };
+                ToolTipService.SetToolTip(chip, $"{item.Author}：{item.Title}");
+                chip.Tapped += (_, _) =>
+                {
+                    if (item.RoomId > 0) AppShell.OpenLiveRoom(item.RoomId, item.Title);
+                };
+                FollowingLiveItems.Children.Add(chip);
+            }
+        }
+        catch { FollowingLiveCard.Visibility = Visibility.Collapsed; }
     }
 
     private async Task LoadFollowUsersAsync()
@@ -139,8 +234,23 @@ public sealed partial class FollowPage : Page
 
         if (long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) && myMid > 0)
         {
-            var (ok, _, list) = await CoreSvc.Api.GetFollowingsAsync(myMid, 1, 50);
-            if (ok && list != null) _allUps.AddRange(list);
+            // 分页拉取全部关注 UP（突破原先只拉第 1 页 50 位的限制，上限 20 页 = 1000 位）
+            var seenMids = new HashSet<long>();
+            for (var page = 1; page <= 20; page++)
+            {
+                var (ok, _, list) = await CoreSvc.Api.GetFollowingsAsync(myMid, page, 50);
+                if (!ok || list == null || list.Count == 0) break;
+                var added = 0;
+                foreach (var u in list)
+                {
+                    if (u.Mid > 0 && seenMids.Add(u.Mid))
+                    {
+                        _allUps.Add(u);
+                        added++;
+                    }
+                }
+                if (list.Count < 50 || added == 0) break;
+            }
 
             var unread = await CoreSvc.Api.GetDynamicUnreadAuthorsAsync();
             foreach (var u in _allUps)
@@ -303,10 +413,15 @@ public sealed partial class FollowPage : Page
 
     private void SelectUp(FollowUser u)
     {
-        // 点击未读 UP 只原地消除红点并加载该 UP 的动态，绝不立刻触发左栏刷新重排（避免刚点中的条目瞬间跳走）
+        // 点击未读 UP 原地消除红点并持久化至 DynamicSeenStore，刷新后不再复燃
         _allowFeedSortOnce = false;
         _selectedMid = u.Mid;
         if (u.NewCount > 0) u.NewCount = 0;
+        if (u.Mid > 0 && _upLatestDynKey.TryGetValue(u.Mid, out var latestKey) && !string.IsNullOrEmpty(latestKey))
+        {
+            DynamicSeenStore.Set(u.Mid, latestKey);
+            DynamicSeenStore.Flush();
+        }
         RebuildTabletStrip();
         _allLoaded = false;
         _videoLoaded = false;
@@ -351,15 +466,45 @@ public sealed partial class FollowPage : Page
                 return;
             }
             var tsChanged = false;
+            var baselineAdded = false;
             foreach (var d in list)
             {
                 _allDynamics.Add(d);
-                if (d.AuthorMid > 0 && d.PubTs > 0 && (!_upLatestTs.TryGetValue(d.AuthorMid, out var prev) || d.PubTs > prev))
+                if (d.AuthorMid > 0)
                 {
-                    _upLatestTs[d.AuthorMid] = d.PubTs;
-                    tsChanged = true;
+                    var key = !string.IsNullOrEmpty(d.Video?.Bvid) ? d.Video.Bvid : d.Id;
+                    if (!string.IsNullOrEmpty(key) && !_upLatestDynKey.ContainsKey(d.AuthorMid))
+                    {
+                        _upLatestDynKey[d.AuthorMid] = key;
+                        if (targetMid == 0)
+                        {
+                            if (!DynamicSeenStore.TryGet(d.AuthorMid, out var seen))
+                            {
+                                // 首次建立本地基准，避免首次启动满屏红点
+                                DynamicSeenStore.Set(d.AuthorMid, key);
+                                baselineAdded = true;
+                            }
+                            else
+                            {
+                                var up = _allUps.FirstOrDefault(x => x.Mid == d.AuthorMid);
+                                if (up != null)
+                                    up.NewCount = string.Equals(seen, key, StringComparison.Ordinal) ? 0 : Math.Max(1, up.NewCount);
+                            }
+                        }
+                        else if (targetMid == d.AuthorMid)
+                        {
+                            DynamicSeenStore.Set(d.AuthorMid, key);
+                            baselineAdded = true;
+                        }
+                    }
+                    if (d.PubTs > 0 && (!_upLatestTs.TryGetValue(d.AuthorMid, out var prev) || d.PubTs > prev))
+                    {
+                        _upLatestTs[d.AuthorMid] = d.PubTs;
+                        tsChanged = true;
+                    }
                 }
             }
+            if (baselineAdded) DynamicSeenStore.Flush();
             if (reset && targetMid == 0 && _allowFeedSortOnce)
             {
                 _allowFeedSortOnce = false;
@@ -585,7 +730,13 @@ public sealed partial class FollowPage : Page
     private void OnSortOrderClick(object sender, RoutedEventArgs e) { CoreSvc.Settings.SetFollowSortMode(FollowSortMode.FollowOrder); ApplyUpSortAndFilter(); }
     private void OnMarkAllReadClick(object sender, RoutedEventArgs e)
     {
-        foreach (var u in _allUps) u.NewCount = 0;
+        foreach (var u in _allUps)
+        {
+            u.NewCount = 0;
+            if (u.Mid > 0 && _upLatestDynKey.TryGetValue(u.Mid, out var key) && !string.IsNullOrEmpty(key))
+                DynamicSeenStore.Set(u.Mid, key);
+        }
+        DynamicSeenStore.Flush();
         ApplyUpSortAndFilter();
         AppShell.ShowToast("已全部标记为已读");
     }

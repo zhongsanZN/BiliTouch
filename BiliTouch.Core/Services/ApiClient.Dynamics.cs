@@ -10,6 +10,13 @@ public partial class ApiClient
     public Task<(bool ok, string? err)> SubscribeSeasonAsync(long seasonId) =>
         PostFormAsync("https://api.bilibili.com/x/v3/fav/season/fav", new() { ["season_id"] = seasonId.ToString(), ["platform"] = "web", ["switch"] = "1" });
 
+    /// <summary>PGC 番剧 / 剧集追番或取消追番。</summary>
+    public Task<(bool ok, string? err)> FollowBangumiAsync(long seasonId, bool follow) =>
+        PostFormAsync(
+            follow ? "https://api.bilibili.com/pgc/web/follow/add" : "https://api.bilibili.com/pgc/web/follow/del",
+            new() { ["season_id"] = seasonId.ToString() },
+            referer: $"https://www.bilibili.com/bangumi/play/ss{seasonId}");
+
     public async Task<HashSet<long>> GetDynamicUnreadAuthorsAsync()
     {
         var state = await GetDynamicUnreadStateAsync();

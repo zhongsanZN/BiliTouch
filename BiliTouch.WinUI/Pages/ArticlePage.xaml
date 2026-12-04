@@ -5,7 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="ArticleScroller" VerticalScrollBarVisibility="Auto">
         <StackPanel MaxWidth="840" HorizontalAlignment="Stretch" Padding="32,8,32,96" Spacing="14">
             <ProgressRing x:Name="LoadingRing" Width="30" Height="30" HorizontalAlignment="Center" IsActive="True" />
 
@@ -17,11 +17,12 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Border Width="40" Height="40" CornerRadius="20" Background="{StaticResource BiliPlaceholderBrush}">
+                <Border Width="40" Height="40" CornerRadius="20" Background="{StaticResource BiliPlaceholderBrush}"
+                        Tapped="OnAuthorTapped" ToolTipService.ToolTip="进入作者主页">
                     <Image x:Name="AuthorAvatar" Stretch="UniformToFill" />
                 </Border>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock x:Name="AuthorName" FontSize="14.5" FontWeight="Bold" />
+                    <TextBlock x:Name="AuthorName" FontSize="14.5" FontWeight="Bold" Tapped="OnAuthorTapped" />
                     <TextBlock x:Name="MetaText" FontSize="12" Foreground="{StaticResource BiliTextTertiaryBrush}" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -33,6 +34,45 @@
             <Image x:Name="BannerImg" MaxHeight="360" Stretch="Uniform" Visibility="Collapsed" />
 
             <StackPanel x:Name="BlocksStack" Spacing="12" />
+
+            <!-- 专栏评论区（1:1 补齐 v0.3 评论列表、热门/时间排序、分页、发表与回复） -->
+            <Border x:Name="CommentsDivider" Height="1" Background="{StaticResource BiliDividerBrush}" Margin="0,14,0,4" Visibility="Collapsed" />
+            <StackPanel x:Name="CommentsSection" Visibility="Collapsed" Spacing="10">
+                <Grid>
+                    <TextBlock x:Name="CommentHeader" Text="评论" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                        <Button x:Name="SortHotBtn" Content="热门" Padding="10,4" FontSize="12" CornerRadius="6" BorderThickness="0" Click="OnSortHotClick" />
+                        <Button x:Name="SortTimeBtn" Content="最新" Padding="10,4" FontSize="12" CornerRadius="6" BorderThickness="0" Click="OnSortTimeClick" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- 评论输入框 -->
+                <StackPanel Spacing="6">
+                    <Grid x:Name="ReplyTargetBar" Visibility="Collapsed" Padding="10,5" CornerRadius="6"
+                          Background="{StaticResource BiliControlFillDefaultBrush}">
+                        <TextBlock x:Name="ReplyTargetText" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                        <Button Content="取消回复" HorizontalAlignment="Right" Padding="8,2" FontSize="11.5"
+                                Style="{StaticResource BiliLinkButtonStyle}" Click="OnCancelReplyClick" />
+                    </Grid>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="ReplyBox" PlaceholderText="发表友善评论… (Ctrl+Enter 发送)"
+                                 AcceptsReturn="False" MaxLength="500" KeyDown="OnReplyKeyDown" />
+                        <Button x:Name="BtnSendComment" Grid.Column="1" Content="发送"
+                                Style="{StaticResource BiliAccentButtonStyle}" Click="OnSendCommentClick" />
+                    </Grid>
+                </StackPanel>
+
+                <ProgressRing x:Name="CommentsLoadingRing" Width="24" Height="24" HorizontalAlignment="Center" IsActive="False" />
+                <TextBlock x:Name="CommentsStatusText" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}"
+                           HorizontalAlignment="Center" Visibility="Collapsed" />
+                <StackPanel x:Name="CommentsStack" />
+                <Button x:Name="BtnLoadMoreComments" Content="加载更多评论" Style="{StaticResource BiliSubtleButtonStyle}"
+                        HorizontalAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed" Click="OnLoadMoreCommentsClick" />
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </Page>

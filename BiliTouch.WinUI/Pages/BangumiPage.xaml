@@ -30,13 +30,34 @@
                             <TextBlock x:Name="MetaText" FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                         <TextBlock x:Name="RenewalText" FontSize="12.5" Foreground="{StaticResource BiliTextTertiaryBrush}" />
-                        <TextBlock x:Name="DescText" FontSize="13" LineHeight="20" TextWrapping="Wrap" MaxLines="5" Foreground="{StaticResource BiliTextSecondaryBrush}" />
-                        <Button x:Name="BtnPlayFirst" Content="立即播放第 1 话" Style="{StaticResource BiliAccentButtonStyle}" HorizontalAlignment="Left" Margin="0,6,0,0" Click="OnPlayFirstClick" />
+                        <Border x:Name="DescHost"
+                                Background="Transparent"
+                                CornerRadius="6"
+                                Padding="2,2"
+                                Margin="-2,-2"
+                                ToolTipService.ToolTip="右键或长按自动复制简介">
+                            <Border.OpacityTransition>
+                                <ScalarTransition Duration="0:0:0.16" />
+                            </Border.OpacityTransition>
+                            <TextBlock x:Name="DescText" FontSize="13" LineHeight="20" TextWrapping="Wrap" MaxLines="5" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                        </Border>
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
+                            <Button x:Name="BtnPlayFirst" Content="立即播放第 1 话" Style="{StaticResource BiliAccentButtonStyle}" Click="OnPlayFirstClick" />
+                            <Button x:Name="BtnFollowBangumi" Content="+ 追番" Style="{StaticResource BiliSubtleButtonStyle}" Click="OnToggleFollowClick" />
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- 选集列表 -->
+            <!-- 同系列多季切换 -->
+            <StackPanel x:Name="SeasonsSection" Visibility="Collapsed" Spacing="8">
+                <TextBlock Text="系列分季" Style="{StaticResource BiliSectionTitleStyle}" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="SeasonsRow" Orientation="Horizontal" Spacing="8" />
+                </ScrollViewer>
+            </StackPanel>
+
+            <!-- 正片选集列表 -->
             <StackPanel x:Name="EpisodesSection" Visibility="Collapsed" Spacing="10">
                 <TextBlock x:Name="EpisodesHeader" Text="正片选集" Style="{StaticResource BiliSectionTitleStyle}" />
                 <ItemsRepeater x:Name="EpisodesRepeater">
@@ -45,6 +66,9 @@
                     </ItemsRepeater.Layout>
                 </ItemsRepeater>
             </StackPanel>
+
+            <!-- 预告 / PV / 花絮分区 -->
+            <StackPanel x:Name="ExtraSectionsPanel" Visibility="Collapsed" Spacing="14" />
         </StackPanel>
     </ScrollViewer>
 </Page>

@@ -23,7 +23,7 @@ public partial class ApiClient
    ? c0
    : (data.Value.TryGetProperty("total",out var total) && total.ValueKind==JsonValueKind.Object && total.TryGetProperty("cursor",out var c1) && c1.ValueKind==JsonValueKind.Object ? c1 : default);
   var ended=cursor.ValueKind==JsonValueKind.Object && cursor.TryGetProperty("is_end",out var end) && (end.ValueKind==JsonValueKind.True || end.ToString()=="1");
-  return(true,null,items,!ended && items.Count>=30);
+  return(true,null,items,!ended && items.Count>0);
  }
  internal static List<MessageNotification> ParseMessageNotifications(JsonElement data,string kind)
  {

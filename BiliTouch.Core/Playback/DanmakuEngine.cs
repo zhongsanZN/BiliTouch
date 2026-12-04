@@ -209,24 +209,29 @@ public sealed class DanmakuEngine
         }
         _lastMediaTime = mediaTimeSeconds;
 
-        // 1. 发射时间轴内到达当前时刻的弹幕（每帧上限 16 条防止瞬时爆帧）
+        // 1. 发射时间轴内到达当前时刻的弹幕（每帧上限 16 条防止瞬时爆帧；超出的留在队列中下一帧继续发射，不丢弃）
         if (isPlaying)
         {
             var spawnedThisFrame = 0;
             while (_nextTimelineIndex < _timeline.Count && _timeline[_nextTimelineIndex].Time <= mediaTimeSeconds)
             {
-                var dm = _timeline[_nextTimelineIndex++];
-                if (mediaTimeSeconds - dm.Time > 1.2) continue;
+                var dm = _timeline[_nextTimelineIndex];
+                if (mediaTimeSeconds - dm.Time > 1.2)
+                {
+                    _nextTimelineIndex++;
+                    continue;
+                }
+                if (spawnedThisFrame >= 16 || _active.Count >= MaxActiveItems)
+                    break;
+
+                _nextTimelineIndex++;
                 if (!PassesFilter(dm)) continue;
                 if (SmartFilter && ShouldSmartThrottle(dm.Text, dm.Time)) continue;
 
                 var effDm = Colorful ? dm : new RawDanmaku(dm.Time, dm.Text, dm.Mode, 0xFFFFFFu);
-                if (_active.Count < MaxActiveItems && spawnedThisFrame < 16)
+                if (TrySpawn(effDm, dm.Time, viewportWidth, viewportHeight, isLive: false, isSelf: false))
                 {
-                    if (TrySpawn(effDm, dm.Time, viewportWidth, viewportHeight, isLive: false, isSelf: false))
-                    {
-                        spawnedThisFrame++;
-                    }
+                    spawnedThisFrame++;
                 }
             }
         }

@@ -275,6 +275,11 @@ public sealed partial class DynamicDetailPage : Page
                     var idx = Math.Max(0, urls.IndexOf(pic.Url));
                     ShowInlineImage(urls, idx, string.IsNullOrEmpty(c.UserName) ? "评论图片" : $"{c.UserName} 的图片");
                 };
+                ctrl.Deleted += deleted =>
+                {
+                    CommentsStack.Children.Remove(ctrl);
+                    _seenRpids.Remove(deleted.Rpid);
+                };
                 CommentsStack.Children.Add(ctrl);
             }
 

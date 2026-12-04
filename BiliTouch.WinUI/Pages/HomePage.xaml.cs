@@ -198,7 +198,7 @@ public sealed partial class HomePage : Page
             ? new SolidColorBrush(Microsoft.UI.Colors.Transparent)
             : Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
 
-        var puzzleSize = WinUiThemeManager.IsStarParty ? 42.0 : 20.0;
+        var puzzleSize = WinUiThemeManager.UsesLargePuzzleArt ? 42.0 : 20.0;
         PartitionIcon.Width = puzzleSize;
         PartitionIcon.Height = puzzleSize;
         PartitionIcon.Refresh();
@@ -458,11 +458,17 @@ public sealed partial class HomePage : Page
         RankingWall.SetItems(items);
     }
 
+    private bool _liveHasMore = true;
+    private int _liveGen;
+
     private async Task LoadLiveAsync(bool reset)
     {
+        if (!reset && !_liveHasMore) return;
+        var myGen = reset ? ++_liveGen : _liveGen;
         if (reset)
         {
             _livePage = 1;
+            _liveHasMore = true;
             LiveWall.ShowLoading("加载中…");
         }
         else
@@ -471,12 +477,15 @@ public sealed partial class HomePage : Page
         }
 
         var (ok, err, items) = await CoreSvc.Api.GetLiveListAsync(_livePage);
+        if (myGen != _liveGen) return;
         LiveWall.SetLoadingMore(false);
 
         if (!ok || items == null || items.Count == 0)
         {
             if (reset)
                 LiveWall.ShowErrorBanner(err ?? "直播列表加载失败", "重试", false, () => _ = LoadLiveAsync(reset: true));
+            else
+                _liveHasMore = false;
             return;
         }
 
@@ -1071,24 +1080,23 @@ public sealed partial class HomePage : Page
         RebuildSearchHistoryChips();
     }
 
-    private void SubmitSearchText(string? raw)
+    private void SubmitSearchText(string? raw) => _ = SubmitSearchTextAsync(raw);
+
+    private async Task SubmitSearchTextAsync(string? raw)
     {
         var text = (raw ?? "").Trim();
         CloseSearchOverlay();
         if (string.IsNullOrEmpty(text)) return;
 
-        if (File.Exists(text))
+        try
         {
-            AppShell.OpenLocalVideo(text, Path.GetFileName(text));
-            return;
+            if (await BiliLinkRouter.TryOpenAsync(text))
+            {
+                CoreSvc.SearchHistory.Add(text);
+                return;
+            }
         }
-
-        var bvid = UrlParser.ExtractBvid(text);
-        if (!string.IsNullOrEmpty(bvid))
-        {
-            AppShell.OpenBvid(bvid);
-            return;
-        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
 
         CoreSvc.SearchHistory.Add(text);
         SearchKeywordBox.Text = text;

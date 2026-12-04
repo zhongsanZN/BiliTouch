@@ -327,15 +327,19 @@ public sealed partial class VideoCardControl : UserControl
             var miCache = new MenuFlyoutItem { Text = "缓存视频", Icon = new FontIcon { Glyph = "\uE896" } };
             miCache.Click += async (_, _) =>
             {
-                var (ok, err, detail) = await CoreSvc.Api.GetVideoAsync(item.Bvid);
-                if (!ok || detail == null || detail.Cid <= 0)
+                try
                 {
-                    AppShell.ShowToast($"缓存失败：{err ?? "无法解析分 P"}");
-                    return;
+                    var (ok, err, detail) = await CoreSvc.Api.GetVideoAsync(item.Bvid);
+                    if (!ok || detail == null || detail.Cid <= 0)
+                    {
+                        AppShell.ShowToast($"缓存失败：{err ?? "无法解析分 P"}");
+                        return;
+                    }
+                    CoreOfflineDownloadService.Instance.Enqueue(
+                        item.Bvid, detail.Cid, detail.Title, detail.Owner, detail.Pic, CoreSvc.Settings.PreferredQualityQn);
+                    AppShell.ShowToast($"已加入离线缓存：{detail.Title}");
                 }
-                CoreOfflineDownloadService.Instance.Enqueue(
-                    item.Bvid, detail.Cid, detail.Title, detail.Owner, detail.Pic, CoreSvc.Settings.PreferredQualityQn);
-                AppShell.ShowToast($"已加入离线缓存：{detail.Title}");
+                catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"缓存失败：{ex.Message}"); }
             };
             flyout.Items.Add(miCache);
 
@@ -344,16 +348,21 @@ public sealed partial class VideoCardControl : UserControl
             var miLater = new MenuFlyoutItem { Text = "加入稍后再看", Icon = new FontIcon { Glyph = "\uE7C1" } };
             miLater.Click += async (_, _) =>
             {
-                if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
-                var aid = item.Aid;
-                if (aid <= 0 && !string.IsNullOrWhiteSpace(item.Bvid))
+                try
                 {
-                    var det = await CoreSvc.Api.GetVideoAsync(item.Bvid);
-                    if (det.ok && det.data != null) aid = det.data.Aid;
+                    if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+                    var aid = item.Aid;
+                    if (aid <= 0 && !string.IsNullOrWhiteSpace(item.Bvid))
+                    {
+                        var det = await CoreSvc.Api.GetVideoAsync(item.Bvid);
+                        if (det.ok && det.data != null) aid = det.data.Aid;
+                    }
+                    if (aid <= 0) { AppShell.ShowToast("无法获取稿件 avid"); return; }
+                    var res = await CoreSvc.Api.AddWatchLaterAsync(aid);
+                    if (res.ok) UserStateBus.Instance.PublishWatchLater(aid, item.Bvid, added: true);
+                    AppShell.ShowToast(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
                 }
-                if (aid <= 0) { AppShell.ShowToast("无法获取稿件 avid"); return; }
-                var res = await CoreSvc.Api.AddWatchLaterAsync(aid);
-                AppShell.ShowToast(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
+                catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"操作失败：{ex.Message}"); }
             };
             flyout.Items.Add(miLater);
         }

@@ -83,6 +83,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     }
 
     private readonly object _d3dLock = new();
+    private readonly object _mpvLock = new();
     private readonly object _resizeLock = new();
     private readonly object _signalLock = new();
     private readonly AutoResetEvent _renderSignal = new(false);
@@ -91,6 +92,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private SwapChainPanel? _panel;
     private DispatcherQueue? _uiQueue;
+    private IntPtr _hostHwnd;
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
     private IDXGISwapChain1? _swapChain;
@@ -105,6 +107,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private Thread? _eventThread;
     private int _disposedFlag;
     private bool _disposed => Volatile.Read(ref _disposedFlag) != 0;
+    private volatile bool _deviceLost;
+    private volatile int _targetDanmakuHz = 60;
     private volatile bool _resizePending;
     private volatile bool _forceMpvRedraw;
     private volatile bool _hasVideoFrame;
@@ -169,7 +173,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public int Volume { get; private set; } = 100;
     public bool IsMuted { get; private set; }
     public double PlaybackRate { get; private set; } = 1.0;
-    public bool IsInitialized => _mpv != IntPtr.Zero && _renderCtx != IntPtr.Zero && !_disposed;
+    public bool IsInitialized => _mpv != IntPtr.Zero && _renderCtx != IntPtr.Zero && !_disposed && !_deviceLost;
+    public int VideoRotation { get; private set; }
+    public bool IsVideoOutputEnabled { get; private set; } = true;
     public long PresentedFrames => Interlocked.Read(ref _presentedFrames);
     public string GpuAdapterName => _gpuAdapterName;
     public uint GpuVendorId => _gpuVendorId;
@@ -194,11 +200,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public event Action? EndReached;
     public event Action? FirstFramePresented;
 
-    public void AttachPanel(SwapChainPanel panel, DispatcherQueue uiQueue, float monitorDpiScale = 0f)
+    public void AttachPanel(SwapChainPanel panel, DispatcherQueue uiQueue, float monitorDpiScale = 0f, IntPtr hostHwnd = default)
     {
         if (IsInitialized || _disposed) return;
         _panel = panel;
         _uiQueue = uiQueue;
+        if (hostHwnd != IntPtr.Zero) _hostHwnd = hostHwnd;
 
         LibMpvNative.EnsureResolverRegistered();
 
@@ -213,6 +220,27 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             DisposeNativeResources();
             throw;
         }
+    }
+
+    public void SetHostWindowHandle(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || _hostHwnd == hwnd) return;
+        _hostHwnd = hwnd;
+        RefreshDisplayMetrics();
+    }
+
+    public void RefreshDisplayMetrics()
+    {
+        if (!IsInitialized) return;
+        var nextHz = QueryTargetDanmakuHz(_hostHwnd);
+        _targetDanmakuHz = nextHz;
+        var nextInfo = WinUiDisplayColorHelper.QueryDisplayForWindow(_hostHwnd);
+        var changed = !string.Equals(nextInfo.DeviceName, _displayInfo.DeviceName, StringComparison.OrdinalIgnoreCase)
+            || nextInfo.IsHdrActive != _displayInfo.IsHdrActive
+            || MathF.Abs(nextInfo.MaxLuminance - _displayInfo.MaxLuminance) > 5f
+            || !string.Equals(nextInfo.DefaultIccPath, _displayInfo.DefaultIccPath, StringComparison.OrdinalIgnoreCase);
+        if (changed)
+            ApplyColorAndHdrSettings(CoreSvc.Settings, allowSwapChainSwitch: true);
     }
 
     private void AttachPanelCore(SwapChainPanel panel, float monitorDpiScale)
@@ -232,6 +260,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         {
             var settings = CoreSvc.Settings;
             var wantedAdapter = settings.DecoderAdapterId;
+            if (string.IsNullOrWhiteSpace(wantedAdapter) || string.Equals(wantedAdapter, "auto", StringComparison.OrdinalIgnoreCase))
+                wantedAdapter = settings.UiAdapterId;
             if (!string.IsNullOrWhiteSpace(wantedAdapter) && !string.Equals(wantedAdapter, "auto", StringComparison.OrdinalIgnoreCase))
             {
                 using var enumFactory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
@@ -300,8 +330,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             mt?.SetMultithreadProtected(true);
         }
 
-        // 2. 探测当前显示器 HDR / 峰值亮度 / 默认 ICC，并创建对应的 DXGI SwapChain（HDR 16-bit Float scRGB 或 SDR 8-bit BGRA）
-        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow();
+        // 2. 探测当前窗口所在显示器 HDR / 峰值亮度 / 默认 ICC，并创建对应的 DXGI SwapChain（HDR 16-bit Float scRGB 或 SDR 8-bit BGRA）
+        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow(_hostHwnd);
+        _targetDanmakuHz = QueryTargetDanmakuHz(_hostHwnd);
         var wantHdr = ShouldUseHdrSurface(CoreSvc.Settings.HdrOutputMode, _displayInfo);
         _desiredHdrSurface = wantHdr;
         CreateSwapChainForFormatLocked(initW, initH, wantHdr);
@@ -344,7 +375,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         SetOpt("network-timeout", "20");
         // 开启 FFmpeg HTTP 短暂断网/丢包透明重连（尤其是 HTTP-FLV 直播长连接，避免偶发丢包直接 EOF 停播）
         SetOpt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
-        SetOpt("tls-verify", "no");
+        // Windows libmpv 通过系统 Schannel 信任库校验证书，开启 TLS 验证杜绝 MITM 劫持风险
+        SetOpt("tls-verify", "yes");
 
         var initRc = LibMpvNative.mpv_initialize(_mpv);
         if (initRc < 0)
@@ -458,90 +490,93 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public Task OpenAsync(MediaSourceRequest request, CancellationToken ct = default)
     {
-        if (!IsInitialized)
-            throw new InvalidOperationException("MpvSwapChainEngine 尚未绑定 SwapChainPanel");
-
-        LibMpvNative.Command(_mpv, "change-list", "http-header-fields", "clr", "");
-        if (request.VideoUri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        lock (_mpvLock)
         {
-            if (!string.IsNullOrWhiteSpace(request.Referer))
-                LibMpvNative.Command(_mpv, "change-list", "http-header-fields", "append", $"Referer: {request.Referer}");
-            if (!string.IsNullOrWhiteSpace(request.UserAgent))
-                LibMpvNative.mpv_set_property_string(_mpv, "user-agent", request.UserAgent);
-        }
+            if (!IsInitialized)
+                throw new InvalidOperationException("MpvSwapChainEngine 尚未绑定 SwapChainPanel");
 
-        // B 站 DASH 音视频分离：libmpv 中不存在可写属性 "audio-file"（此前返回 -8 导致全程无声），
-        // 必须通过 change-list audio-files clr/append 按完整单条参数写入（避免 URL 中分号/逗号被路径列表截断）！
-        _pendingAudioUri = string.IsNullOrWhiteSpace(request.AudioUri) ? null : request.AudioUri;
-        Interlocked.Exchange(ref _audioFallbackTried, 0);
-        LibMpvNative.Command(_mpv, "change-list", "audio-files", "clr", "");
-        if (!string.IsNullOrWhiteSpace(request.AudioUri))
-        {
-            var audioRc = LibMpvNative.Command(_mpv, "change-list", "audio-files", "append", request.AudioUri);
-            if (audioRc < 0)
+            LibMpvNative.Command(_mpv, "change-list", "http-header-fields", "clr", "");
+            if (request.VideoUri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             {
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-files", request.AudioUri);
+                if (!string.IsNullOrWhiteSpace(request.Referer))
+                    LibMpvNative.Command(_mpv, "change-list", "http-header-fields", "append", $"Referer: {request.Referer}");
+                if (!string.IsNullOrWhiteSpace(request.UserAgent))
+                    LibMpvNative.mpv_set_property_string(_mpv, "user-agent", request.UserAgent);
             }
-        }
-        LibMpvNative.mpv_set_property_string(_mpv, "aid", "auto");
 
-        SetVolume(request.InitialVolume);
-        SetMuted(request.InitialMuted);
-        SetRate(request.InitialRate);
-
-        if (request.StartPositionSeconds > 0.5)
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "start", request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-        }
-        else
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
-        }
-
-        if (request.IsLive)
-        {
-            LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "12");
-            LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", "8");
-            LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", "6");
-            LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=3");
-        }
-        else
-        {
-            var vodCacheSecs = CoreSvc.Settings.AutoBufferPolicy
-                ? 20
-                : Math.Clamp((int)Math.Ceiling(CoreSvc.Settings.NetworkCachingMs / 100.0), 4, 40);
-            var cacheStr = vodCacheSecs.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "20");
-            LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", cacheStr);
-            LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", cacheStr);
-            LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
-        }
-
-        _hasVideoFrame = false;
-        _fileLoaded = false;
-        _eofReached = false;
-        Interlocked.Exchange(ref _eofNotified, 0);
-        _videoWidth = 0;
-        _videoHeight = 0;
-        _sourceVideoWidth = 0;
-        _sourceVideoHeight = 0;
-        Interlocked.Exchange(ref _firstFrameNotified, 0);
-        LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
-        UpdateState(PlaybackState.Opening);
-
-        var rc = LibMpvNative.Command(_mpv, "loadfile", request.VideoUri, "replace");
-        if (rc < 0)
-        {
-            var err = $"loadfile 失败: {LibMpvNative.ErrorString(rc)}";
-            UpdateState(PlaybackState.Error);
-            PostEvent(() => ErrorOccurred?.Invoke(err));
-        }
-
-        if (request.ExternalSubtitles != null)
-        {
-            foreach (var sub in request.ExternalSubtitles)
+            // B 站 DASH 音视频分离：libmpv 中不存在可写属性 "audio-file"（此前返回 -8 导致全程无声），
+            // 必须通过 change-list audio-files clr/append 按完整单条参数写入（避免 URL 中分号/逗号被路径列表截断）！
+            _pendingAudioUri = string.IsNullOrWhiteSpace(request.AudioUri) ? null : request.AudioUri;
+            Interlocked.Exchange(ref _audioFallbackTried, 0);
+            LibMpvNative.Command(_mpv, "change-list", "audio-files", "clr", "");
+            if (!string.IsNullOrWhiteSpace(request.AudioUri))
             {
-                if (!string.IsNullOrWhiteSpace(sub)) AddSubtitleTrack(sub);
+                var audioRc = LibMpvNative.Command(_mpv, "change-list", "audio-files", "append", request.AudioUri);
+                if (audioRc < 0)
+                {
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-files", request.AudioUri);
+                }
+            }
+            LibMpvNative.mpv_set_property_string(_mpv, "aid", "auto");
+
+            SetVolumeLocked(request.InitialVolume);
+            SetMutedLocked(request.InitialMuted);
+            SetRateLocked(request.InitialRate);
+
+            if (request.StartPositionSeconds > 0.5)
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "start", request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
+            }
+
+            if (request.IsLive)
+            {
+                LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "12");
+                LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", "8");
+                LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", "6");
+                LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=3");
+            }
+            else
+            {
+                var vodCacheSecs = CoreSvc.Settings.AutoBufferPolicy
+                    ? 20
+                    : Math.Clamp((int)Math.Ceiling(CoreSvc.Settings.NetworkCachingMs / 100.0), 4, 40);
+                var cacheStr = vodCacheSecs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "20");
+                LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", cacheStr);
+                LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", cacheStr);
+                LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
+            }
+
+            _hasVideoFrame = false;
+            _fileLoaded = false;
+            _eofReached = false;
+            Interlocked.Exchange(ref _eofNotified, 0);
+            _videoWidth = 0;
+            _videoHeight = 0;
+            _sourceVideoWidth = 0;
+            _sourceVideoHeight = 0;
+            Interlocked.Exchange(ref _firstFrameNotified, 0);
+            LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
+            UpdateState(PlaybackState.Opening);
+
+            var rc = LibMpvNative.Command(_mpv, "loadfile", request.VideoUri, "replace");
+            if (rc < 0)
+            {
+                var err = $"loadfile 失败: {LibMpvNative.ErrorString(rc)}";
+                UpdateState(PlaybackState.Error);
+                PostEvent(() => ErrorOccurred?.Invoke(err));
+            }
+
+            if (request.ExternalSubtitles != null)
+            {
+                foreach (var sub in request.ExternalSubtitles)
+                {
+                    if (!string.IsNullOrWhiteSpace(sub)) AddSubtitleTrackLocked(sub);
+                }
             }
         }
 
@@ -551,55 +586,78 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void Play()
     {
-        if (!IsInitialized) return;
-        LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
+        }
     }
 
     public void Pause()
     {
-        if (!IsInitialized) return;
-        LibMpvNative.mpv_set_property_string(_mpv, "pause", "yes");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            LibMpvNative.mpv_set_property_string(_mpv, "pause", "yes");
+        }
     }
 
     public void TogglePlayPause()
     {
-        if (!IsInitialized) return;
-        LibMpvNative.Command(_mpv, "cycle", "pause");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            LibMpvNative.Command(_mpv, "cycle", "pause");
+        }
     }
 
     public void Stop()
     {
-        if (!IsInitialized) return;
-        _hasVideoFrame = false;
-        _fileLoaded = false;
-        _eofReached = false;
-        Interlocked.Exchange(ref _eofNotified, 0);
-        _videoWidth = 0;
-        _videoHeight = 0;
-        _sourceVideoWidth = 0;
-        _sourceVideoHeight = 0;
-        LibMpvNative.Command(_mpv, "stop");
-        UpdateState(PlaybackState.Idle);
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            _hasVideoFrame = false;
+            _fileLoaded = false;
+            _eofReached = false;
+            Interlocked.Exchange(ref _eofNotified, 0);
+            _videoWidth = 0;
+            _videoHeight = 0;
+            _sourceVideoWidth = 0;
+            _sourceVideoHeight = 0;
+            LibMpvNative.Command(_mpv, "stop");
+            UpdateState(PlaybackState.Idle);
+        }
     }
 
     public void Seek(TimeSpan position)
     {
-        if (!IsInitialized) return;
-        _eofReached = false;
-        Interlocked.Exchange(ref _eofNotified, 0);
-        var sec = Math.Max(0, position.TotalSeconds);
-        LibMpvNative.Command(_mpv, "seek", sec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "absolute");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            _eofReached = false;
+            Interlocked.Exchange(ref _eofNotified, 0);
+            var sec = Math.Max(0, position.TotalSeconds);
+            LibMpvNative.Command(_mpv, "seek", sec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "absolute");
+        }
     }
 
     public void SeekRelative(double deltaSeconds)
     {
-        if (!IsInitialized) return;
-        _eofReached = false;
-        Interlocked.Exchange(ref _eofNotified, 0);
-        LibMpvNative.Command(_mpv, "seek", deltaSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "relative");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            _eofReached = false;
+            Interlocked.Exchange(ref _eofNotified, 0);
+            LibMpvNative.Command(_mpv, "seek", deltaSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "relative");
+        }
     }
 
     public void SetVolume(int volumePercent)
+    {
+        lock (_mpvLock) SetVolumeLocked(volumePercent);
+    }
+
+    private void SetVolumeLocked(int volumePercent)
     {
         Volume = Math.Clamp(volumePercent, 0, 150);
         if (!IsInitialized) return;
@@ -609,6 +667,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void SetMuted(bool muted)
     {
+        lock (_mpvLock) SetMutedLocked(muted);
+    }
+
+    private void SetMutedLocked(bool muted)
+    {
         IsMuted = muted;
         if (!IsInitialized) return;
         int flag = muted ? 1 : 0;
@@ -616,6 +679,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     }
 
     public void SetRate(double rate)
+    {
+        lock (_mpvLock) SetRateLocked(rate);
+    }
+
+    private void SetRateLocked(double rate)
     {
         PlaybackRate = Math.Clamp(rate, 0.25, 4.0);
         if (!IsInitialized) return;
@@ -841,35 +909,38 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     /// <summary>热切换音频输出模式与设备（自动兼容 / 多声道 5.1 直出 / HDMI 源码直通），通过 ao-reload 立即生效。</summary>
     public void ApplyAudioOutputSettings(SettingsStore settings)
     {
-        if (!IsInitialized) return;
-        var dev = string.IsNullOrWhiteSpace(settings.AudioOutputDevice) ? "auto" : settings.AudioOutputDevice;
-        LibMpvNative.mpv_set_property_string(_mpv, "audio-device", dev);
-        var mode = SettingsStore.NormalizeAudioOutputMode(settings.AudioOutputMode);
-        switch (mode)
+        lock (_mpvLock)
         {
-            case "SpdifBitstream":
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "eac3,ac3");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "yes");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto");
-                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
-                _audioOutputSummary = "源码直通 (WASAPI 独占 E-AC-3/AC-3)";
-                break;
-            case "Multichannel51":
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "5.1");
-                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
-                _audioOutputSummary = "多声道 5.1 PCM 直出 (适配杜比空间音效)";
-                break;
-            default:
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
-                LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto-safe");
-                LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "yes");
-                _audioOutputSummary = "自动兼容";
-                break;
+            if (!IsInitialized) return;
+            var dev = string.IsNullOrWhiteSpace(settings.AudioOutputDevice) ? "auto" : settings.AudioOutputDevice;
+            LibMpvNative.mpv_set_property_string(_mpv, "audio-device", dev);
+            var mode = SettingsStore.NormalizeAudioOutputMode(settings.AudioOutputMode);
+            switch (mode)
+            {
+                case "SpdifBitstream":
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "eac3,ac3");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "yes");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto");
+                    LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
+                    _audioOutputSummary = "源码直通 (WASAPI 独占 E-AC-3/AC-3)";
+                    break;
+                case "Multichannel51":
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "5.1");
+                    LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "no");
+                    _audioOutputSummary = "多声道 5.1 PCM 直出 (适配杜比空间音效)";
+                    break;
+                default:
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-spdif", "");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-exclusive", "no");
+                    LibMpvNative.mpv_set_property_string(_mpv, "audio-channels", "auto-safe");
+                    LibMpvNative.mpv_set_property_string(_mpv, "ad-lavc-downmix", "yes");
+                    _audioOutputSummary = "自动兼容";
+                    break;
+            }
+            LibMpvNative.CommandAsync(_mpv, "ao-reload");
         }
-        LibMpvNative.CommandAsync(_mpv, "ao-reload");
     }
 
     /// <summary>
@@ -878,17 +949,31 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public void ApplyColorAndHdrSettings(SettingsStore settings, bool allowSwapChainSwitch = true)
     {
         if (!IsInitialized) return;
-        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow();
+        _displayInfo = WinUiDisplayColorHelper.QueryDisplayForWindow(_hostHwnd);
         var wantHdr = ShouldUseHdrSurface(settings.HdrOutputMode, _displayInfo);
 
         if (allowSwapChainSwitch && wantHdr != _isHdrSurface)
         {
+            // 先请求在渲染线程重建 16-bit/8-bit SwapChain，等真实表面切换成功（或回落 SDR）后再统一下发 target-trc 与 scRGB 缩放着色器，彻底杜绝 8-bit SDR 表面误跑 *125.0 过曝
             _desiredHdrSurface = wantHdr;
             _recreateSurfacePending = true;
             SignalRender();
+            return;
         }
 
-        var useHdrTarget = allowSwapChainSwitch ? wantHdr : _isHdrSurface;
+        lock (_mpvLock)
+        {
+            ApplyColorPipelineForActiveSurfaceLocked(settings);
+        }
+
+        _forceMpvRedraw = true;
+        SignalRender();
+    }
+
+    private void ApplyColorPipelineForActiveSurfaceLocked(SettingsStore settings)
+    {
+        if (!IsInitialized) return;
+        var useHdrTarget = _isHdrSurface;
         var algo = SettingsStore.NormalizeToneMappingAlgorithm(settings.HdrToneMappingAlgorithm);
         var computePeak = settings.HdrComputePeak;
         var iccMode = SettingsStore.NormalizeIccProfileMode(settings.IccProfileMode);
@@ -972,9 +1057,6 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 _colorSummary += " · RTX Video HDR (重开播放器自动切至 N 卡)";
         }
         RebuildHardwareVppFilter();
-
-        _forceMpvRedraw = true;
-        SignalRender();
     }
 
     /// <summary>
@@ -1176,28 +1258,31 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         string label,
         bool keepHwVsrMode = false)
     {
-        if (!IsInitialized) return;
-        if (!keepHwVsrMode)
-            _hwVsrMode = "";
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            if (!keepHwVsrMode)
+                _hwVsrMode = "";
 
-        _activeEnhancementPreset = preset;
-        _isEnhancementActive = preset != VideoEnhancementPreset.None;
-        _baseEnhancementLabel = label;
+            _activeEnhancementPreset = preset;
+            _isEnhancementActive = preset != VideoEnhancementPreset.None;
+            _baseEnhancementLabel = label;
 
-        LibMpvNative.mpv_set_property_string(_mpv, "scale", scale);
-        LibMpvNative.mpv_set_property_string(_mpv, "cscale", cscale);
-        LibMpvNative.mpv_set_property_string(_mpv, "dscale", dscale);
-        LibMpvNative.mpv_set_property_string(_mpv, "deband", deband ? "yes" : "no");
-        var upscaleActive = !string.Equals(scale, "bilinear", StringComparison.OrdinalIgnoreCase);
-        LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", upscaleActive ? "yes" : "no");
-        LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", upscaleActive ? "yes" : "no");
-        LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", upscaleActive ? "0.7" : "0");
-        LibMpvNative.mpv_set_property_string(_mpv, "sharpen", sharpen.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
+            LibMpvNative.mpv_set_property_string(_mpv, "scale", scale);
+            LibMpvNative.mpv_set_property_string(_mpv, "cscale", cscale);
+            LibMpvNative.mpv_set_property_string(_mpv, "dscale", dscale);
+            LibMpvNative.mpv_set_property_string(_mpv, "deband", deband ? "yes" : "no");
+            var upscaleActive = !string.Equals(scale, "bilinear", StringComparison.OrdinalIgnoreCase);
+            LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", upscaleActive ? "yes" : "no");
+            LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", upscaleActive ? "yes" : "no");
+            LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", upscaleActive ? "0.7" : "0");
+            LibMpvNative.mpv_set_property_string(_mpv, "sharpen", sharpen.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
 
-        _useCasShaderActive = useCasShader;
-        _casAppliedLast = SyncGlslShaders(useCasShader, _desiredHdrSurface || _isHdrSurface);
+            _useCasShaderActive = useCasShader;
+            _casAppliedLast = SyncGlslShaders(useCasShader, _isHdrSurface);
 
-        RebuildHardwareVppFilter();
+            RebuildHardwareVppFilter();
+        }
 
         // 暂停态切换画质增强也立即重绘一帧，方便用户定格画面实时对比
         _forceMpvRedraw = true;
@@ -1323,43 +1408,92 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void SetHorizontalMirror(bool mirrored)
     {
-        _isMirrored = mirrored;
-        if (!IsInitialized) return;
-        SyncVideoFilters();
+        lock (_mpvLock)
+        {
+            _isMirrored = mirrored;
+            if (!IsInitialized) return;
+            SyncVideoFilters();
+        }
         _forceMpvRedraw = true;
         SignalRender();
     }
 
+    public void SetVideoRotation(int degrees)
+    {
+        var norm = ((degrees % 360) + 360) % 360;
+        if (norm is not (0 or 90 or 180 or 270)) norm = 0;
+        lock (_mpvLock)
+        {
+            VideoRotation = norm;
+            if (!IsInitialized) return;
+            LibMpvNative.mpv_set_property_string(_mpv, "video-rotate", norm.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        _forceMpvRedraw = true;
+        SignalRender();
+    }
+
+    public void SetVideoOutputEnabled(bool enabled)
+    {
+        lock (_mpvLock)
+        {
+            IsVideoOutputEnabled = enabled;
+            if (!IsInitialized) return;
+            LibMpvNative.mpv_set_property_string(_mpv, "vid", enabled ? "auto" : "no");
+        }
+        if (enabled)
+        {
+            _forceMpvRedraw = true;
+            SignalRender();
+        }
+    }
+
+    public bool CaptureScreenshotToFile(string outputPath, bool includeSubtitles = false)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath)) return false;
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return false;
+            var mode = includeSubtitles ? "subtitles" : "video";
+            return LibMpvNative.Command(_mpv, "screenshot-to-file", outputPath, mode) >= 0;
+        }
+    }
+
     public void SetLoopFile(bool loop)
     {
-        _isLooping = loop;
-        if (!IsInitialized) return;
-        LibMpvNative.mpv_set_property_string(_mpv, "loop-file", loop ? "inf" : "no");
+        lock (_mpvLock)
+        {
+            _isLooping = loop;
+            if (!IsInitialized) return;
+            LibMpvNative.mpv_set_property_string(_mpv, "loop-file", loop ? "inf" : "no");
+        }
     }
 
     public void SetVideoAspectMode(string mode)
     {
-        _aspectMode = mode;
-        if (!IsInitialized) return;
-        switch (mode)
+        lock (_mpvLock)
         {
-            case "fill":
-                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
-                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "1.0");
-                break;
-            case "16:9":
-                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
-                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "16:9");
-                break;
-            case "4:3":
-                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
-                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "4:3");
-                break;
-            default:
-                _aspectMode = "auto";
-                LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
-                LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
-                break;
+            _aspectMode = mode;
+            if (!IsInitialized) return;
+            switch (mode)
+            {
+                case "fill":
+                    LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
+                    LibMpvNative.mpv_set_property_string(_mpv, "panscan", "1.0");
+                    break;
+                case "16:9":
+                    LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                    LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "16:9");
+                    break;
+                case "4:3":
+                    LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                    LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "4:3");
+                    break;
+                default:
+                    _aspectMode = "auto";
+                    LibMpvNative.mpv_set_property_string(_mpv, "panscan", "0");
+                    LibMpvNative.mpv_set_property_string(_mpv, "video-aspect-override", "-1");
+                    break;
+            }
         }
         _forceMpvRedraw = true;
         SignalRender();
@@ -1367,73 +1501,84 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void FrameStep(bool forward)
     {
-        if (!IsInitialized) return;
-        LibMpvNative.CommandAsync(_mpv, forward ? "frame-step" : "frame-back-step");
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            LibMpvNative.CommandAsync(_mpv, forward ? "frame-step" : "frame-back-step");
+        }
     }
 
     public DetailedPlaybackStats GetDetailedStats()
     {
-        if (!IsInitialized)
+        lock (_mpvLock)
         {
-            return new DetailedPlaybackStats(_engineVersion, _gpuAdapterName, "", "uninitialized", 0, 0, 0, "", "", "", "未初始化", _colorSummary, _enhancementSummary, "", "", "", _audioOutputSummary, 0, 0, 0);
+            if (!IsInitialized)
+            {
+                return new DetailedPlaybackStats(_engineVersion, _gpuAdapterName, "", "uninitialized", 0, 0, 0, "", "", "", "未初始化", _colorSummary, _enhancementSummary, "", "", "", _audioOutputSummary, 0, 0, 0);
+            }
+            double fps = 0, cacheSec = 0;
+            long dropped = 0;
+            LibMpvNative.mpv_get_property(_mpv, "estimated-vf-fps", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&fps));
+            LibMpvNative.mpv_get_property(_mpv, "demuxer-cache-duration", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&cacheSec));
+            LibMpvNative.mpv_get_property(_mpv, "frame-drop-count", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&dropped));
+            var hwdec = LibMpvNative.GetPropertyString(_mpv, "hwdec-current");
+            var vcodec = LibMpvNative.GetPropertyString(_mpv, "video-codec");
+            var pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/hw-pixelformat");
+            if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/pixelformat");
+            if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-params/pixelformat");
+            var prim = LibMpvNative.GetPropertyString(_mpv, "video-out-params/primaries");
+            if (string.IsNullOrEmpty(prim)) prim = LibMpvNative.GetPropertyString(_mpv, "video-params/primaries");
+            var trc = LibMpvNative.GetPropertyString(_mpv, "video-out-params/gamma");
+            if (string.IsNullOrEmpty(trc)) trc = LibMpvNative.GetPropertyString(_mpv, "video-params/gamma");
+            long outW = 0, outH = 0;
+            LibMpvNative.mpv_get_property(_mpv, "video-out-params/w", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outW));
+            LibMpvNative.mpv_get_property(_mpv, "video-out-params/h", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outH));
+            var dispW = outW > 0 ? (int)outW : _videoWidth;
+            var dispH = outH > 0 ? (int)outH : _videoHeight;
+            var acodec = LibMpvNative.GetPropertyString(_mpv, "audio-codec-name");
+            var ach = LibMpvNative.GetPropertyString(_mpv, "audio-params/channels");
+            var arate = LibMpvNative.GetPropertyString(_mpv, "audio-params/samplerate");
+            var surfaceDesc = _isHdrSurface ? "16-bit Float scRGB (HDR 原生)" : "8-bit BGRA (SDR)";
+            var activeVf = LibMpvNative.GetPropertyString(_mpv, "vf");
+            var enhSummary = _enhancementSummary;
+            if (!string.IsNullOrEmpty(_vppDriverConfirm) && !enhSummary.Contains(_vppDriverConfirm, StringComparison.Ordinal))
+                enhSummary = $"{enhSummary} · {_vppDriverConfirm}";
+            if (_nvidiaHdrDriverConfirmed && !enhSummary.Contains("RTX Video HDR 已激活", StringComparison.Ordinal))
+                enhSummary = $"{enhSummary} · RTX Video HDR 已激活";
+            if (!string.IsNullOrWhiteSpace(activeVf) && !enhSummary.Contains(activeVf, StringComparison.Ordinal))
+                enhSummary = $"{enhSummary} · vf={activeVf}";
+            if (_sourceVideoWidth > 0 && _sourceVideoHeight > 0 && (_sourceVideoWidth != dispW || _sourceVideoHeight != dispH))
+                enhSummary = $"{enhSummary} ({_sourceVideoWidth}×{_sourceVideoHeight}→{dispW}×{dispH})";
+            return new DetailedPlaybackStats(
+                _engineVersion,
+                string.IsNullOrEmpty(_gpuAdapterName) ? "D3D11 GPU" : _gpuAdapterName,
+                vcodec,
+                string.IsNullOrEmpty(hwdec) ? "software" : hwdec,
+                dispW,
+                dispH,
+                double.IsFinite(fps) ? fps : 0,
+                pixfmt,
+                prim,
+                trc,
+                surfaceDesc,
+                _colorSummary,
+                enhSummary,
+                acodec,
+                ach,
+                arate,
+                _audioOutputSummary,
+                Interlocked.Read(ref _renderedFrames),
+                dropped,
+                double.IsFinite(cacheSec) ? cacheSec : 0);
         }
-        double fps = 0, cacheSec = 0;
-        long dropped = 0;
-        LibMpvNative.mpv_get_property(_mpv, "estimated-vf-fps", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&fps));
-        LibMpvNative.mpv_get_property(_mpv, "demuxer-cache-duration", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&cacheSec));
-        LibMpvNative.mpv_get_property(_mpv, "frame-drop-count", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&dropped));
-        var hwdec = LibMpvNative.GetPropertyString(_mpv, "hwdec-current");
-        var vcodec = LibMpvNative.GetPropertyString(_mpv, "video-codec");
-        var pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/hw-pixelformat");
-        if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-out-params/pixelformat");
-        if (string.IsNullOrEmpty(pixfmt)) pixfmt = LibMpvNative.GetPropertyString(_mpv, "video-params/pixelformat");
-        var prim = LibMpvNative.GetPropertyString(_mpv, "video-out-params/primaries");
-        if (string.IsNullOrEmpty(prim)) prim = LibMpvNative.GetPropertyString(_mpv, "video-params/primaries");
-        var trc = LibMpvNative.GetPropertyString(_mpv, "video-out-params/gamma");
-        if (string.IsNullOrEmpty(trc)) trc = LibMpvNative.GetPropertyString(_mpv, "video-params/gamma");
-        long outW = 0, outH = 0;
-        LibMpvNative.mpv_get_property(_mpv, "video-out-params/w", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outW));
-        LibMpvNative.mpv_get_property(_mpv, "video-out-params/h", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&outH));
-        var dispW = outW > 0 ? (int)outW : _videoWidth;
-        var dispH = outH > 0 ? (int)outH : _videoHeight;
-        var acodec = LibMpvNative.GetPropertyString(_mpv, "audio-codec-name");
-        var ach = LibMpvNative.GetPropertyString(_mpv, "audio-params/channels");
-        var arate = LibMpvNative.GetPropertyString(_mpv, "audio-params/samplerate");
-        var surfaceDesc = _isHdrSurface ? "16-bit Float scRGB (HDR 原生)" : "8-bit BGRA (SDR)";
-        var activeVf = LibMpvNative.GetPropertyString(_mpv, "vf");
-        var enhSummary = _enhancementSummary;
-        if (!string.IsNullOrEmpty(_vppDriverConfirm) && !enhSummary.Contains(_vppDriverConfirm, StringComparison.Ordinal))
-            enhSummary = $"{enhSummary} · {_vppDriverConfirm}";
-        if (_nvidiaHdrDriverConfirmed && !enhSummary.Contains("RTX Video HDR 已激活", StringComparison.Ordinal))
-            enhSummary = $"{enhSummary} · RTX Video HDR 已激活";
-        if (!string.IsNullOrWhiteSpace(activeVf) && !enhSummary.Contains(activeVf, StringComparison.Ordinal))
-            enhSummary = $"{enhSummary} · vf={activeVf}";
-        if (_sourceVideoWidth > 0 && _sourceVideoHeight > 0 && (_sourceVideoWidth != dispW || _sourceVideoHeight != dispH))
-            enhSummary = $"{enhSummary} ({_sourceVideoWidth}×{_sourceVideoHeight}→{dispW}×{dispH})";
-        return new DetailedPlaybackStats(
-            _engineVersion,
-            string.IsNullOrEmpty(_gpuAdapterName) ? "D3D11 GPU" : _gpuAdapterName,
-            vcodec,
-            string.IsNullOrEmpty(hwdec) ? "software" : hwdec,
-            dispW,
-            dispH,
-            double.IsFinite(fps) ? fps : 0,
-            pixfmt,
-            prim,
-            trc,
-            surfaceDesc,
-            _colorSummary,
-            enhSummary,
-            acodec,
-            ach,
-            arate,
-            _audioOutputSummary,
-            Interlocked.Read(ref _renderedFrames),
-            dropped,
-            double.IsFinite(cacheSec) ? cacheSec : 0);
     }
 
     public void AddSubtitleTrack(string pathOrUri)
+    {
+        lock (_mpvLock) AddSubtitleTrackLocked(pathOrUri);
+    }
+
+    private void AddSubtitleTrackLocked(string pathOrUri)
     {
         if (!IsInitialized || string.IsNullOrWhiteSpace(pathOrUri)) return;
         LibMpvNative.Command(_mpv, "sub-add", pathOrUri, "select");
@@ -1575,16 +1720,46 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         [FieldOffset(184)] public uint dmDisplayFrequency;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorInfoExW
+    {
+        public uint cbSize;
+        public int rcMonitorLeft, rcMonitorTop, rcMonitorRight, rcMonitorBottom;
+        public int rcWorkLeft, rcWorkTop, rcWorkRight, rcWorkBottom;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MonitorInfoExW lpmi);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool EnumDisplaySettingsW(string? lpszDeviceName, int iModeNum, ref DevModeW lpDevMode);
 
-    private static int QueryTargetDanmakuHz()
+    private static int QueryTargetDanmakuHz(IntPtr hwnd = default)
     {
         try
         {
+            string? deviceName = null;
+            if (hwnd != IntPtr.Zero)
+            {
+                var hmon = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
+                if (hmon != IntPtr.Zero)
+                {
+                    var mi = new MonitorInfoExW { cbSize = (uint)Marshal.SizeOf<MonitorInfoExW>() };
+                    if (GetMonitorInfoW(hmon, ref mi) && !string.IsNullOrWhiteSpace(mi.szDevice))
+                        deviceName = mi.szDevice;
+                }
+            }
             var dm = new DevModeW { dmSize = 220 };
-            if (EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref dm) && dm.dmDisplayFrequency >= 50)
-                return Math.Clamp((int)dm.dmDisplayFrequency, 60, 120);
+            if (EnumDisplaySettingsW(deviceName, ENUM_CURRENT_SETTINGS, ref dm) && dm.dmDisplayFrequency >= 50)
+                return Math.Clamp((int)dm.dmDisplayFrequency, 60, 144);
+            if (deviceName != null && EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, ref dm) && dm.dmDisplayFrequency >= 50)
+                return Math.Clamp((int)dm.dmDisplayFrequency, 60, 144);
         }
         catch { }
         return 60;
@@ -1649,7 +1824,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             Data = IntPtr.Zero
         };
 
-        var targetHz = QueryTargetDanmakuHz();
+        var targetHz = Math.Clamp(_targetDanmakuHz, 60, 144);
         var frameIntervalTicks = Math.Max(1L, Stopwatch.Frequency / targetHz);
         var highResTimer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (highResTimer == IntPtr.Zero)
@@ -1660,6 +1835,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         {
             while (!_disposed)
             {
+                var latestHz = Math.Clamp(_targetDanmakuHz, 60, 144);
+                if (latestHz != targetHz)
+                {
+                    targetHz = latestHz;
+                    frameIntervalTicks = Math.Max(1L, Stopwatch.Frequency / targetHz);
+                }
                 var continuousDanmaku = _danmaku.NeedsContinuousTick();
                 if (!continuousDanmaku)
                 {
@@ -1707,19 +1888,33 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             _swapChain2 = null;
                             CreateSwapChainForFormatLocked(_activeWidth, _activeHeight, wantHdr);
                             RecreateVideoCacheTextureLocked(_activeWidth, _activeHeight);
+                            // 表面切换完成后，按真实生效的 _isHdrSurface 同步 libmpv target-trc 与 scRGB 着色器（若 16-bit 失败回落 8-bit SDR，自动回落 SDR 管线绝不过曝）
+                            lock (_mpvLock)
+                            {
+                                ApplyColorPipelineForActiveSurfaceLocked(CoreSvc.Settings);
+                            }
                             var newPtr = _swapChain?.NativePointer ?? IntPtr.Zero;
                             var panel = _panel;
                             var q = _uiQueue;
                             if (panel != null && newPtr != IntPtr.Zero)
                             {
+                                // AddRef 保护 COM 指针生命周期，防止 UI 回调执行前并发销毁引发悬空指针 UAF
+                                Marshal.AddRef(newPtr);
                                 void RebindAndReleaseOld()
                                 {
                                     try
                                     {
-                                        if (!_disposed && _swapChain != null && _swapChain.NativePointer == newPtr)
-                                            SetPanelSwapChain(panel, newPtr);
+                                        lock (_d3dLock)
+                                        {
+                                            if (!_disposed && _swapChain != null && _swapChain.NativePointer == newPtr)
+                                                SetPanelSwapChain(panel, newPtr);
+                                        }
                                     }
                                     catch { }
+                                    finally
+                                    {
+                                        try { Marshal.Release(newPtr); } catch { }
+                                    }
                                     try { oldSc2?.Dispose(); } catch { }
                                     try { oldSc?.Dispose(); } catch { }
                                 }
@@ -1901,8 +2096,10 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     var presentHr = _swapChain.Present(0, PresentFlags.None);
                     if (presentHr.Code == unchecked((int)0x887A0005) || presentHr.Code == unchecked((int)0x887A0007))
                     {
-                        // DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET: 显卡驱动重置，停止无效自旋并上报错误
-                        PostEvent(() => ErrorOccurred?.Invoke("显卡渲染设备已重置，请重新打开播放器"));
+                        // DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET: 标记设备已丢失，使 IsInitialized=false 以便点击“重试”自动重建 D3D11 与 libmpv
+                        _deviceLost = true;
+                        UpdateState(PlaybackState.Error);
+                        PostEvent(() => ErrorOccurred?.Invoke("显卡渲染设备已重置，点击「重试」将自动重建播放器"));
                         break;
                     }
                     Interlocked.Increment(ref _presentedFrames);
@@ -2246,10 +2443,14 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             var end = *(LibMpvNative.MpvEventEndFile*)ev.Data;
                             if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_EOF)
                             {
-                                _eofReached = true;
-                                UpdateState(PlaybackState.Ended);
-                                if (Interlocked.Exchange(ref _eofNotified, 1) == 0)
-                                    PostEvent(() => EndReached?.Invoke());
+                                // 切片瞬间若上一视频残留的 EOF 晚于 OpenAsync(_fileLoaded=false) 到达，忽略以免误触发自动连播
+                                if (_fileLoaded)
+                                {
+                                    _eofReached = true;
+                                    UpdateState(PlaybackState.Ended);
+                                    if (Interlocked.Exchange(ref _eofNotified, 1) == 0)
+                                        PostEvent(() => EndReached?.Invoke());
+                                }
                             }
                             else if (end.Reason == LibMpvNative.MPV_END_FILE_REASON_ERROR)
                             {
@@ -2587,28 +2788,46 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
         }
 
-        _renderThread?.Join(3000);
+        var renderExited = _renderThread == null || _renderThread.Join(3000);
+        if (!renderExited)
+        {
+            lock (_signalLock)
+            {
+                if (!_signalDisposed)
+                    try { _renderSignal.Set(); } catch (ObjectDisposedException) { }
+            }
+            renderExited = _renderThread == null || _renderThread.Join(2000);
+        }
         var eventExited = _eventThread == null || _eventThread.Join(3000);
         if (!eventExited && _mpv != IntPtr.Zero)
         {
             try { LibMpvNative.mpv_wakeup(_mpv); } catch { }
-            _eventThread?.Join(2000);
+            eventExited = _eventThread == null || _eventThread.Join(2000);
         }
 
         lock (_d3dLock)
         {
-            ReleaseOffscreenTexturesLocked();
-            _danmaku.Dispose();
-            try { _context?.ClearState(); _context?.Flush(); } catch { }
-            if (_renderCtx != IntPtr.Zero)
+            if (renderExited)
             {
-                LibMpvNative.mpv_render_context_free(_renderCtx);
-                _renderCtx = IntPtr.Zero;
+                ReleaseOffscreenTexturesLocked();
+                _danmaku.Dispose();
+                try { _context?.ClearState(); _context?.Flush(); } catch { }
             }
-            if (_mpv != IntPtr.Zero)
+            lock (_mpvLock)
             {
-                LibMpvNative.mpv_terminate_destroy(_mpv);
-                _mpv = IntPtr.Zero;
+                // 严格守卫：渲染线程未退出前绝不 free _renderCtx，事件线程未退出前绝不 terminate_destroy _mpv，杜绝原生 UAF/AV 崩溃
+                if (_renderCtx != IntPtr.Zero)
+                {
+                    if (renderExited)
+                        LibMpvNative.mpv_render_context_free(_renderCtx);
+                    _renderCtx = IntPtr.Zero;
+                }
+                if (_mpv != IntPtr.Zero)
+                {
+                    if (renderExited && eventExited)
+                        LibMpvNative.mpv_terminate_destroy(_mpv);
+                    _mpv = IntPtr.Zero;
+                }
             }
             if (_panel != null)
             {
@@ -2627,21 +2846,27 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     try { SetPanelSwapChain(panel, IntPtr.Zero); } catch { }
                 }
             }
-            try { _swapChain2?.Dispose(); } catch { }
-            _swapChain2 = null;
-            try { _swapChain?.Dispose(); } catch { }
-            _swapChain = null;
-            try { _context?.Dispose(); } catch { }
-            _context = null;
-            try { _device?.Dispose(); } catch { }
-            _device = null;
-        }
-        lock (_signalLock)
-        {
-            if (!_signalDisposed)
+            if (renderExited)
             {
-                _signalDisposed = true;
-                _renderSignal.Dispose();
+                try { _swapChain2?.Dispose(); } catch { }
+                _swapChain2 = null;
+                try { _swapChain?.Dispose(); } catch { }
+                _swapChain = null;
+                try { _context?.Dispose(); } catch { }
+                _context = null;
+                try { _device?.Dispose(); } catch { }
+                _device = null;
+            }
+        }
+        if (renderExited)
+        {
+            lock (_signalLock)
+            {
+                if (!_signalDisposed)
+                {
+                    _signalDisposed = true;
+                    _renderSignal.Dispose();
+                }
             }
         }
     }

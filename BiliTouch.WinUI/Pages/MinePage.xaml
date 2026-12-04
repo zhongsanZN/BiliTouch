@@ -131,11 +131,20 @@
                                                FontSize="13"
                                                Foreground="{StaticResource BiliTextTertiaryBrush}" />
 
-                                    <TextBlock x:Name="ProfileSignText"
-                                               TextWrapping="Wrap"
-                                               Margin="0,12,0,0"
-                                               FontSize="13.5"
-                                               Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                    <Border x:Name="ProfileSignHost"
+                                            Background="Transparent"
+                                            CornerRadius="4"
+                                            Padding="2,1"
+                                            Margin="-2,11,-2,-1"
+                                            ToolTipService.ToolTip="右键或长按自动复制简介">
+                                        <Border.OpacityTransition>
+                                            <ScalarTransition Duration="0:0:0.16" />
+                                        </Border.OpacityTransition>
+                                        <TextBlock x:Name="ProfileSignText"
+                                                   TextWrapping="Wrap"
+                                                   FontSize="13.5"
+                                                   Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                    </Border>
 
                                     <controls:WrapPanel Margin="-10,14,0,0" HorizontalSpacing="4" VerticalSpacing="4">
                                         <Button x:Name="FollowingButton"

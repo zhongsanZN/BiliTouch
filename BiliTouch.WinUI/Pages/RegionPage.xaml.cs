@@ -8,6 +8,9 @@ public sealed partial class RegionPage : Page
 {
     private readonly int _tid;
     private int _page = 1;
+    private bool _hasMore = true;
+    private bool _loading;
+    private int _loadGen;
     private bool _loadedOnce;
     private WinUiModuleGestures? _gestures;
 
@@ -29,18 +32,30 @@ public sealed partial class RegionPage : Page
 
     private async Task LoadAsync(bool reset)
     {
-        if (reset) { _page = 1; Wall.ShowLoading("正在加载分区推荐…"); }
+        if (!reset && (!_hasMore || _loading)) return;
+        var myGen = reset ? ++_loadGen : _loadGen;
+        _loading = true;
+        if (reset) { _page = 1; _hasMore = true; Wall.ShowLoading("正在加载分区推荐…"); }
         else Wall.SetLoadingMore(true);
 
-        var (ok, err, items) = await CoreSvc.Api.GetRegionFeedAsync(_tid, _page);
-        Wall.SetLoadingMore(false);
-        if (!ok || items == null || items.Count == 0)
+        try
         {
-            if (reset) Wall.ShowEmpty(err ?? "加载分区视频失败", showRetry: true);
-            return;
+            var (ok, err, items) = await CoreSvc.Api.GetRegionFeedAsync(_tid, _page);
+            if (myGen != _loadGen) return;
+            Wall.SetLoadingMore(false);
+            if (!ok || items == null || items.Count == 0)
+            {
+                if (reset) Wall.ShowEmpty(err ?? "加载分区视频失败", showRetry: true);
+                else _hasMore = false;
+                return;
+            }
+            _page++;
+            if (reset) Wall.SetItems(items);
+            else Wall.AppendItems(items);
         }
-        _page++;
-        if (reset) Wall.SetItems(items);
-        else Wall.AppendItems(items);
+        finally
+        {
+            if (myGen == _loadGen) _loading = false;
+        }
     }
 }

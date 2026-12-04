@@ -882,6 +882,69 @@ public partial class ApiClient
         return (false, msg);
     }
 
+    /// <summary>新建收藏夹（POST /x/v3/folder/add）。</summary>
+    public async Task<(bool ok, string? err, long mediaId)> CreateFavFolderAsync(string title, string intro = "", bool isPrivate = false)
+    {
+        if (!SessionManager.Instance.HasLogin) return (false, "新建收藏夹需要登录", 0);
+        title = (title ?? "").Trim();
+        if (title.Length == 0) return (false, "收藏夹名称不能为空", 0);
+        if (title.Length > 20) title = title[..20];
+
+        var mid = SessionManager.Instance.Current.DedeUserID;
+        var (code, msg, data) = await PostFormJsonAsync(
+            "https://api.bilibili.com/x/v3/folder/add",
+            new Dictionary<string, string>
+            {
+                ["title"] = title,
+                ["intro"] = (intro ?? "").Trim(),
+                ["privacy"] = isPrivate ? "1" : "0"
+            },
+            referer: $"https://space.bilibili.com/{mid}/favlist");
+        if (code != 0) return (false, msg ?? $"新建失败 (code {code})", 0);
+        var id = data.HasValue && data.Value.ValueKind == JsonValueKind.Object ? GetLong(data.Value, "id") : 0;
+        return (true, null, id);
+    }
+
+    /// <summary>重命名/编辑收藏夹（POST /x/v3/folder/edit）。</summary>
+    public async Task<(bool ok, string? err)> EditFavFolderAsync(long mediaId, string title, string intro = "", bool isPrivate = false)
+    {
+        if (!SessionManager.Instance.HasLogin) return (false, "编辑收藏夹需要登录");
+        if (mediaId <= 0) return (false, "缺少收藏夹 ID");
+        title = (title ?? "").Trim();
+        if (title.Length == 0) return (false, "收藏夹名称不能为空");
+        if (title.Length > 20) title = title[..20];
+
+        var mid = SessionManager.Instance.Current.DedeUserID;
+        var (code, msg) = await PostFormCodeAsync(
+            "https://api.bilibili.com/x/v3/folder/edit",
+            new Dictionary<string, string>
+            {
+                ["media_id"] = mediaId.ToString(),
+                ["title"] = title,
+                ["intro"] = (intro ?? "").Trim(),
+                ["privacy"] = isPrivate ? "1" : "0"
+            },
+            referer: $"https://space.bilibili.com/{mid}/favlist");
+        return code == 0 ? (true, null) : (false, msg ?? $"编辑失败 (code {code})");
+    }
+
+    /// <summary>删除收藏夹（POST /x/v3/folder/del）。</summary>
+    public async Task<(bool ok, string? err)> DeleteFavFolderAsync(long mediaId)
+    {
+        if (!SessionManager.Instance.HasLogin) return (false, "删除收藏夹需要登录");
+        if (mediaId <= 0) return (false, "缺少收藏夹 ID");
+
+        var mid = SessionManager.Instance.Current.DedeUserID;
+        var (code, msg) = await PostFormCodeAsync(
+            "https://api.bilibili.com/x/v3/folder/del",
+            new Dictionary<string, string>
+            {
+                ["media_ids"] = mediaId.ToString()
+            },
+            referer: $"https://space.bilibili.com/{mid}/favlist");
+        return code == 0 ? (true, null) : (false, msg ?? $"删除失败 (code {code})");
+    }
+
     private static string GetUpperName(JsonElement m)
         => m.TryGetProperty("upper", out var u) && u.ValueKind == JsonValueKind.Object
             ? GetStr(u, "name") : "";

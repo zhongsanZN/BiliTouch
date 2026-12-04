@@ -188,7 +188,10 @@ public partial class ApiClient
                     : result.Value;
 
                 if (payload.TryGetProperty("is_drm", out var drmEl) && drmEl.ValueKind == JsonValueKind.True)
+                {
                     drmDetected = true;
+                    continue;
+                }
 
                 var parsed = await ParseDashPayloadAsync(payload, qn, audioQuality, allowRemux: false);
                 if (parsed.ok)
@@ -910,18 +913,40 @@ public partial class ApiClient
             if (string.IsNullOrEmpty(bvid) || cid <= 0) return (false, "参数不完整", null, null, qn);
             await EnsureBuvidAsync();
 
+            var reqQn = qn == QualityPreference.AutoQn ? 127 : qn;
+
+            // 1. 优先取 DASH 双流（支持 1080P / 1080P60 / 4K / 高码率），下载后由 DashRemuxer 纯拷贝混流为标准 MP4
+            var dashPs = new Dictionary<string, string>
+            {
+                ["bvid"] = bvid,
+                ["cid"] = cid.ToString(),
+                ["qn"] = reqQn.ToString(),
+                ["fnval"] = "4048",
+                ["fnver"] = "0",
+                ["fourk"] = "1"
+            };
+            ApplyTryLook(dashPs);
+            var (dashCode, _, dashData) = await GetJsonAsync(
+                "https://api.bilibili.com/x/player/wbi/playurl", dashPs, sign: true);
+            if (dashCode == 0 && dashData != null)
+            {
+                var parsed = await ParseDashPayloadAsync(dashData.Value, qn, AudioQuality.Auto, allowRemux: false);
+                if (parsed.ok && !string.IsNullOrEmpty(parsed.url) && !string.IsNullOrEmpty(parsed.audioUrl))
+                {
+                    return (true, null, parsed.url, parsed.audioUrl,
+                        parsed.actualQn > 0 ? parsed.actualQn : reqQn);
+                }
+            }
+
+            // 2. 回退 durl 单流(fnval=1，最高 720P，音视频已封装在单文件内)
             var ps = new Dictionary<string, string>
             {
                 ["bvid"] = bvid,
                 ["cid"] = cid.ToString(),
-                ["qn"] = qn.ToString(),
-                ["fnval"] = "1",      // 1 = durl 单流(音视频合一的 MP4)
+                ["qn"] = Math.Min(reqQn, 64).ToString(),
+                ["fnval"] = "1",
                 ["fnver"] = "0",
                 ["fourk"] = "1",
-                // ★ 不要带 platform=html5。FetchMuxedAsync 的实测结论(同接口、同 fnval=1):
-                //   带上它一律返回 -404"啥都木有"。这里以前偏偏带了, 于是下载走的是一条
-                //   已知跑不通的参数组合 —— 表现是"该视频没有可下载的单流地址"或 code -404,
-                //   很容易被误判成"付费/大会员专属"。改接口参数前先看上面 FetchMuxedAsync 的说明。
                 ["high_quality"] = "1"
             };
             var (code, msg, data) = await GetJsonAsync(
@@ -932,11 +957,12 @@ public partial class ApiClient
             if (data.Value.TryGetProperty("durl", out var durl) &&
                 durl.ValueKind == JsonValueKind.Array && durl.GetArrayLength() > 0)
             {
-                if(durl.GetArrayLength()>1)return (false,"当前视频返回多段源，暂不支持完整缓存",null,null,qn);
+                if (durl.GetArrayLength() > 1) return (false, "当前视频返回多段源，暂不支持完整缓存", null, null, qn);
                 var url = GetStr(durl[0], "url");
-                if (!string.IsNullOrEmpty(url)) return (true, null, url, null, GetInt(data.Value, "quality") is > 0 and var actual ? actual : qn);
+                if (!string.IsNullOrEmpty(url))
+                    return (true, null, url, null, GetInt(data.Value, "quality") is > 0 and var actual ? actual : qn);
             }
-            return (false, "该视频没有可下载的单流地址(可能是付费/大会员专属)", null, null, qn);
+            return (false, "该视频没有可下载的地址(可能是付费/大会员专属)", null, null, qn);
         }
         catch (Exception ex)
         {

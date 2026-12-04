@@ -134,13 +134,12 @@ public sealed class D3D11DanmakuCompositor : IDisposable
     private IDXGISurface? _cachedDxgiSurface;
     private IDirect3DSurface? _cachedWinrtSurface;
     private CanvasRenderTarget? _cachedRenderTarget;
-    private CanvasTextFormat? _textFormat;
+    private readonly Dictionary<int, CanvasTextFormat> _textFormats = new(8);
     private CanvasTextFormat? _subtitleFormat;
     private CanvasTextLayout? _cachedSubtitleLayout;
     private string _cachedSubtitleText = "";
     private float _cachedSubtitleMaxW;
     private float _cachedSubtitleMaxH;
-    private float _cachedFontSize;
     private float _cachedSubtitleSize;
     private string _cachedFontId = "";
 
@@ -383,11 +382,14 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         float dpi,
         long frameSeq)
     {
-        if (_canvasDevice == null || _textFormat == null || string.IsNullOrEmpty(item.Text)) return null;
+        if (_canvasDevice == null || string.IsNullOrEmpty(item.Text)) return null;
+        var fontSizeQuarter = Math.Clamp((int)MathF.Round(item.FontSize * 4f), 32, 256);
+        var fmt = GetDanmakuTextFormat(fontSizeQuarter);
+        if (fmt == null) return null;
         var key = new DanmakuSpriteKey(
             item.Text,
             item.ColorRgb & 0xFFFFFFu,
-            (int)MathF.Round(item.FontSize * 4f),
+            fontSizeQuarter,
             showOutline,
             item.IsSelf,
             isHdrScRgb,
@@ -401,7 +403,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         }
 
         // 单条弹幕整个生命周期（约 500~1000 帧）仅做一次 DirectWrite 排版与 4 向描边光栅化，后续每帧仅 1 次 GPU 纹理贴图
-        using var layout = new CanvasTextLayout(_canvasDevice, item.Text, _textFormat, 4096f, 256f);
+        using var layout = new CanvasTextLayout(_canvasDevice, item.Text, fmt, 4096f, 256f);
         var bounds = layout.LayoutBounds;
         var padX = item.IsSelf ? 8f : 3f;
         var padY = item.IsSelf ? 4f : 3f;
@@ -566,8 +568,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
 
         var startTs = Stopwatch.GetTimestamp();
 
-        var drawFontSize = _frameSnapshot.Count > 0 ? _frameSnapshot[0].FontSize : fontSize;
-        EnsureTextFormats(drawFontSize, Math.Clamp(dipHeight * 0.036f, 16f, 34f));
+        var subScale = Math.Clamp(CoreSvc.Settings.SubtitleFontScalePercent, 75, 200) / 100f;
+        EnsureTextFormats(Math.Clamp(dipHeight * 0.036f * subScale, 12f, 60f));
 
         var rt = EnsureRenderTargetForTexture(targetTex, dpi);
         if (rt == null) return;
@@ -669,25 +671,40 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         });
     }
 
-    private void EnsureTextFormats(float fontSize, float subtitleSize)
+    private CanvasTextFormat? GetDanmakuTextFormat(int fontSizeQuarter)
+    {
+        if (_textFormats.TryGetValue(fontSizeQuarter, out var existing))
+            return existing;
+        var fontFamily = ResolveCanvasFontFamily(_cachedFontId);
+        if (_textFormats.Count >= 16)
+        {
+            foreach (var f in _textFormats.Values)
+                try { f.Dispose(); } catch { }
+            _textFormats.Clear();
+        }
+        var created = new CanvasTextFormat
+        {
+            FontFamily = fontFamily,
+            FontSize = fontSizeQuarter * 0.25f,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            WordWrapping = CanvasWordWrapping.NoWrap
+        };
+        _textFormats[fontSizeQuarter] = created;
+        return created;
+    }
+
+    private void EnsureTextFormats(float subtitleSize)
     {
         var fontId = CoreSvc.Settings.FontId ?? "System";
         var fontChanged = !string.Equals(_cachedFontId, fontId, StringComparison.Ordinal);
-        if (fontChanged) _cachedFontId = fontId;
-        var fontFamily = ResolveCanvasFontFamily(fontId);
-
-        if (_textFormat == null || fontChanged || MathF.Abs(_cachedFontSize - fontSize) >= 0.25f)
+        if (fontChanged)
         {
-            _textFormat?.Dispose();
-            _cachedFontSize = fontSize;
-            _textFormat = new CanvasTextFormat
-            {
-                FontFamily = fontFamily,
-                FontSize = fontSize,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                WordWrapping = CanvasWordWrapping.NoWrap
-            };
+            _cachedFontId = fontId;
+            foreach (var f in _textFormats.Values)
+                try { f.Dispose(); } catch { }
+            _textFormats.Clear();
         }
+        var fontFamily = ResolveCanvasFontFamily(fontId);
 
         if (_subtitleFormat == null || fontChanged || MathF.Abs(_cachedSubtitleSize - subtitleSize) >= 0.5f)
         {
@@ -719,8 +736,9 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseCachedSurface();
-        _textFormat?.Dispose();
-        _textFormat = null;
+        foreach (var f in _textFormats.Values)
+            try { f.Dispose(); } catch { }
+        _textFormats.Clear();
         _subtitleFormat?.Dispose();
         _subtitleFormat = null;
         _canvasDevice?.Dispose();

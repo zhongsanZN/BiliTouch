@@ -42,6 +42,34 @@ public partial class ApiClient
     public Task<(bool ok, string? err)> CommentDislikeAsync(long aid, long rpid, bool dislike, int replyType = 1)
         => CommentReactionAsync("https://api.bilibili.com/x/v2/reply/hate", aid, rpid, dislike, replyType);
 
+    /// <summary>删除自己发表的评论（POST /x/v2/reply/del）。</summary>
+    public async Task<(bool ok, string? err)> DeleteCommentAsync(long oid, long rpid, int replyType = 1)
+    {
+        if (oid <= 0 || rpid <= 0) return (false, "参数不完整");
+        if (!SessionManager.Instance.HasLogin) return (false, "请先登录后再操作");
+
+        var (code, msg) = await PostFormCodeAsync(
+            "https://api.bilibili.com/x/v2/reply/del",
+            new Dictionary<string, string>
+            {
+                ["oid"] = oid.ToString(),
+                ["type"] = replyType.ToString(),
+                ["rpid"] = rpid.ToString()
+            },
+            referer: replyType == 1 ? "https://www.bilibili.com/" : "https://t.bilibili.com/");
+        if (code == 0) return (true, null);
+
+        var friendly = code switch
+        {
+            -101 => "请先登录后再操作",
+            -111 => "登录状态已失效，请重新登录",
+            -403 => "无权删除该评论",
+            12006 or 12022 => "评论不存在或已被删除",
+            _ => msg ?? $"删除失败 (code {code})"
+        };
+        return (false, friendly);
+    }
+
     /// <summary>赞与踩的公共实现(两个接口的参数、返回值、错误码完全一致, 只有地址不同)</summary>
     private async Task<(bool ok, string? err)> CommentReactionAsync(
         string url, long aid, long rpid, bool on, int replyType)

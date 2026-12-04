@@ -34,6 +34,8 @@ public sealed partial class PlayerView
     private CommentItemControl? _commentPictureOwner;
     private bool _pictureSplitActive;
     private bool _commentPicturePortrait;
+    private int _commentScrollRestoreGen;
+    private double? _pendingTabRestoreCommentOffset;
 
     public bool IsCommentDetailOpen => CommentDetailPanel.Visibility == Visibility.Visible;
 
@@ -41,7 +43,7 @@ public sealed partial class PlayerView
 
     private ScrollViewer ActiveCommentsScrollViewer => UsesDetachedCommentsLayout ? WebLeftScroll : CommentsScroll;
 
-    private void WireCommentControlEvents(CommentItemControl ctrl, CommentItem item, long aid, bool isDetailReply)
+    private void WireCommentControlEvents(CommentItemControl ctrl, CommentItem item, long aid, bool isDetailReply, bool wireDetailOpen = true)
     {
         ctrl.TargetOid = aid;
         ctrl.ReplyType = 1;
@@ -60,7 +62,7 @@ public sealed partial class PlayerView
                 ShowCommentDetail(root);
             SetReplyTarget(root, target, openPanel: true, focus: true);
         };
-        if (!isDetailReply)
+        if (!isDetailReply && wireDetailOpen)
         {
             ctrl.DetailRequested += ShowCommentDetail;
         }
@@ -69,6 +71,38 @@ public sealed partial class PlayerView
             ctrl.ViewConversationRequested += OnViewConversationRequested;
         }
         ctrl.PictureClicked += OpenCommentPicture;
+        ctrl.TimestampClicked += sec =>
+        {
+            if (_disposed || _engine == null) return;
+            var dur = _engine.Duration.TotalSeconds;
+            if (dur > 0 && sec > dur) sec = Math.Max(0, dur - 1);
+            _engine.Seek(TimeSpan.FromSeconds(sec));
+            _engine.Danmaku.ResetClock(sec);
+            ShowHud($"空降至 {FormatTime(TimeSpan.FromSeconds(sec))}", "\uE768");
+        };
+        ctrl.Deleted += deletedItem =>
+        {
+            if (_disposed) return;
+            if (isDetailReply && _detailThreadRoot != null)
+            {
+                _detailThreadRoot.Replies.Remove(deletedItem);
+                _detailThreadRoot.ReplyCount = Math.Max(0, _detailThreadRoot.ReplyCount - 1);
+                _detailThreadRoot.SyncPreviewReplies(prioritizeHot: _commentSort != 2);
+                RebuildDetailRepliesUi(_detailThreadRoot);
+            }
+            else
+            {
+                if (IsCommentDetailOpen && ReferenceEquals(_detailThreadRoot, deletedItem))
+                    CloseCommentDetail(restoreScroll: false);
+                CommentsStack.Children.Remove(ctrl);
+                for (var i = CommentsStack.Children.Count - 1; i >= 0; i--)
+                {
+                    if (CommentsStack.Children[i] is CommentItemControl existing && existing.Item?.Rpid == deletedItem.Rpid)
+                        CommentsStack.Children.RemoveAt(i);
+                }
+                _commentRpids.Remove(deletedItem.Rpid);
+            }
+        };
     }
 
     // ---- 悬浮评论 FAB + 可展开输入面板 + 完整 EmotePickerControl ----
@@ -102,7 +136,7 @@ public sealed partial class PlayerView
 
     private void UpdateCommentFloatingChromeVisibility()
     {
-        var show = _activeAid > 0 && !_isFullscreen && (UsesDetachedCommentsLayout || _sideTab == 1);
+        var show = _activeAid > 0 && !_isFullscreen && !_isPip && (UsesDetachedCommentsLayout || _sideTab == 1);
         CommentFloatingChrome.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         BtnBackToComments.Visibility = (show && IsCommentDetailOpen) ? Visibility.Visible : Visibility.Collapsed;
         if (!show && _composerOpen)
@@ -251,27 +285,55 @@ public sealed partial class PlayerView
 
         var focusCtrl = new CommentItemControl
         {
-            Item = threadRoot,
-            IsFocusHeaderMode = true
+            IsFocusHeaderMode = true,
+            Item = threadRoot
         };
-        WireCommentControlEvents(focusCtrl, threadRoot, _activeAid, isDetailReply: false);
+        WireCommentControlEvents(focusCtrl, threadRoot, _activeAid, isDetailReply: false, wireDetailOpen: false);
         CommentDetailFocusHost.Content = focusCtrl;
 
         RebuildDetailRepliesUi(threadRoot);
 
+        CommentsSortHeader.Visibility = Visibility.Collapsed;
         CommentsStack.Visibility = Visibility.Collapsed;
         BtnMoreComments.Visibility = Visibility.Collapsed;
         CommentDetailPanel.Visibility = Visibility.Visible;
-        if (!UsesDetachedCommentsLayout) SideTabComments.Content = "评论详情";
+        if (!UsesDetachedCommentsLayout)
+        {
+            SideTabComments.Content = "评论详情";
+            MoveSideTabIndicator(animate: false);
+        }
 
         // 进详情页默认切回复语义为回复楼主，但不强弹输入面板打扰阅读
         SetReplyTarget(threadRoot, threadRoot, openPanel: false, focus: false);
         UpdateCommentFloatingChromeVisibility();
 
+        var enterGen = ++_commentScrollRestoreGen;
         if (UsesDetachedCommentsLayout)
-            CommentDetailPanel.StartBringIntoView();
+        {
+            // 等 CommentDetailPanel 完成真实布局后再显式定位，避免布局前 StartBringIntoView 引起网页布局错位/视频遮挡
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_disposed || enterGen != _commentScrollRestoreGen || !IsCommentDetailOpen) return;
+                WebLeftScroll.UpdateLayout();
+                if (_mountedLayout == PlayerLayoutMode.Web)
+                {
+                    var inlineH = _webCachedInlineH > 100 ? _webCachedInlineH : WebVideoPlaceholder.ActualHeight;
+                    var targetY = (_savedCommentScrollOffset >= inlineH * 0.68 && WebLeftScroll.ScrollableHeight >= inlineH)
+                        ? inlineH
+                        : 0.0;
+                    WebLeftScroll.ChangeView(null, targetY, null, disableAnimation: true);
+                }
+                else
+                {
+                    WebLeftScroll.ChangeView(null, 0, null, disableAnimation: true);
+                }
+            });
+        }
         else
+        {
+            CommentsScroll.UpdateLayout();
             CommentsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        }
 
         if (threadRoot.HasMoreReplies)
             _ = AutoCompleteThreadRepliesAsync(threadRoot);
@@ -285,7 +347,7 @@ public sealed partial class PlayerView
 
         foreach (var r in root.Replies)
         {
-            var ctrl = new CommentItemControl { Item = r, IsDetailReplyMode = true };
+            var ctrl = new CommentItemControl { IsDetailReplyMode = true, Item = r };
             WireCommentControlEvents(ctrl, r, _activeAid, isDetailReply: true);
             DetailRepliesStack.Children.Add(ctrl);
         }
@@ -415,30 +477,61 @@ public sealed partial class PlayerView
         CommentDetailPanel.Visibility = Visibility.Collapsed;
         CommentDetailFocusHost.Content = null;
         DetailRepliesStack.Children.Clear();
+        CommentsSortHeader.Visibility = Visibility.Visible;
         CommentsStack.Visibility = Visibility.Visible;
         BtnMoreComments.Visibility = _commentCursor != null ? Visibility.Visible : Visibility.Collapsed;
-        if (!UsesDetachedCommentsLayout) SideTabComments.Content = _savedCommentTabLabel;
+        if (!UsesDetachedCommentsLayout)
+        {
+            SideTabComments.Content = _savedCommentTabLabel;
+            MoveSideTabIndicator(animate: false);
+        }
+
+        // 先重绑来源评论卡片，确保 ScrollViewer 测量前各卡片高度已就绪
+        var origin = closingRpid > 0
+            ? CommentsStack.Children.OfType<CommentItemControl>().FirstOrDefault(c => c.Item?.Rpid == closingRpid)
+            : null;
+        origin?.Rebind();
 
         ClearReplyTarget();
         UpdateCommentFloatingChromeVisibility();
 
         if (restoreScroll)
         {
-            var targetOffset = _savedCommentScrollOffset;
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                ActiveCommentsScrollViewer.ChangeView(null, targetOffset, null, disableAnimation: true);
-                if (closingRpid > 0)
-                {
-                    var origin = CommentsStack.Children.OfType<CommentItemControl>().FirstOrDefault(c => c.Item?.Rpid == closingRpid);
-                    if (origin != null)
-                    {
-                        origin.Rebind();
-                        FlashHighlightElement(origin);
-                    }
-                }
-            });
+            _pendingTabRestoreCommentOffset = null;
+            RestoreCommentsScrollPosition(_savedCommentScrollOffset, origin);
         }
+        else if (!UsesDetachedCommentsLayout && _savedCommentScrollOffset > 0)
+        {
+            // 并排模式经由切去「简介」退出的详情页，记住原滚位待切回「评论」时恢复
+            _pendingTabRestoreCommentOffset = _savedCommentScrollOffset;
+        }
+    }
+
+    private void RestoreCommentsScrollPosition(double targetOffset, CommentItemControl? highlightTarget = null)
+    {
+        var restoreGen = ++_commentScrollRestoreGen;
+        void Apply(bool flash)
+        {
+            if (_disposed || restoreGen != _commentScrollRestoreGen || IsCommentDetailOpen) return;
+            var sv = ActiveCommentsScrollViewer;
+            sv.UpdateLayout();
+            var clamped = Math.Clamp(targetOffset, 0, Math.Max(0, sv.ScrollableHeight));
+            sv.ChangeView(null, clamped, null, disableAnimation: true);
+            if (flash && highlightTarget != null)
+                FlashHighlightElement(highlightTarget);
+        }
+
+        // 同步 UpdateLayout 后立即恢复，避免先闪到顶部；再用 Low 优先级补一次校准以吸收异步排版高度变化
+        Apply(flash: true);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_disposed || restoreGen != _commentScrollRestoreGen || IsCommentDetailOpen) return;
+            var sv = ActiveCommentsScrollViewer;
+            sv.UpdateLayout();
+            var clamped = Math.Clamp(targetOffset, 0, Math.Max(0, sv.ScrollableHeight));
+            if (Math.Abs(sv.VerticalOffset - clamped) > 2.0)
+                sv.ChangeView(null, clamped, null, disableAnimation: true);
+        });
     }
 
     private static async void FlashHighlightElement(FrameworkElement fe)

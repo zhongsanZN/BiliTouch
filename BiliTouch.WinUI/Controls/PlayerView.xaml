@@ -759,12 +759,22 @@
                     <ScrollViewer x:Name="IntroScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" IsHorizontalRailEnabled="False">
                         <StackPanel x:Name="IntroContentStack" Padding="18,12,18,28" Spacing="12">
                             <StackPanel Spacing="4">
-                                <TextBlock x:Name="DetailDescText"
-                                           FontSize="12.5"
-                                           LineHeight="19"
-                                           MaxHeight="108"
-                                           TextWrapping="Wrap"
-                                           Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                <Border x:Name="DetailDescHost"
+                                        Background="Transparent"
+                                        CornerRadius="6"
+                                        Padding="2,2"
+                                        Margin="-2,-2"
+                                        ToolTipService.ToolTip="右键或长按自动复制简介">
+                                    <Border.OpacityTransition>
+                                        <ScalarTransition Duration="0:0:0.16" />
+                                    </Border.OpacityTransition>
+                                    <TextBlock x:Name="DetailDescText"
+                                               FontSize="12.5"
+                                               LineHeight="19"
+                                               MaxHeight="108"
+                                               TextWrapping="Wrap"
+                                               Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                </Border>
                                 <Button x:Name="BtnDescFold"
                                         Style="{StaticResource BiliLinkButtonStyle}"
                                         HorizontalAlignment="Center"
@@ -811,7 +821,7 @@
                                       HorizontalScrollMode="Disabled"
                                       ViewChanged="OnCommentsScrollViewChanged">
                             <StackPanel x:Name="CommentsPaneRoot" Padding="18,10,18,28" Spacing="4">
-                                <Grid Margin="0,0,0,6">
+                                <Grid x:Name="CommentsSortHeader" Margin="0,0,0,6">
                                     <TextBlock x:Name="CommentsCountHeader" Text="评论" FontSize="12" Foreground="{StaticResource BiliTextTertiaryBrush}" VerticalAlignment="Center" />
                                     <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
                                         <Button x:Name="SortHotBtn" Content="热门" Padding="9,3" FontSize="12" CornerRadius="6" BorderThickness="0" Click="OnCommentsHotClick" />
@@ -845,6 +855,10 @@
                 </Grid>
 
                 <!-- Row 4 保留 0 高度，悬浮发评论 FAB / 返回评论列表按钮 / 可展开输入面板（1:1 复刻 WPF 评论系统方案） -->
+                <controls:WinUiThemeReactionHost x:Name="ThemeReactionHost"
+                                                 Grid.Row="0" Grid.RowSpan="5"
+                                                 Canvas.ZIndex="25" />
+
                 <Grid x:Name="CommentFloatingChrome"
                       Grid.Row="0" Grid.RowSpan="5"
                       Canvas.ZIndex="20"

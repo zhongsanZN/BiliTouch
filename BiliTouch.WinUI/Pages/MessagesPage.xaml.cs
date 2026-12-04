@@ -486,8 +486,11 @@ public sealed partial class MessagesPage : Page
         }
         finally
         {
-            ThreadLoadingRing.IsActive = false;
-            ThreadLoadingRing.Visibility = Visibility.Collapsed;
+            if (_activeSession?.TalkerId == session.TalkerId)
+            {
+                ThreadLoadingRing.IsActive = false;
+                ThreadLoadingRing.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
@@ -694,9 +697,7 @@ public sealed partial class MessagesPage : Page
     private static void OpenUrlSmart(string? url, string? title)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
-        var bvid = UrlParser.ExtractBvid(url);
-        if (!string.IsNullOrWhiteSpace(bvid)) { AppShell.OpenBvid(bvid, title); return; }
-        AppShell.OpenBrowser(url, title);
+        _ = BiliLinkRouter.TryOpenAsync(url, title, fallbackBrowser: true);
     }
 
     // ---- 通知频道：回复与@(reply+at 合并) / 收到的喜欢 / 新增粉丝 ----
@@ -793,11 +794,14 @@ public sealed partial class MessagesPage : Page
         }
         finally
         {
-            state.Loading = false;
-            loadingRing.IsActive = false;
-            loadingRing.Visibility = Visibility.Collapsed;
-            moreBtn.IsEnabled = true;
-            moreBtn.Content = "加载更多";
+            if (myGen == _channelLoadGen[tabIndex])
+            {
+                state.Loading = false;
+                loadingRing.IsActive = false;
+                loadingRing.Visibility = Visibility.Collapsed;
+                moreBtn.IsEnabled = true;
+                moreBtn.Content = "加载更多";
+            }
         }
     }
 
@@ -902,10 +906,10 @@ public sealed partial class MessagesPage : Page
             };
             btn.Click += (_, _) =>
             {
-                var bv = UrlParser.ExtractBvid(item.Url);
-                if (!string.IsNullOrWhiteSpace(bv)) AppShell.OpenBvid(bv);
-                else if (!string.IsNullOrWhiteSpace(item.Url)) AppShell.OpenBrowser(item.Url, item.Title);
-                else if (item.UserId > 0) AppShell.OpenUserSpace(item.UserId, item.UserName);
+                if (!string.IsNullOrWhiteSpace(item.Url))
+                    _ = BiliLinkRouter.TryOpenAsync(item.Url, item.Title, fallbackBrowser: true);
+                else if (item.UserId > 0)
+                    AppShell.OpenUserSpace(item.UserId, item.UserName);
             };
             Grid.SetColumn(btn, 2);
             grid.Children.Add(btn);

@@ -2108,13 +2108,38 @@ public sealed class BangumiDetail
     /// <summary>是否完结</summary>
     public bool IsFinish { get; set; }
 
+    /// <summary>是否已追番</summary>
+    public bool IsFollowed { get; set; }
+
     /// <summary>选集列表(正片, 按官方顺序展平)</summary>
     public List<BangumiEpisode> Episodes { get; set; } = new();
+
+    /// <summary>同系列多季列表（如第一季/第二季/剧场版）</summary>
+    public List<BangumiSeasonRef> Seasons { get; set; } = new();
+
+    /// <summary>非正片分区（预告 / PV / 花絮 / 特别篇）</summary>
+    public List<BangumiSection> Sections { get; set; } = new();
 
     public int TotalEp => Episodes.Count;
 
     /// <summary>评分那一行的文案; 没有评分就整段不显示。</summary>
     public string ScoreText => string.IsNullOrEmpty(Score) ? "" : Score + " 分";
+}
+
+/// <summary>番剧同系列的分季引用</summary>
+public sealed class BangumiSeasonRef
+{
+    public long SeasonId { get; set; }
+    public string SeasonTitle { get; set; } = "";
+    public string Cover { get; set; } = "";
+    public string Badge { get; set; } = "";
+}
+
+/// <summary>番剧预告 / PV / 花絮分区</summary>
+public sealed class BangumiSection
+{
+    public string Title { get; set; } = "";
+    public List<BangumiEpisode> Episodes { get; set; } = new();
 }
 
 // ============================================================ 动态混合流(2026-11-04)

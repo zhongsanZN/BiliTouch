@@ -34,7 +34,7 @@ public sealed unsafe class LibMpvAudioPlayer : IDisposable
         LibMpvNative.mpv_set_option_string(_mpv, "osd-level", "0");
         LibMpvNative.mpv_set_option_string(_mpv, "cache", "yes");
         LibMpvNative.mpv_set_option_string(_mpv, "network-timeout", "15");
-        LibMpvNative.mpv_set_option_string(_mpv, "tls-verify", "no");
+        LibMpvNative.mpv_set_option_string(_mpv, "tls-verify", "yes");
 
         var rc = LibMpvNative.mpv_initialize(_mpv);
         if (rc < 0)

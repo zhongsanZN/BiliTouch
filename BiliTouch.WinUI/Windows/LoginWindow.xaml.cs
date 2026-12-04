@@ -50,55 +50,76 @@ public sealed partial class LoginWindow : Window
 
     private async Task StartQrFlowAsync()
     {
-        _pollCts?.Cancel();
+        var oldCts = _pollCts;
         _pollCts = new CancellationTokenSource();
+        try { oldCts?.Cancel(); } catch { }
+        try { oldCts?.Dispose(); } catch { }
         var ct = _pollCts.Token;
 
         QrLoading.IsActive = true;
         StatusText.Text = "正在生成二维码…";
 
-        var (ok, err, url, key) = await CoreSvc.Passport.CreateQrAsync();
-        if (ct.IsCancellationRequested) return;
-        QrLoading.IsActive = false;
-
-        if (!ok || string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key))
+        try
         {
-            StatusText.Text = $"获取二维码失败：{err ?? "网络错误"}";
-            return;
-        }
+            var (ok, err, url, key) = await CoreSvc.Passport.CreateQrAsync();
+            if (ct.IsCancellationRequested) return;
+            QrLoading.IsActive = false;
 
-        QrImage.Source = RenderQrBitmap(url);
-        StatusText.Text = "等待手机扫码…";
-
-        while (!ct.IsCancellationRequested)
-        {
-            await Task.Delay(2000, ct).ContinueWith(_ => { });
-            if (ct.IsCancellationRequested) break;
-
-            var (state, msg, cookies) = await CoreSvc.Passport.PollQrAsync(key);
-            if (ct.IsCancellationRequested) break;
-
-            switch (state)
+            if (!ok || string.IsNullOrEmpty(url) || string.IsNullOrEmpty(key))
             {
-                case QrLoginState.Waiting:
-                    StatusText.Text = "等待手机扫码…";
-                    break;
-                case QrLoginState.Scanned:
-                    StatusText.Text = "已扫码，请在手机上点击确认登录";
-                    break;
-                case QrLoginState.Expired:
-                    StatusText.Text = "二维码已过期，请点击「刷新二维码」";
-                    return;
-                case QrLoginState.Success when cookies != null:
-                    CoreSvc.Session.UpdateFromCookies(cookies);
-                    StatusText.Text = "登录成功！";
-                    AppShell.ShowToast("账号登录成功");
-                    await Task.Delay(400);
-                    Close();
-                    return;
-                default:
-                    StatusText.Text = msg ?? "轮询异常，正在重试…";
-                    break;
+                StatusText.Text = $"获取二维码失败：{err ?? "网络错误"}";
+                return;
+            }
+
+            QrImage.Source = RenderQrBitmap(url);
+            StatusText.Text = "等待手机扫码…";
+
+            while (!ct.IsCancellationRequested)
+            {
+                try { await Task.Delay(2000, ct); } catch (OperationCanceledException) { break; }
+                if (ct.IsCancellationRequested) break;
+
+                var (state, msg, cookies) = await CoreSvc.Passport.PollQrAsync(key);
+                if (ct.IsCancellationRequested) break;
+
+                switch (state)
+                {
+                    case QrLoginState.Waiting:
+                        StatusText.Text = "等待手机扫码…";
+                        break;
+                    case QrLoginState.Scanned:
+                        StatusText.Text = "已扫码，请在手机上点击确认登录";
+                        break;
+                    case QrLoginState.Expired:
+                        StatusText.Text = "二维码已过期，请点击「刷新二维码」";
+                        return;
+                    case QrLoginState.Success when cookies != null:
+                        CoreSvc.Session.UpdateFromCookies(cookies);
+                        StatusText.Text = "登录成功！";
+                        AppShell.ShowToast("账号登录成功");
+                        try { await Task.Delay(400, ct); } catch (OperationCanceledException) { return; }
+                        if (!ct.IsCancellationRequested)
+                        {
+                            try { Close(); } catch { }
+                        }
+                        return;
+                    default:
+                        StatusText.Text = msg ?? "轮询异常，正在重试…";
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 窗口关闭或刷新二维码取消
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!ct.IsCancellationRequested)
+            {
+                QrLoading.IsActive = false;
+                StatusText.Text = $"登录流程异常：{ex.Message}";
             }
         }
     }

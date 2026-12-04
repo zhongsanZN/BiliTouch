@@ -61,22 +61,28 @@ public partial class ApiClient
     private async Task<HttpResponseMessage?> SendThrottledAsync(
         HttpRequestMessage request,
         CancellationToken ct = default,
-        SessionAccount? expectedAccount = null)
+        SessionAccount? expectedAccount = null,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead)
     {
         await ThrottleAsync(ct).ConfigureAwait(false);
         if (expectedAccount is { IsCurrent: false }) return null;
-        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+        return await _http.SendAsync(request, completionOption, ct).ConfigureAwait(false);
     }
 
     /// <summary>当前可用令牌数（诊断/测试用）</summary>
     internal static double RateTokensAvailable => RateLimiter.AvailableTokens;
 
-    private sealed record WbiKeyPair(string Img, string Sub);
+    private sealed record WbiKeyPair(string Img, string Sub, DateTimeOffset FetchedAtUtc)
+    {
+        public WbiKeyPair(string img, string sub) : this(img, sub, DateTimeOffset.UtcNow) { }
+    }
+    private static readonly TimeSpan WbiKeyTtl = TimeSpan.FromHours(6);
     private volatile WbiKeyPair? _wbiKeys;
     private readonly SemaphoreSlim _wbiGate = new(1, 1);
     private readonly SemaphoreSlim _writeReadyGate = new(1, 1);
-    private string? _buvid3;
-    private string? _buvid4;
+    private volatile string? _buvid3;
+    private volatile string? _buvid4;
+    private int _buvidGen;
 
     /// <summary>
     /// 设备指纹领取的串行闸(借鉴上游 6a6e650): 进直播间并行拉流与连弹幕等并发路径不会双发 spi 互相覆盖。
@@ -175,8 +181,8 @@ public partial class ApiClient
                        d.ValueKind != JsonValueKind.Null ? d.Clone() : null;
             }
 
-            // WBI 签名过期(-403)时刷新密钥重试一次
-            if (sign && allowRetry && code == -403)
+            // WBI 签名过期(-403)或风控(-352)时刷新密钥重试一次
+            if (sign && allowRetry && (code == -403 || code == -352))
             {
                 _wbiKeys = null;
                 // ★ fingerprint 必须原样透传(以前漏了, 会退回默认 true):
@@ -248,23 +254,42 @@ public partial class ApiClient
 
     // ---------------------------------------------------------------- WBI 签名
 
+    private static bool IsWbiKeyValid(WbiKeyPair? keys)
+    {
+        if (keys == null) return false;
+        var nowUtc = DateTimeOffset.UtcNow;
+        if (nowUtc - keys.FetchedAtUtc >= WbiKeyTtl) return false;
+        // B 站 WBI 密钥每日北京时间零点轮换，跨日自动失效刷新
+        var bjOffset = TimeSpan.FromHours(8);
+        return keys.FetchedAtUtc.ToOffset(bjOffset).Date == nowUtc.ToOffset(bjOffset).Date;
+    }
+
+    internal static string? ComputeMixinKey(string img, string sub)
+    {
+        var combined = img + sub;
+        var mixin = new StringBuilder(32);
+        foreach (var i in MixinKeyEncTab)
+        {
+            if ((uint)i < (uint)combined.Length)
+            {
+                mixin.Append(combined[i]);
+                if (mixin.Length == 32) break;
+            }
+        }
+        return mixin.Length > 0 ? mixin.ToString() : null;
+    }
+
     private async Task<string?> GetMixinKeyAsync()
     {
         var keys = _wbiKeys;
-        if (keys == null)
+        if (!IsWbiKeyValid(keys))
         {
             await RefreshWbiKeysAsync().ConfigureAwait(false);
             keys = _wbiKeys;
         }
         if (keys == null) return null;
 
-        var combined = keys.Img + keys.Sub;
-        var mixin = new StringBuilder(32);
-        foreach (var i in MixinKeyEncTab)
-        {
-            if ((uint)i < (uint)combined.Length) mixin.Append(combined[i]);
-        }
-        return mixin.Length > 0 ? mixin.ToString() : null;
+        return ComputeMixinKey(keys.Img, keys.Sub);
     }
 
     private async Task RefreshWbiKeysAsync()
@@ -272,7 +297,7 @@ public partial class ApiClient
         await _wbiGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_wbiKeys != null) return;
+            if (IsWbiKeyValid(_wbiKeys)) return;
             // 注意: nav 接口未登录时返回 -101, 但 data 里仍带有 wbi 密钥, 不能判 code==0
             var (_, _, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/web-interface/nav", null).ConfigureAwait(false);
@@ -287,7 +312,8 @@ public partial class ApiClient
             {
                 var img = NameOnly(iu.GetString()!);
                 var sub = NameOnly(su.GetString()!);
-                if (img.Length > 0 && sub.Length > 0) _wbiKeys = new WbiKeyPair(img, sub);
+                if (img.Length > 0 && sub.Length > 0)
+                    _wbiKeys = new WbiKeyPair(img, sub, DateTimeOffset.UtcNow);
             }
         }
         catch
@@ -368,25 +394,28 @@ public partial class ApiClient
             // 补齐后完整了 —— 不需要再打网络请求
             if (!string.IsNullOrEmpty(_buvid3) && !string.IsNullOrEmpty(_buvid4)) return;
 
+            var gen = Volatile.Read(ref _buvidGen);
             var (code, _, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/frontend/finger/spi", null).ConfigureAwait(false);
-            if (code == 0 && data != null)
+            if (code == 0 && data != null && Volatile.Read(ref _buvidGen) == gen)
             {
                 // ★ 只补**缺的那一半**, 已有的绝不覆盖。
                 if (string.IsNullOrEmpty(_buvid3) &&
                     data.Value.TryGetProperty("b_3", out var b3) &&
                     b3.ValueKind == JsonValueKind.String)
                 {
-                    _buvid3 = b3.GetString();
-                    if (!string.IsNullOrEmpty(_buvid3)) SessionManager.Instance.SetBuvid3(_buvid3);
+                    var v3 = b3.GetString();
+                    _buvid3 = v3;
+                    if (!string.IsNullOrEmpty(v3)) SessionManager.Instance.SetBuvid3(v3);
                 }
                 if (string.IsNullOrEmpty(_buvid4) &&
                     data.Value.TryGetProperty("b_4", out var b4) &&
                     b4.ValueKind == JsonValueKind.String)
                 {
-                    _buvid4 = b4.GetString();
+                    var v4 = b4.GetString();
+                    _buvid4 = v4;
                     // ★ 必须落盘: 不存的话下次启动又变成一台新设备
-                    if (!string.IsNullOrEmpty(_buvid4)) SessionManager.Instance.SetBuvid4(_buvid4);
+                    if (!string.IsNullOrEmpty(v4)) SessionManager.Instance.SetBuvid4(v4);
                 }
             }
         }
@@ -427,7 +456,7 @@ public partial class ApiClient
     }
 
     /// <summary>写操作预热是否已经做过(每进程一次, 失败不重试以免拖慢用户点击)</summary>
-    private bool _writeReady;
+    private volatile bool _writeReady;
 
     /// <summary>
     /// B 站的 IP 级限流码: <c>-412 request was banned</c>(2026-10-17 实测钉死)
@@ -456,17 +485,11 @@ public partial class ApiClient
     /// </summary>
     public void ResetBuvidCache()
     {
-        _buvidGate.Wait();
-        try
-        {
-            _buvid3 = null;
-            _buvid4 = null;
-            _writeReady = false;
-        }
-        finally
-        {
-            _buvidGate.Release();
-        }
+        // 非阻塞代际失效：绝不在 UI 线程同步等待 _buvidGate（后台 /spi 超时时会导致 UI 假死）
+        Interlocked.Increment(ref _buvidGen);
+        _buvid3 = null;
+        _buvid4 = null;
+        _writeReady = false;
     }
 
     /// <summary>
@@ -729,9 +752,9 @@ public partial class ApiClient
 /// <summary>字符串工具扩展</summary>
 public static class StringExtensions
 {
-    /// <summary>去除搜索标题里的高亮标签</summary>
+    /// <summary>去除搜索标题里的高亮标签并解码 HTML 实体（如 &amp;quot; / &amp;amp;）</summary>
     public static string StripHtml(this string s)
         => string.IsNullOrEmpty(s)
             ? s
-            : s.Replace("<em class=\"keyword\">", "").Replace("</em>", "");
+            : WebUtility.HtmlDecode(s.Replace("<em class=\"keyword\">", "").Replace("</em>", ""));
 }

@@ -26,7 +26,10 @@ public sealed class WinUiModuleGestures
     public const double PullTriggerDistance = 120.0;
     private const double PullMaxVisualOffset = 108.0;
     private const double RefreshRestOffset = 54.0;
-    private const double WheelTriggerThreshold = 240.0;
+    private const double BaseWheelTriggerThreshold = 360.0;
+
+    private static double WheelTriggerThreshold =>
+        Math.Clamp(BaseWheelTriggerThreshold * (100.0 / Math.Clamp(CoreSvc.Settings.TouchpadFeedSensitivity, 50, 200)), 180.0, 720.0);
 
     private readonly FrameworkElement _page;
     private readonly Func<ScrollViewer?> _getActiveScroll;

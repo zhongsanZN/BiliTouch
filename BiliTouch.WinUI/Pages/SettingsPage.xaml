@@ -898,6 +898,60 @@
                                        FontSize="11.5" Foreground="{StaticResource BiliTextTertiaryBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
+
+                    <!-- 分节：字幕偏好 -->
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,10,0,2">
+                        <Border Width="3.5" Height="15" CornerRadius="2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="CC / AI 字幕" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <Border Padding="20,16" CornerRadius="12"
+                            Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                        <StackPanel Spacing="14">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="自动加载可用字幕" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="播放带有官方 CC 或 AI 字幕的视频时自动开启首选语言字幕" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="SubtitleEnabledToggle" Grid.Column="1" OffContent="" OnContent="" MinWidth="0" Toggled="OnSubtitleSettingsChanged" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="首选字幕语言" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="匹配不到首选语言时自动回落至中文人工/AI 字幕或首条轨道" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                </StackPanel>
+                                <ComboBox x:Name="SubtitleLangBox" Grid.Column="1" Width="180" SelectionChanged="OnSubtitleLangChanged">
+                                    <ComboBoxItem Content="自动（优先中文）" Tag="" />
+                                    <ComboBoxItem Content="中文（简体）" Tag="zh-CN" />
+                                    <ComboBoxItem Content="中文（AI 字幕）" Tag="ai-zh" />
+                                    <ComboBoxItem Content="中文（繁体）" Tag="zh-Hant" />
+                                    <ComboBoxItem Content="English" Tag="en-US" />
+                                    <ComboBoxItem Content="日本語" Tag="ja" />
+                                </ComboBox>
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
+                            <StackPanel Spacing="6">
+                                <Slider x:Name="SubtitleFontScaleSlider"
+                                        Header="字幕字号缩放 (100%)"
+                                        Minimum="75" Maximum="200" StepFrequency="5" Value="100"
+                                        ValueChanged="OnSubtitleFontScaleChanged" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
 

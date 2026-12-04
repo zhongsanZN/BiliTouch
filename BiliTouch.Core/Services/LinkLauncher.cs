@@ -34,4 +34,31 @@ public static class LinkLauncher
             return false;
         }
     }
+
+    /// <summary>安全唤起资源管理器打开目录或选中文件（自动引号转义，兼容含空格用户名/路径）。</summary>
+    public static bool OpenInExplorer(string? path, bool selectItem = false)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var psi = new ProcessStartInfo("explorer.exe")
+            {
+                UseShellExecute = false
+            };
+            if (selectItem)
+            {
+                psi.Arguments = $"/select,\"{path.Replace("\"", "")}\"";
+            }
+            else
+            {
+                psi.ArgumentList.Add(path);
+            }
+            Process.Start(psi);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }

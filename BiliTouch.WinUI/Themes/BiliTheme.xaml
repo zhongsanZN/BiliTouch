@@ -515,7 +515,7 @@
         </Setter>
     </Style>
 
-    <!-- 下划线标签 RadioButton（1:1 复刻 WPF UnderlineTabStyle） -->
+    <!-- 下划线标签 RadioButton（1:1 复刻 WPF UnderlineTabStyle；严格隔离 CommonStates 与 CheckStates，防止移开鼠标抹掉选中态） -->
     <Style x:Key="BiliUnderlineTabStyle" TargetType="RadioButton">
         <Setter Property="MinWidth" Value="0" />
         <Setter Property="Foreground" Value="{StaticResource BiliTextSecondaryBrush}" />
@@ -527,18 +527,23 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Grid x:Name="Root" Background="Transparent" Padding="{TemplateBinding Padding}">
+                    <Grid x:Name="Root" Background="Transparent" CornerRadius="6">
                         <VisualStateManager.VisualStateGroups>
                             <VisualStateGroup x:Name="CommonStates">
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="Cp.Foreground" Value="{StaticResource BiliTextPrimaryBrush}" />
+                                        <Setter Target="HoverBd.Opacity" Value="1" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
                                         <Setter Target="Root.Opacity" Value="0.75" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.45" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -547,12 +552,15 @@
                                 <VisualState x:Name="Checked">
                                     <VisualState.Setters>
                                         <Setter Target="Cp.Foreground" Value="{StaticResource BiliAccentTextOnCardBrush}" />
+                                        <Setter Target="Cp.FontWeight" Value="SemiBold" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Indeterminate" />
                             </VisualStateGroup>
                         </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="HoverBd" Background="{StaticResource BiliNavItemHoverBrush}" CornerRadius="6" Margin="2,2,2,8" Opacity="0" />
                         <ContentPresenter x:Name="Cp"
+                                          Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           Foreground="{TemplateBinding Foreground}" />
@@ -562,7 +570,7 @@
         </Setter>
     </Style>
 
-    <!-- 胶囊分段标签 RadioButton（1:1 复刻 WPF SettingsTabStyle，用于 SearchPage 悬浮类别胶囊条） -->
+    <!-- 胶囊分段标签 RadioButton（1:1 复刻 WPF SettingsTabStyle，用于 SearchPage 悬浮类别胶囊条；分层 Border 杜绝跨组状态回滚） -->
     <Style x:Key="BiliPillTabStyle" TargetType="RadioButton">
         <Setter Property="MinWidth" Value="0" />
         <Setter Property="MinHeight" Value="32" />
@@ -577,22 +585,23 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            CornerRadius="{TemplateBinding CornerRadius}"
-                            Padding="{TemplateBinding Padding}">
+                    <Grid x:Name="Root" Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}">
                         <VisualStateManager.VisualStateGroups>
                             <VisualStateGroup x:Name="CommonStates">
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Background" Value="{StaticResource BiliControlFillHoverBrush}" />
-                                        <Setter Target="Cp.Foreground" Value="{StaticResource BiliTextPrimaryBrush}" />
+                                        <Setter Target="HoverBd.Opacity" Value="1" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Opacity" Value="0.82" />
+                                        <Setter Target="PressedBd.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="Root.Opacity" Value="0.45" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -600,18 +609,24 @@
                                 <VisualState x:Name="Unchecked" />
                                 <VisualState x:Name="Checked">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Background" Value="{StaticResource BiliAccentSoftFillStrongBrush}" />
+                                        <Setter Target="CheckedBd.Opacity" Value="1" />
                                         <Setter Target="Cp.Foreground" Value="{StaticResource BiliAccentTextOnCardBrush}" />
+                                        <Setter Target="Cp.FontWeight" Value="SemiBold" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Indeterminate" />
                             </VisualStateGroup>
                         </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="BaseBd" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" />
+                        <Border x:Name="HoverBd" Background="{StaticResource BiliControlFillHoverBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
+                        <Border x:Name="PressedBd" Background="{StaticResource BiliControlFillPressedBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
+                        <Border x:Name="CheckedBd" Background="{StaticResource BiliAccentSoftFillStrongBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
                         <ContentPresenter x:Name="Cp"
+                                          Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           Foreground="{TemplateBinding Foreground}" />
-                    </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -894,7 +909,7 @@
         </Setter>
     </Style>
 
-    <!-- 1:1 复刻原版 WPF Settings 分段单选胶囊（BiliSortChipStyle） -->
+    <!-- 1:1 复刻原版 WPF Settings 分段单选胶囊（BiliSortChipStyle；分层 Border 杜绝悬停离开抹掉选中底色） -->
     <Style x:Key="BiliSortChipStyle" TargetType="RadioButton">
         <Setter Property="MinWidth" Value="0" />
         <Setter Property="MinHeight" Value="34" />
@@ -911,28 +926,23 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd"
-                            Background="{TemplateBinding Background}"
-                            BorderBrush="{TemplateBinding BorderBrush}"
-                            BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="{TemplateBinding CornerRadius}"
-                            Padding="{TemplateBinding Padding}">
+                    <Grid x:Name="Root" Background="Transparent" CornerRadius="{TemplateBinding CornerRadius}">
                         <VisualStateManager.VisualStateGroups>
                             <VisualStateGroup x:Name="CommonStates">
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Background" Value="{StaticResource BiliControlFillHoverBrush}" />
+                                        <Setter Target="HoverBd.Opacity" Value="1" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Background" Value="{StaticResource BiliControlFillPressedBrush}" />
+                                        <Setter Target="PressedBd.Opacity" Value="1" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Opacity" Value="0.45" />
+                                        <Setter Target="Root.Opacity" Value="0.45" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -940,8 +950,7 @@
                                 <VisualState x:Name="Unchecked" />
                                 <VisualState x:Name="Checked">
                                     <VisualState.Setters>
-                                        <Setter Target="Bd.Background" Value="{StaticResource BiliAccentSoftFillBrush}" />
-                                        <Setter Target="Bd.BorderBrush" Value="{StaticResource BiliAccentBrush}" />
+                                        <Setter Target="CheckedBd.Opacity" Value="1" />
                                         <Setter Target="Cp.Foreground" Value="{StaticResource BiliAccentTextBrush}" />
                                         <Setter Target="Cp.FontWeight" Value="SemiBold" />
                                     </VisualState.Setters>
@@ -949,12 +958,26 @@
                                 <VisualState x:Name="Indeterminate" />
                             </VisualStateGroup>
                         </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="BaseBd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}" />
+                        <Border x:Name="HoverBd" Background="{StaticResource BiliControlFillHoverBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
+                        <Border x:Name="PressedBd" Background="{StaticResource BiliControlFillPressedBrush}" CornerRadius="{TemplateBinding CornerRadius}" Opacity="0" />
+                        <Border x:Name="CheckedBd"
+                                Background="{StaticResource BiliAccentSoftFillBrush}"
+                                BorderBrush="{StaticResource BiliAccentBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Opacity="0" />
                         <ContentPresenter x:Name="Cp"
+                                          Margin="{TemplateBinding Padding}"
                                           Content="{TemplateBinding Content}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                           Foreground="{TemplateBinding Foreground}" />
-                    </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

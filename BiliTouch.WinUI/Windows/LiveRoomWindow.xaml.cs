@@ -53,10 +53,12 @@ public sealed partial class LiveRoomWindow : Window
     private MpvSwapChainEngine? _engine;
     private CoreLiveDanmakuClient? _wsClient;
     private WinUiPrecisionTouchpadInput? _precisionTouchpad;
+    private WinUiSmtcBridge? _smtc;
 
     private bool _dmEnabled = true;
     private bool _isPaused;
     private bool _isFullscreen;
+    private bool _isPip;
     private bool _isFillWindow;
     private bool _isPinnedTop;
     private bool _chatVisible = true;
@@ -168,6 +170,18 @@ public sealed partial class LiveRoomWindow : Window
         {
             var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
             if (File.Exists(icon)) AppWindow.SetIcon(icon);
+            AppWindow.Changed += (_, args) =>
+            {
+                if (args.DidPresenterChange && _isPip && AppWindow.Presenter?.Kind != AppWindowPresenterKind.CompactOverlay)
+                {
+                    _isPip = false;
+                    if (AppWindow.Presenter is OverlappedPresenter opRestored)
+                        opRestored.IsAlwaysOnTop = _isPinnedTop;
+                    ApplyChromeAndPipLayout();
+                }
+                if (args.DidPositionChange || args.DidSizeChange)
+                    _engine?.RefreshDisplayMetrics();
+            };
         }
 
         _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); TouchOsd.Visibility = Visibility.Collapsed; };
@@ -188,6 +202,11 @@ public sealed partial class LiveRoomWindow : Window
         _autoReconnectTimer.Tick += OnAutoReconnectTimerTick;
 
         ChatList.ItemsSource = _chats;
+        WinUiQuickCopyHelper.Attach(
+            AnnouncementHost,
+            () => AnnouncementText.Text,
+            label: "直播公告",
+            onFeedback: msg => ShowOsd(msg, "\uE8C8"));
         RootGrid.Loaded += OnLoaded;
         Activated += (_, _) => _precisionTouchpad?.RefreshChildHooks();
         WinUiThemeManager.ThemeChanged += OnThemeOrSkinChanged;
@@ -241,6 +260,8 @@ public sealed partial class LiveRoomWindow : Window
         UnhookChatScrollViewer();
         _wsClient?.Dispose();
         _wsClient = null;
+        _smtc?.Dispose();
+        _smtc = null;
         var eng = _engine;
         _engine = null;
         if (eng != null)
@@ -298,7 +319,13 @@ public sealed partial class LiveRoomWindow : Window
         {
             _engine = new MpvSwapChainEngine();
             var dpi = (float)Math.Clamp(WindowChromeHelper.GetDpiScale(this), 0.5, 4.0);
-            _engine.AttachPanel(LiveSwapChainPanel, DispatcherQueue, dpi);
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            _engine.AttachPanel(LiveSwapChainPanel, DispatcherQueue, dpi, hwnd);
+            _smtc = new WinUiSmtcBridge(DispatcherQueue);
+            _smtc.PlayRequested += () => { if (!_disposed && _isPaused) TogglePause(); };
+            _smtc.PauseRequested += () => { if (!_disposed && !_isPaused) TogglePause(); };
+            _smtc.StopRequested += () => { if (!_disposed && !_isPaused) TogglePause(); };
+            _smtc.Attach(hwnd);
             _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
             ApplyEnhancementFromSettings();
             _engine.StateChanged += OnEngineStateChanged;
@@ -360,6 +387,7 @@ public sealed partial class LiveRoomWindow : Window
 
             RoomTitleText.Text = string.IsNullOrWhiteSpace(details.Title) ? $"直播间 {_roomId}" : details.Title;
             Title = $"{RoomTitleText.Text} - {details.Anchor} · BiliTouch 直播";
+            _smtc?.UpdateMetadata(RoomTitleText.Text, details.Anchor, details.Face, canNext: false, canPrevious: false);
             AnchorNameText.Text = string.IsNullOrWhiteSpace(details.Anchor) ? "主播" : details.Anchor;
             AreaText.Text = details.Area;
             AreaDivider.Visibility = string.IsNullOrWhiteSpace(details.Area) ? Visibility.Collapsed : Visibility.Visible;
@@ -873,6 +901,7 @@ public sealed partial class LiveRoomWindow : Window
         }
 
         UpdateLiveStatsBadgeIfVisible();
+        _smtc?.UpdatePlaybackState(st);
     }
 
     private void ShowPlaybackState(string text, bool showRetry, bool showSpinner = false)
@@ -1491,8 +1520,8 @@ public sealed partial class LiveRoomWindow : Window
             ("显卡硬件VSR", "显卡硬件 AI 超分（自动 RTX / Intel VSR）"),
             ("NVIDIA_VSR", "NVIDIA RTX Video Super Resolution"),
             ("INTEL_VSR", "Intel Video Super Resolution"),
-            ("高性能", "EWA 超分 + CAS 锐化 + 去色带"),
-            ("默认", "Spline36 超分 + CAS 锐化"),
+            ("自动厂商增强", "EWA 超分 + CAS 锐化 + 去色带"),
+            ("视频处理器缩放", "Spline36 超分 + CAS 锐化"),
             ("仅EWA超分", "仅 EWA 纯超分（不叠锐化）"),
             ("仅Spline36超分", "仅 Spline36 纯缩放")
         ];
@@ -1728,9 +1757,9 @@ public sealed partial class LiveRoomWindow : Window
 
     private void ApplyResponsiveChatLayout()
     {
-        var showChat = !_isFullscreen && !_isFillWindow && _chatVisible;
+        var showChat = !_isFullscreen && !_isPip && !_isFillWindow && _chatVisible;
         var w = RootGrid.ActualWidth > 100 ? RootGrid.ActualWidth : 1280;
-        var stacked = !_isFullscreen && w < 820;
+        var stacked = !_isFullscreen && !_isPip && w < 820;
 
         if (stacked)
         {
@@ -1767,13 +1796,40 @@ public sealed partial class LiveRoomWindow : Window
     private void SetFullscreen(bool full)
     {
         if (AppWindow == null) return;
+        if (full && _isPip) _isPip = false;
         _isFullscreen = full;
         AppWindow.SetPresenter(full ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
-        ChromeRow.Height = full ? new GridLength(0) : new GridLength(44);
-        HeaderRow.Height = full ? new GridLength(0) : GridLength.Auto;
-        TitleBar.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
-        RoomHeader.Visibility = full ? Visibility.Collapsed : Visibility.Visible;
-        FullscreenIcon.Text = full ? "\uE73F" : "\uE92D";
+        if (!full && AppWindow.Presenter is OverlappedPresenter op)
+            op.IsAlwaysOnTop = _isPinnedTop;
+        ApplyChromeAndPipLayout();
+    }
+
+    private void SetPip(bool pip)
+    {
+        if (AppWindow == null) return;
+        if (pip && _isFullscreen) _isFullscreen = false;
+        _isPip = pip;
+        AppWindow.SetPresenter(pip ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped);
+        if (pip)
+        {
+            var dpi = Math.Clamp(WindowChromeHelper.GetDpiScale(this), 0.75, 4.0);
+            AppWindow.Resize(new Windows.Graphics.SizeInt32((int)Math.Round(464 * dpi), (int)Math.Round(261 * dpi)));
+        }
+        else if (AppWindow.Presenter is OverlappedPresenter op)
+        {
+            op.IsAlwaysOnTop = _isPinnedTop;
+        }
+        ApplyChromeAndPipLayout();
+    }
+
+    private void ApplyChromeAndPipLayout()
+    {
+        var hideChrome = _isFullscreen || _isPip;
+        ChromeRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
+        HeaderRow.Height = hideChrome ? new GridLength(0) : GridLength.Auto;
+        TitleBar.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
+        RoomHeader.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
+        FullscreenIcon.Text = _isFullscreen ? "\uE73F" : "\uE92D";
         ApplyResponsiveChatLayout();
         UpdateDragRects();
         RestartControlsAutoHide();
@@ -2326,22 +2382,45 @@ public sealed partial class LiveRoomWindow : Window
         _singleTapTimer.Start();
     }
 
+    private int _wheelVolumeAccum;
+    private DispatcherTimer? _volumeSaveDebounce;
+
     private void OnStagePointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
         if (Environment.TickCount64 < _pinchVolumeSuppressUntil) return;
         var props = e.GetCurrentPoint(StageHost).Properties;
         var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (props.IsHorizontalMouseWheel || shiftDown) return;
+        var ctrlDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (props.IsHorizontalMouseWheel || shiftDown || ctrlDown) return;
 
         var delta = props.MouseWheelDelta;
         if (delta == 0) return;
-        var step = delta > 0 ? 5 : -5;
+        // 反向滚动立刻清零残余累积，按标准 120 格步进，杜绝精密触控板/高分滚轮灵敏度过冲
+        if ((_wheelVolumeAccum > 0 && delta < 0) || (_wheelVolumeAccum < 0 && delta > 0))
+            _wheelVolumeAccum = 0;
+        _wheelVolumeAccum += delta;
+        var notches = _wheelVolumeAccum / 120;
+        if (notches == 0)
+        {
+            e.Handled = true;
+            return;
+        }
+        _wheelVolumeAccum -= notches * 120;
+
+        var step = notches * 5;
         var v = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) + step, 0, 100);
         _engine?.SetVolume(v);
         if (v > 0 && _engine?.IsMuted == true) _engine.SetMuted(false);
         CoreSvc.Settings.PlayerVolume = v;
-        CoreSvc.Settings.Save();
+        if (_volumeSaveDebounce == null)
+        {
+            _volumeSaveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+            _volumeSaveDebounce.Tick += (_, _) => { _volumeSaveDebounce.Stop(); CoreSvc.Settings.Save(); };
+        }
+        _volumeSaveDebounce.Stop();
+        _volumeSaveDebounce.Start();
         UpdateVolumeIconVisual();
         ShowOsd($"音量 {v}%", v == 0 ? "\uE74F" : "\uE767");
         e.Handled = true;
@@ -2361,6 +2440,7 @@ public sealed partial class LiveRoomWindow : Window
     {
         if (button != 1) return false;
         if (_isFullscreen) { SetFullscreen(false); return true; }
+        if (_isPip) { SetPip(false); return true; }
         if (_isFillWindow) { ToggleFillWindow(); return true; }
         Close();
         return true;
@@ -2423,6 +2503,22 @@ public sealed partial class LiveRoomWindow : Window
         }
         menu.Items.Add(aspectSub);
 
+        var rotateSub = new MenuFlyoutSubItem { Text = $"画面旋转（{_engine?.VideoRotation ?? 0}°）" };
+        var curRot = _engine?.VideoRotation ?? 0;
+        foreach (var (deg, label) in new[] { (0, "0°（正常）"), (90, "90°（顺时针）"), (180, "180°（倒置）"), (270, "270°（逆时针）") })
+        {
+            var d = deg;
+            var lbl = label;
+            var mi = new ToggleMenuFlyoutItem { Text = lbl, IsChecked = curRot == d };
+            mi.Click += (_, _) => { _engine?.SetVideoRotation(d); ShowOsd($"画面旋转：{lbl}", "\uE7AD"); };
+            rotateSub.Items.Add(mi);
+        }
+        menu.Items.Add(rotateSub);
+
+        var shotItem = new MenuFlyoutItem { Text = "截取当前画面 (Ctrl+S)", Icon = new FontIcon { Glyph = "\uE722" } };
+        shotItem.Click += (_, _) => _ = CaptureLiveScreenshotAsync();
+        menu.Items.Add(shotItem);
+
         menu.Items.Add(new MenuFlyoutSeparator());
 
         if (_qualityOptions.Count > 0)
@@ -2457,6 +2553,10 @@ public sealed partial class LiveRoomWindow : Window
         var fillItem = new ToggleMenuFlyoutItem { Text = "铺满窗口 (W)", IsChecked = _isFillWindow };
         fillItem.Click += (_, _) => ToggleFillWindow();
         viewSub.Items.Add(fillItem);
+
+        var pipItem = new ToggleMenuFlyoutItem { Text = "画中画小窗 (P)", IsChecked = _isPip };
+        pipItem.Click += (_, _) => SetPip(!_isPip);
+        viewSub.Items.Add(pipItem);
 
         var chatItem = new ToggleMenuFlyoutItem { Text = "显示右侧实时弹幕栏", IsChecked = _chatVisible && !_isFillWindow };
         chatItem.Click += (_, _) => OnChatToggleClick(this, new RoutedEventArgs());
@@ -2521,6 +2621,12 @@ public sealed partial class LiveRoomWindow : Window
         }
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (ctrl && !alt && e.Key == VirtualKey.S)
+        {
+            _ = CaptureLiveScreenshotAsync();
+            e.Handled = true;
+            return;
+        }
         if (ctrl || alt) return;
 
         switch (e.Key)
@@ -2537,6 +2643,10 @@ public sealed partial class LiveRoomWindow : Window
                 break;
             case VirtualKey.W:
                 ToggleFillWindow();
+                e.Handled = true;
+                break;
+            case VirtualKey.P:
+                SetPip(!_isPip);
                 e.Handled = true;
                 break;
             case VirtualKey.M:
@@ -2573,10 +2683,49 @@ public sealed partial class LiveRoomWindow : Window
                 break;
             case VirtualKey.Escape:
                 if (_isFullscreen) SetFullscreen(false);
+                else if (_isPip) SetPip(false);
                 else if (_isFillWindow) ToggleFillWindow();
                 else Close();
                 e.Handled = true;
                 break;
+        }
+    }
+
+    private async Task CaptureLiveScreenshotAsync()
+    {
+        var eng = _engine;
+        if (_disposed || eng == null || !eng.IsInitialized) return;
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "BiliTouch");
+            Directory.CreateDirectory(dir);
+            var fileName = $"BiliTouch_Live_{_roomId}_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+            var outPath = Path.Combine(dir, fileName);
+            var ok = await Task.Run(() => eng.CaptureScreenshotToFile(outPath, includeSubtitles: false));
+            if (_disposed) return;
+            if (!ok || !File.Exists(outPath))
+            {
+                ShowOsd("截图失败", "\uE783");
+                return;
+            }
+            try
+            {
+                var sf = await Windows.Storage.StorageFile.GetFileFromPathAsync(outPath);
+                var dp = new DataPackage();
+                dp.SetStorageItems(new[] { sf });
+                dp.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromFile(sf));
+                Clipboard.SetContent(dp);
+                ShowOsd($"已保存并复制截图：{fileName}", "\uE722");
+            }
+            catch
+            {
+                ShowOsd($"截图已保存：{fileName}", "\uE722");
+            }
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (!_disposed) ShowOsd("截图失败", "\uE783");
         }
     }
 

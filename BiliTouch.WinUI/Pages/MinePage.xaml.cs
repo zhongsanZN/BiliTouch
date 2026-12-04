@@ -85,6 +85,10 @@ public sealed partial class MinePage : Page
         _syncingTabs = false;
 
         MyVideosRepeater.ItemsSource = _myVideos;
+        WinUiQuickCopyHelper.Attach(
+            ProfileSignHost,
+            () => ProfileSignText.Text is { Length: > 0 } t && t != "还没有填写个性签名" && t != "个人资料暂时无法加载" ? t : null,
+            label: "个人简介");
 
         HistoryWall.ExtraActionLabel = "删除此条历史";
         HistoryWall.ExtraActionClicked += OnDeleteHistoryItem;
@@ -93,6 +97,12 @@ public sealed partial class MinePage : Page
 
         FavWall.ExtraActionLabel = "移出此收藏夹";
         FavWall.ExtraActionClicked += OnRemoveFavItem;
+
+        // 订阅全站用户状态总线：在播放器/直播间/卡片操作后自动标脏或即时刷新对应页签
+        UserStateBus.Instance.SubscribeHistory(this, static (p, _) => p.InvalidateTab(1));
+        UserStateBus.Instance.SubscribeFavorite(this, static (p, _) => p.InvalidateTab(2));
+        UserStateBus.Instance.SubscribeWatchLater(this, static (p, _) => p.InvalidateTab(3));
+        UserStateBus.Instance.SubscribeFollow(this, static (p, _) => p.InvalidateTab(0));
         FavWall.LoadMoreRequested += () => _ = LoadFavVideosAsync(reset: false);
         FavWall.RetryRequested += () => _ = LoadFavVideosAsync(reset: true);
 
@@ -441,23 +451,50 @@ public sealed partial class MinePage : Page
         catch { }
     }
 
+    private void InvalidateTab(int idx)
+    {
+        if (idx < 0 || idx >= _tabLoaded.Length) return;
+        _tabLoaded[idx] = false;
+        if (_activeTab == idx && IsLoaded && CoreSvc.Session.HasLogin)
+        {
+            _tabLoaded[idx] = true;
+            switch (idx)
+            {
+                case 0: _ = LoadOverviewAsync(); break;
+                case 1: _ = LoadHistoryAsync(reset: true); break;
+                case 2: _ = LoadFavFoldersAsync(); break;
+                case 3: _ = LoadLaterAsync(); break;
+            }
+        }
+    }
+
     private void OnLoginClick(object sender, RoutedEventArgs e) => AppShell.OpenLogin();
 
     // ---- 历史 / 收藏 / 稍后再看 / 离线缓存 ----
 
+    private bool _historyHasMore = true;
+    private int _historyGen;
+    private bool _favHasMore = true;
+    private int _favGen;
+
     private async Task LoadHistoryAsync(bool reset)
     {
         if (!CoreSvc.Session.HasLogin) { HistoryWall.ShowEmpty("登录后可查看云端观看历史"); return; }
-        if (reset) { _historyPage = 1; _allHistory.Clear(); HistoryWall.ShowLoading("正在加载观看历史…"); }
+        if (!reset && !_historyHasMore) return;
+        var myGen = reset ? ++_historyGen : _historyGen;
+        if (reset) { _historyPage = 1; _historyHasMore = true; _allHistory.Clear(); HistoryWall.ShowLoading("正在加载观看历史…"); }
         else HistoryWall.SetLoadingMore(true);
 
         var (ok, err, items) = await CoreSvc.Api.GetCloudHistoryAsync(_historyPage, 30);
+        if (myGen != _historyGen) return;
         HistoryWall.SetLoadingMore(false);
         if (!ok || items == null || items.Count == 0)
         {
             if (reset) HistoryWall.ShowEmpty(err ?? "暂无观看历史", showRetry: true);
+            else _historyHasMore = false;
             return;
         }
+        if (items.Count < 30) _historyHasMore = false;
         _historyPage++;
         _allHistory.AddRange(items);
         ApplyHistoryFilter();
@@ -476,16 +513,37 @@ public sealed partial class MinePage : Page
 
     private async void OnDeleteHistoryItem(VideoItem item)
     {
-        if (item.Aid <= 0) return;
-        var res = await CoreSvc.Api.DeleteHistoryAsync(item.Aid);
-        if (res.ok) { _allHistory.Remove(item); HistoryWall.RemoveItem(item); AppShell.ShowToast("已删除历史记录"); }
+        try
+        {
+            if (item.Aid <= 0) return;
+            var res = await CoreSvc.Api.DeleteHistoryAsync(item.Aid);
+            if (res.ok) { _allHistory.Remove(item); HistoryWall.RemoveItem(item); AppShell.ShowToast("已删除历史记录"); }
+            else AppShell.ShowToast($"删除失败：{res.err}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"删除失败：{ex.Message}"); }
     }
 
     private async void OnClearHistoryClick(object sender, RoutedEventArgs e)
     {
-        if (!CoreSvc.Session.HasLogin) return;
-        var res = await CoreSvc.Api.ClearHistoryAsync();
-        if (res.ok) { _allHistory.Clear(); HistoryWall.Clear(); HistoryWall.ShowEmpty("历史记录已清空"); AppShell.ShowToast("历史记录已清空"); }
+        try
+        {
+            if (!CoreSvc.Session.HasLogin || XamlRoot == null) return;
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "清空云端观看历史",
+                Content = "确定要清空你的全部 B 站云端观看历史吗？该操作不可撤销。",
+                PrimaryButtonText = "确定清空",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var res = await CoreSvc.Api.ClearHistoryAsync();
+            if (res.ok) { _allHistory.Clear(); _historyHasMore = false; HistoryWall.Clear(); HistoryWall.ShowEmpty("历史记录已清空"); AppShell.ShowToast("历史记录已清空"); }
+            else AppShell.ShowToast($"清空失败：{res.err}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"清空失败：{ex.Message}"); }
     }
 
     private async Task LoadFavFoldersAsync()
@@ -522,24 +580,168 @@ public sealed partial class MinePage : Page
                 Background = Application.Current.Resources[active ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush,
                 Foreground = Application.Current.Resources[active ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush
             };
+            if (!folder.IsDefault)
+                ToolTipService.SetToolTip(btn, "右键可重命名或删除此收藏夹");
             btn.Click += (_, _) => { _selectedFolderId = folder.Id; RebuildFavFolderChips(); _ = LoadFavVideosAsync(reset: true); };
+
+            var flyout = new MenuFlyout();
+            var miRefresh = new MenuFlyoutItem { Text = "刷新此收藏夹", Icon = new FontIcon { Glyph = "\uE72C" } };
+            miRefresh.Click += (_, _) => { _selectedFolderId = folder.Id; RebuildFavFolderChips(); _ = LoadFavVideosAsync(reset: true); };
+            flyout.Items.Add(miRefresh);
+            if (!folder.IsDefault)
+            {
+                var miRename = new MenuFlyoutItem { Text = "重命名收藏夹", Icon = new FontIcon { Glyph = "\uE8AC" } };
+                miRename.Click += (_, _) => _ = ShowRenameFavFolderDialogAsync(folder);
+                flyout.Items.Add(miRename);
+
+                var miDelete = new MenuFlyoutItem { Text = "删除收藏夹", Icon = new FontIcon { Glyph = "\uE74D" } };
+                miDelete.Click += (_, _) => _ = ShowDeleteFavFolderDialogAsync(folder);
+                flyout.Items.Add(miDelete);
+            }
+            btn.ContextFlyout = flyout;
             FavFolderChips.Children.Add(btn);
         }
+
+        if (CoreSvc.Session.HasLogin)
+        {
+            var addBtn = new Button
+            {
+                Content = "+ 新建收藏夹",
+                Padding = new Thickness(12, 6, 12, 6),
+                CornerRadius = new CornerRadius(8),
+                Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style
+            };
+            addBtn.Click += (_, _) => _ = ShowCreateFavFolderDialogAsync();
+            FavFolderChips.Children.Add(addBtn);
+        }
+    }
+
+    private async Task ShowCreateFavFolderDialogAsync()
+    {
+        try
+        {
+            if (XamlRoot == null || !CoreSvc.Session.HasLogin) return;
+            var titleBox = new TextBox { Header = "收藏夹名称", PlaceholderText = "最多 20 字", MaxLength = 20 };
+            var introBox = new TextBox { Header = "简介（可选）", PlaceholderText = "给收藏夹写一句话简介…", MaxLength = 200 };
+            var privCheck = new CheckBox { Content = "设为私密收藏夹（仅自己可见）", IsChecked = false };
+            var panel = new StackPanel { Spacing = 10 };
+            panel.Children.Add(titleBox);
+            panel.Children.Add(introBox);
+            panel.Children.Add(privCheck);
+
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "新建收藏夹",
+                Content = panel,
+                PrimaryButtonText = "创建",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var name = titleBox.Text.Trim();
+            if (string.IsNullOrEmpty(name)) { AppShell.ShowToast("请输入收藏夹名称"); return; }
+
+            var res = await CoreSvc.Api.CreateFavFolderAsync(name, introBox.Text.Trim(), privCheck.IsChecked == true);
+            if (res.ok)
+            {
+                if (res.mediaId > 0) _selectedFolderId = res.mediaId;
+                AppShell.ShowToast($"已创建收藏夹「{name}」");
+                await LoadFavFoldersAsync();
+            }
+            else
+            {
+                AppShell.ShowToast($"创建失败：{res.err}");
+            }
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"创建失败：{ex.Message}"); }
+    }
+
+    private async Task ShowRenameFavFolderDialogAsync(FavFolder folder)
+    {
+        try
+        {
+            if (XamlRoot == null || !CoreSvc.Session.HasLogin) return;
+            var titleBox = new TextBox { Header = "新名称", Text = folder.Title, MaxLength = 20 };
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "重命名收藏夹",
+                Content = titleBox,
+                PrimaryButtonText = "保存",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var name = titleBox.Text.Trim();
+            if (string.IsNullOrEmpty(name) || name == folder.Title) return;
+
+            var res = await CoreSvc.Api.EditFavFolderAsync(folder.Id, name);
+            if (res.ok)
+            {
+                AppShell.ShowToast($"已重命名为「{name}」");
+                await LoadFavFoldersAsync();
+            }
+            else
+            {
+                AppShell.ShowToast($"重命名失败：{res.err}");
+            }
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"重命名失败：{ex.Message}"); }
+    }
+
+    private async Task ShowDeleteFavFolderDialogAsync(FavFolder folder)
+    {
+        try
+        {
+            if (XamlRoot == null || !CoreSvc.Session.HasLogin || folder.IsDefault) return;
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "删除收藏夹",
+                Content = $"确定要永久删除收藏夹「{folder.Title}」（共 {folder.MediaCount} 个视频）吗？该操作不可撤销。",
+                PrimaryButtonText = "确定删除",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var res = await CoreSvc.Api.DeleteFavFolderAsync(folder.Id);
+            if (res.ok)
+            {
+                if (_selectedFolderId == folder.Id) _selectedFolderId = 0;
+                AppShell.ShowToast($"已删除收藏夹「{folder.Title}」");
+                await LoadFavFoldersAsync();
+            }
+            else
+            {
+                AppShell.ShowToast($"删除失败：{res.err}");
+            }
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"删除失败：{ex.Message}"); }
     }
 
     private async Task LoadFavVideosAsync(bool reset)
     {
         if (_selectedFolderId <= 0) return;
-        if (reset) { _favPage = 1; FavWall.ShowLoading("正在加载收藏视频…"); }
+        if (!reset && !_favHasMore) return;
+        var folderId = _selectedFolderId;
+        var myGen = reset ? ++_favGen : _favGen;
+        if (reset) { _favPage = 1; _favHasMore = true; FavWall.ShowLoading("正在加载收藏视频…"); }
         else FavWall.SetLoadingMore(true);
 
-        var (ok, err, items, _) = await CoreSvc.Api.GetFavResourcesAsync(_selectedFolderId, _favPage, 20);
+        var (ok, err, items, hasMore) = await CoreSvc.Api.GetFavResourcesAsync(folderId, _favPage, 20);
+        if (myGen != _favGen || folderId != _selectedFolderId) return;
         FavWall.SetLoadingMore(false);
         if (!ok || items == null || items.Count == 0)
         {
             if (reset) FavWall.ShowEmpty(err ?? "该收藏夹暂无视频");
+            else _favHasMore = false;
             return;
         }
+        _favHasMore = hasMore && items.Count >= 20;
         _favPage++;
         if (reset) FavWall.SetItems(items);
         else FavWall.AppendItems(items);
@@ -547,9 +749,14 @@ public sealed partial class MinePage : Page
 
     private async void OnRemoveFavItem(VideoItem item)
     {
-        if (_selectedFolderId <= 0 || item.Aid <= 0) return;
-        var res = await CoreSvc.Api.BatchDelFavResourcesAsync(_selectedFolderId, [item.Aid]);
-        if (res.ok) { FavWall.RemoveItem(item); AppShell.ShowToast("已移出收藏夹"); }
+        try
+        {
+            if (_selectedFolderId <= 0 || item.Aid <= 0) return;
+            var res = await CoreSvc.Api.BatchDelFavResourcesAsync(_selectedFolderId, [item.Aid]);
+            if (res.ok) { FavWall.RemoveItem(item); AppShell.ShowToast("已移出收藏夹"); }
+            else AppShell.ShowToast($"移出失败：{res.err}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"移出失败：{ex.Message}"); }
     }
 
     private async Task LoadLaterAsync()
@@ -565,16 +772,42 @@ public sealed partial class MinePage : Page
 
     private async void OnRemoveLaterItem(VideoItem item)
     {
-        if (item.Aid <= 0) return;
-        var res = await CoreSvc.Api.RemoveWatchLaterAsync(item.Aid);
-        if (res.ok) { LaterWall.RemoveItem(item); AppShell.ShowToast("已移出稍后再看"); }
+        try
+        {
+            if (item.Aid <= 0) return;
+            var res = await CoreSvc.Api.RemoveWatchLaterAsync(item.Aid);
+            if (res.ok)
+            {
+                LaterWall.RemoveItem(item);
+                UserStateBus.Instance.PublishWatchLater(item.Aid, item.Bvid, added: false);
+                AppShell.ShowToast("已移出稍后再看");
+            }
+            else AppShell.ShowToast($"移出失败：{res.err}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"移出失败：{ex.Message}"); }
     }
 
     private async void OnClearLaterClick(object sender, RoutedEventArgs e)
     {
-        if (!CoreSvc.Session.HasLogin) return;
-        var res = await CoreSvc.Api.ClearWatchLaterAsync();
-        if (res.ok) { LaterWall.Clear(); LaterWall.ShowEmpty("稍后再看已清空"); AppShell.ShowToast("稍后再看已清空"); }
+        try
+        {
+            if (!CoreSvc.Session.HasLogin || XamlRoot == null) return;
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "清空稍后再看",
+                Content = "确定要清空你的全部 B 站云端稍后再看列表吗？该操作不可撤销。",
+                PrimaryButtonText = "确定清空",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+
+            var res = await CoreSvc.Api.ClearWatchLaterAsync();
+            if (res.ok) { LaterWall.Clear(); LaterCountText.Text = "共 0 条稍后再看"; LaterWall.ShowEmpty("稍后再看已清空"); AppShell.ShowToast("稍后再看已清空"); }
+            else AppShell.ShowToast($"清空失败：{res.err}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"清空失败：{ex.Message}"); }
     }
 
     // ---- 离线缓存（1:1 复刻 WPF CachePage + CacheViewModel：双态/两级分组/导入/批量管理） ----
@@ -1261,7 +1494,7 @@ public sealed partial class MinePage : Page
     private void OnOpenCacheDirClick(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(AppPaths.DownloadDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.DownloadDir) { UseShellExecute = true });
+        LinkLauncher.OpenInExplorer(AppPaths.DownloadDir);
     }
 
     private void OnLogoutClick(object sender, RoutedEventArgs e)

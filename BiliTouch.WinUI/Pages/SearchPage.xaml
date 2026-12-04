@@ -45,6 +45,42 @@
             </StackPanel>
         </Border>
 
+        <!-- ===== 视频搜索排序与时长筛选（仅视频 Tab 显示） ===== -->
+        <StackPanel x:Name="VideoFilterBar"
+                    Orientation="Horizontal"
+                    Spacing="8"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Margin="0,70,24,0"
+                    Canvas.ZIndex="10">
+            <ComboBox x:Name="VideoSortBox"
+                      MinWidth="108"
+                      Height="32"
+                      FontSize="12.5"
+                      SelectedIndex="0"
+                      SelectionChanged="OnVideoFilterChanged"
+                      ToolTipService.ToolTip="视频排序方式">
+                <ComboBoxItem Content="综合排序" Tag="" />
+                <ComboBoxItem Content="最多播放" Tag="click" />
+                <ComboBoxItem Content="最新发布" Tag="pubdate" />
+                <ComboBoxItem Content="最多弹幕" Tag="dm" />
+                <ComboBoxItem Content="最多收藏" Tag="stow" />
+            </ComboBox>
+            <ComboBox x:Name="VideoDurationBox"
+                      MinWidth="112"
+                      Height="32"
+                      FontSize="12.5"
+                      SelectedIndex="0"
+                      SelectionChanged="OnVideoFilterChanged"
+                      ToolTipService.ToolTip="视频时长筛选">
+                <ComboBoxItem Content="全部时长" Tag="0" />
+                <ComboBoxItem Content="10分钟以下" Tag="1" />
+                <ComboBoxItem Content="10-30分钟" Tag="2" />
+                <ComboBoxItem Content="30-60分钟" Tag="3" />
+                <ComboBoxItem Content="60分钟以上" Tag="4" />
+            </ComboBox>
+        </StackPanel>
+
         <!-- ===== 结果区（Margin="0,112,0,0" 严格对齐全站 112px 共享顶栏，5 类别触控跟手横滑） ===== -->
         <Grid x:Name="PanesHost" Margin="0,112,0,0">
             <!-- 0: 视频 -->
@@ -273,8 +309,9 @@
                         </StackPanel>
 
                         <TextBlock x:Name="EmptyDropdownHint"
-                                   Text="输入关键词回车搜索，也支持直接输入 BV 号或 uid:编号"
+                                   Text="输入关键词回车搜索，也支持直接粘贴 BV / AV / ep / ss / cv / 直播 / 空间 / b23.tv 链接"
                                    FontSize="12"
+                                   TextWrapping="Wrap"
                                    Foreground="{StaticResource BiliTextTertiaryBrush}"
                                    Visibility="Collapsed" />
                     </StackPanel>

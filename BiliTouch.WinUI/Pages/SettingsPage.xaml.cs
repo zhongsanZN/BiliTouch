@@ -367,6 +367,11 @@ public sealed partial class SettingsPage : Page
         foreach (var (id, cb) in _sponsorCheckBoxes) cb.IsChecked = sbSet.Contains(id);
         UpdateSponsorSummary(sbSet);
 
+        SubtitleEnabledToggle.IsOn = s.SubtitleEnabled;
+        SelectByTag(SubtitleLangBox, s.PreferredSubtitleLang ?? "");
+        SubtitleFontScaleSlider.Value = Math.Clamp(s.SubtitleFontScalePercent, 75, 200);
+        SubtitleFontScaleSlider.Header = $"字幕字号缩放 ({(int)SubtitleFontScaleSlider.Value}%)";
+
         // ---- 数据管理 & 关于 ----
         CacheLocationText.Text = AppPaths.DownloadDir;
         DataDirText.Text = AppPaths.DataDir;
@@ -491,8 +496,50 @@ public sealed partial class SettingsPage : Page
         var (imgCount, imgBytes) = await Task.Run(WinUiImageCache.GetStats);
         ImgCacheSizeText.Text = imgCount > 0 ? $"{FormatBytes(imgBytes)}（共 {imgCount} 张缓存封面）" : "0 MB（暂无缓存）";
 
-        var (vidCount, vidBytes) = await Task.Run(ShortVideoCache.GetStats);
-        VideoCacheSizeText.Text = vidCount > 0 ? $"{FormatBytes(vidBytes)}（共 {vidCount} 条短视频合流缓存）" : "0 MB（暂无缓存）";
+        var (vidCount, vidBytes) = await Task.Run(() =>
+        {
+            var (sc, sb) = ShortVideoCache.GetStats();
+            var (rc, rb) = GetExternalRemuxCacheStats();
+            return (sc + rc, sb + rb);
+        });
+        VideoCacheSizeText.Text = vidCount > 0 ? $"{FormatBytes(vidBytes)}（共 {vidCount} 条合流缓存）" : "0 MB（暂无缓存）";
+    }
+
+    private static (int count, long bytes) GetExternalRemuxCacheStats()
+    {
+        try
+        {
+            var dir = Path.Combine(AppPaths.CacheDir, "external-remux");
+            if (!Directory.Exists(dir)) return (0, 0);
+            var files = Directory.GetFiles(dir, "*.mp4");
+            long total = 0;
+            foreach (var f in files)
+                try { total += new FileInfo(f).Length; } catch { }
+            return (files.Length, total);
+        }
+        catch { return (0, 0); }
+    }
+
+    private static long ClearExternalRemuxCache()
+    {
+        long freed = 0;
+        try
+        {
+            var dir = Path.Combine(AppPaths.CacheDir, "external-remux");
+            if (!Directory.Exists(dir)) return 0;
+            foreach (var f in Directory.GetFiles(dir))
+            {
+                try
+                {
+                    var len = new FileInfo(f).Length;
+                    File.Delete(f);
+                    freed += len;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return freed;
     }
 
     private static string FormatBytes(long bytes)
@@ -1163,6 +1210,26 @@ public sealed partial class SettingsPage : Page
 
     private void OnDmKeywordsTextChanged(object sender, TextChangedEventArgs e) => UpdateDanmakuRuleCount();
 
+    private void OnSubtitleSettingsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.UpdateSubtitleSettings(enabled: SubtitleEnabledToggle.IsOn);
+    }
+
+    private void OnSubtitleLangChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || SubtitleLangBox.SelectedItem is not ComboBoxItem item) return;
+        CoreSvc.Settings.UpdateSubtitleSettings(preferredLang: item.Tag?.ToString() ?? "");
+    }
+
+    private void OnSubtitleFontScaleChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_loading) return;
+        var pct = (int)Math.Round(e.NewValue);
+        SubtitleFontScaleSlider.Header = $"字幕字号缩放 ({pct}%)";
+        CoreSvc.Settings.UpdateSubtitleSettings(fontScalePercent: pct);
+    }
+
     private void OnDmKeywordsLostFocus(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
@@ -1213,7 +1280,7 @@ public sealed partial class SettingsPage : Page
     private void OnOpenDownloadDirClick(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(AppPaths.DownloadDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.DownloadDir) { UseShellExecute = true });
+        LinkLauncher.OpenInExplorer(AppPaths.DownloadDir);
     }
 
     private async void OnChangeDownloadDirClick(object sender, RoutedEventArgs e)
@@ -1245,22 +1312,30 @@ public sealed partial class SettingsPage : Page
 
     private async void OnClearImgCacheClick(object sender, RoutedEventArgs e)
     {
-        var freed = await Task.Run(WinUiImageCache.ClearAll);
-        await RefreshAccountAndCacheStatsAsync();
-        AppShell.ShowToast($"已清理封面图片缓存，释放 {FormatBytes(freed)}");
+        try
+        {
+            var freed = await Task.Run(WinUiImageCache.ClearAll);
+            await RefreshAccountAndCacheStatsAsync();
+            AppShell.ShowToast($"已清理封面图片缓存，释放 {FormatBytes(freed)}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"清理失败：{ex.Message}"); }
     }
 
     private async void OnClearVideoCacheClick(object sender, RoutedEventArgs e)
     {
-        var freed = await Task.Run(ShortVideoCache.ClearAll);
-        await RefreshAccountAndCacheStatsAsync();
-        AppShell.ShowToast($"已清理短视频缓存，释放 {FormatBytes(freed)}");
+        try
+        {
+            var freed = await Task.Run(() => ShortVideoCache.ClearAll() + ClearExternalRemuxCache());
+            await RefreshAccountAndCacheStatsAsync();
+            AppShell.ShowToast($"已清理视频合流缓存，释放 {FormatBytes(freed)}");
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"清理失败：{ex.Message}"); }
     }
 
     private void OnOpenDataDirClick(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(AppPaths.DataDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.DataDir) { UseShellExecute = true });
+        LinkLauncher.OpenInExplorer(AppPaths.DataDir);
     }
 
     // ---- 关于与更新事件处理器 ----
@@ -1420,20 +1495,24 @@ public sealed partial class SettingsPage : Page
     private void OnOpenBackupsDirClick(object sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(MigrationBackupService.BackupsRootDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", MigrationBackupService.BackupsRootDir) { UseShellExecute = true });
+        LinkLauncher.OpenInExplorer(MigrationBackupService.BackupsRootDir);
     }
 
     private async void OnPreviewMigrationGuideClick(object sender, RoutedEventArgs e)
     {
-        if (App.MainWindow != null)
-            await App.MainWindow.ShowV040MigrationPromptAsync(manualPreview: true);
+        try
+        {
+            if (App.MainWindow != null)
+                await App.MainWindow.ShowV040MigrationPromptAsync(manualPreview: true);
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
     }
 
     private void OnRefreshRollbackListClick(object sender, RoutedEventArgs e) =>
         _ = LoadRollbackReleasesAsync(forceRefresh: true);
 
     private void OnOpenAllReleasesClick(object sender, RoutedEventArgs e) =>
-        Process.Start(new ProcessStartInfo(CoreUpdateService.AllReleasesPageUrl) { UseShellExecute = true });
+        LinkLauncher.OpenInSystemBrowser(CoreUpdateService.AllReleasesPageUrl);
 
     private async Task LoadRollbackReleasesAsync(bool forceRefresh)
     {
@@ -1515,7 +1594,7 @@ public sealed partial class SettingsPage : Page
 
         if (!target.HasSetup)
         {
-            Process.Start(new ProcessStartInfo(target.ReleaseUrl) { UseShellExecute = true });
+            LinkLauncher.OpenInSystemBrowser(target.ReleaseUrl);
             return;
         }
 

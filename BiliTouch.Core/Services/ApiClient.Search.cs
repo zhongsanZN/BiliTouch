@@ -23,7 +23,7 @@ public partial class ApiClient
     ///   两者的**分页字段都是同一套**(numResults / pagesize=40), 但直播每页给 40 条而视频给 20 条,
     ///   所以"还有没有下一页"的页大小必须跟着 kind 走(见下面 SearchPageSize)。
     /// </summary>
-    public async Task<SearchData> SearchAsync(string keyword, int page, ContentKind kind = ContentKind.Video)
+    public async Task<SearchData> SearchAsync(string keyword, int page, ContentKind kind = ContentKind.Video, string order = "", int duration = 0)
     {
         var result = new SearchData();
         // ★★★ 番剧**不能**走 wbi/search/type?search_type=bangumi(2026-11 用户实测报"无法搜索番剧"):
@@ -64,6 +64,11 @@ public partial class ApiClient
                 ["keyword"] = keyword,
                 ["page"] = page.ToString()
             };
+            if (kind == ContentKind.Video)
+            {
+                if (!string.IsNullOrWhiteSpace(order)) ps["order"] = order;
+                if (duration is >= 1 and <= 4) ps["duration"] = duration.ToString();
+            }
 
             var (code, msg, data) = await GetJsonAsync(
                 isBangumi

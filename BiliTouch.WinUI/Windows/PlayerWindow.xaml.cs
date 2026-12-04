@@ -17,6 +17,8 @@ public sealed partial class PlayerWindow : Window
     private WinUiPrecisionTouchpadInput? _precisionTouchpad;
     private WinUiMiddleClickAutoscroll? _middleClickAutoscroll;
     private bool _isFullscreen;
+    private bool _isPip;
+    private bool _isPinnedTop;
     private bool _isClosingSeamless;
     private bool _allowRealClose;
     private bool _isReusableHidden = true;
@@ -60,6 +62,19 @@ public sealed partial class PlayerWindow : Window
                     args.Cancel = true;
                 }
             };
+            AppWindow.Changed += (_, args) =>
+            {
+                if (args.DidPresenterChange && _isPip && AppWindow.Presenter?.Kind != AppWindowPresenterKind.CompactOverlay)
+                {
+                    _isPip = false;
+                    if (AppWindow.Presenter is OverlappedPresenter opRestored)
+                        opRestored.IsAlwaysOnTop = _isPinnedTop;
+                    Player.SetPipUi(false);
+                    UpdateDragRects();
+                }
+                if (args.DidPositionChange || args.DidSizeChange)
+                    Player.RefreshDisplayMetrics();
+            };
         }
 
         // 挂载精密触控板原生 PT_TOUCHPAD 通道 + 横向滚轮兜底 + 鼠标侧键退出全屏/关闭 + 中键自动滚屏
@@ -88,6 +103,7 @@ public sealed partial class PlayerWindow : Window
 
         Player.WindowCloseRequested += () => RequestSeamlessClose();
         Player.FullscreenToggleRequested += OnFullscreenToggle;
+        Player.PipToggleRequested += OnPipToggle;
         Player.PinTopToggleRequested += OnPinTopToggle;
         WinUiThemeManager.ThemeChanged += OnThemeChanged;
         Closed += (_, _) =>
@@ -117,6 +133,10 @@ public sealed partial class PlayerWindow : Window
         if (_isFullscreen)
         {
             OnFullscreenToggle(false);
+        }
+        if (_isPip)
+        {
+            OnPipToggle(false);
         }
         if (AppWindow == null || AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized })
         {
@@ -327,6 +347,11 @@ public sealed partial class PlayerWindow : Window
             OnFullscreenToggle(false);
             return true;
         }
+        if (_isPip)
+        {
+            OnPipToggle(false);
+            return true;
+        }
         RequestSeamlessClose();
         return true;
     }
@@ -395,14 +420,45 @@ public sealed partial class PlayerWindow : Window
     private void OnFullscreenToggle(bool fullscreen)
     {
         if (AppWindow == null) return;
+        if (fullscreen && _isPip)
+        {
+            _isPip = false;
+            Player.SetPipUi(false);
+        }
         _isFullscreen = fullscreen;
         AppWindow.SetPresenter(fullscreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        if (!fullscreen && AppWindow.Presenter is OverlappedPresenter op)
+            op.IsAlwaysOnTop = _isPinnedTop;
         Player.SetFullscreenUi(fullscreen);
+        UpdateDragRects();
+    }
+
+    private void OnPipToggle(bool pip)
+    {
+        if (AppWindow == null) return;
+        if (pip && _isFullscreen)
+        {
+            _isFullscreen = false;
+            Player.SetFullscreenUi(false);
+        }
+        _isPip = pip;
+        AppWindow.SetPresenter(pip ? AppWindowPresenterKind.CompactOverlay : AppWindowPresenterKind.Overlapped);
+        if (pip)
+        {
+            var dpi = Math.Clamp(WindowChromeHelper.GetDpiScale(this), 0.75, 4.0);
+            AppWindow.Resize(new Windows.Graphics.SizeInt32((int)Math.Round(464 * dpi), (int)Math.Round(261 * dpi)));
+        }
+        else if (AppWindow.Presenter is OverlappedPresenter op)
+        {
+            op.IsAlwaysOnTop = _isPinnedTop;
+        }
+        Player.SetPipUi(pip);
         UpdateDragRects();
     }
 
     private void OnPinTopToggle(bool pinned)
     {
+        _isPinnedTop = pinned;
         if (AppWindow?.Presenter is OverlappedPresenter op)
             op.IsAlwaysOnTop = pinned;
     }

@@ -29,6 +29,8 @@ public sealed partial class SearchPage : Page
     private readonly bool[] _loaded = new bool[5];
     private readonly bool[] _loading = new bool[5];
     private bool _syncingTabs;
+    private string _videoOrder = "";
+    private int _videoDuration;
     private bool _searchCardOpen;
     private double _bangumiCoverHeight = 266;
     private int _bangumiCols = 5;
@@ -91,26 +93,25 @@ public sealed partial class SearchPage : Page
         _ => ArticleScroll
     };
 
-    public void RunSearch(string keyword, bool resetKindToVideo = false)
+    public void RunSearch(string keyword, bool resetKindToVideo = false) =>
+        _ = RunSearchAsync(keyword, resetKindToVideo);
+
+    private async Task RunSearchAsync(string keyword, bool resetKindToVideo)
     {
         var kw = keyword.Trim();
         if (string.IsNullOrEmpty(kw)) return;
 
-        // 直接跳转 BV 号或 UID
-        if (Regex.IsMatch(kw, @"^BV[0-9A-Za-z]{10}$", RegexOptions.IgnoreCase))
+        // 统一站内深链路由：支持 BV/AV/ep/ss/cv/opus/live/space/t.bilibili/b23.tv 与本地视频直开
+        try
         {
-            CoreSvc.SearchHistory.Add(kw);
-            CloseSearchCard();
-            AppShell.OpenBvid(kw);
-            return;
+            if (await BiliLinkRouter.TryOpenAsync(kw))
+            {
+                CoreSvc.SearchHistory.Add(kw);
+                CloseSearchCard();
+                return;
+            }
         }
-        if (kw.StartsWith("uid:", StringComparison.OrdinalIgnoreCase) && long.TryParse(kw[4..].Trim(), out var uid) && uid > 0)
-        {
-            CoreSvc.SearchHistory.Add(kw);
-            CloseSearchCard();
-            AppShell.OpenUserSpace(uid);
-            return;
-        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
 
         CoreSvc.SearchHistory.Add(kw);
         _keyword = kw;
@@ -121,7 +122,22 @@ public sealed partial class SearchPage : Page
         if (resetKindToVideo && _kindIdx != 0)
             SelectTab(0);
         else
-            _ = LoadTabAsync(_kindIdx, reset: true);
+            await LoadTabAsync(_kindIdx, reset: true);
+    }
+
+    private void OnVideoFilterChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (VideoSortBox == null || VideoDurationBox == null) return;
+        var nextOrder = (VideoSortBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        var nextDuration = int.TryParse((VideoDurationBox.SelectedItem as ComboBoxItem)?.Tag?.ToString(), out var d) ? d : 0;
+        if (nextOrder == _videoOrder && nextDuration == _videoDuration) return;
+        _videoOrder = nextOrder;
+        _videoDuration = nextDuration;
+        if (!string.IsNullOrWhiteSpace(_keyword))
+        {
+            _loaded[0] = false;
+            if (_kindIdx == 0) _ = LoadTabAsync(0, reset: true);
+        }
     }
 
     private void SelectTab(int idx)
@@ -132,6 +148,7 @@ public sealed partial class SearchPage : Page
         for (var i = 0; i < tabs.Length; i++) tabs[i].IsChecked = i == _kindIdx;
         _syncingTabs = false;
 
+        VideoFilterBar.Visibility = _kindIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
         VideoWall.Visibility = _kindIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
         LiveWall.Visibility = _kindIdx == 1 ? Visibility.Visible : Visibility.Collapsed;
         BangumiScroll.Visibility = _kindIdx == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -424,7 +441,12 @@ public sealed partial class SearchPage : Page
 
         try
         {
-            var data = await CoreSvc.Api.SearchAsync(kw, _pages[tabIdx], kind);
+            var data = await CoreSvc.Api.SearchAsync(
+                kw,
+                _pages[tabIdx],
+                kind,
+                order: tabIdx == 0 ? _videoOrder : "",
+                duration: tabIdx == 0 ? _videoDuration : 0);
             if (myGen != _tabLoadGen[tabIdx]) return;
             _hasMore[tabIdx] = data.HasMore;
             _pages[tabIdx]++;

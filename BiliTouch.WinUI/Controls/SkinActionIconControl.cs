@@ -289,18 +289,9 @@ public sealed class SkinActionIconControl : Grid
 
         try
         {
-            using var fs = File.OpenRead(path);
-            using var ras = fs.AsRandomAccessStream();
-            var decoder = BitmapDecoder.CreateAsync(ras).AsTask().GetAwaiter().GetResult();
-            var w = (int)decoder.PixelWidth;
-            var h = (int)decoder.PixelHeight;
-            var data = decoder.GetPixelDataAsync(
-                BitmapPixelFormat.Bgra8,
-                BitmapAlphaMode.Premultiplied,
-                new BitmapTransform(),
-                ExifOrientationMode.IgnoreExifOrientation,
-                ColorManagementMode.DoNotColorManage).AsTask().GetAwaiter().GetResult();
-            var src = data.DetachPixelData();
+            var decoded = SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Premultiplied).GetAwaiter().GetResult();
+            if (decoded == null) return null;
+            var (w, h, src) = decoded.Value;
 
             int left = w, top = h, right = -1, bottom = -1;
             for (var y = 0; y < h; y++)
@@ -370,18 +361,9 @@ public sealed class SkinActionIconControl : Grid
 
         try
         {
-            using var fs = File.OpenRead(path);
-            using var ras = fs.AsRandomAccessStream();
-            var decoder = BitmapDecoder.CreateAsync(ras).AsTask().GetAwaiter().GetResult();
-            var w = (int)decoder.PixelWidth;
-            var h = (int)decoder.PixelHeight;
-            var data = decoder.GetPixelDataAsync(
-                BitmapPixelFormat.Bgra8,
-                BitmapAlphaMode.Straight,
-                new BitmapTransform(),
-                ExifOrientationMode.IgnoreExifOrientation,
-                ColorManagementMode.DoNotColorManage).AsTask().GetAwaiter().GetResult();
-            var src = data.DetachPixelData();
+            var decoded = SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Straight).GetAwaiter().GetResult();
+            if (decoded == null) return null;
+            var (w, h, src) = decoded.Value;
 
             int left = w, top = h, right = -1, bottom = -1;
             for (var y = 0; y < h; y++)
