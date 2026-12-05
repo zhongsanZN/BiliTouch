@@ -361,8 +361,18 @@ public static class CoreUpdateService
         var cmp = lv.CompareTo(rv);
         if (cmp != 0) return cmp;
 
+        var lFix = TryParseHotfixNumber(lPre);
+        var rFix = TryParseHotfixNumber(rPre);
         var lStable = string.IsNullOrEmpty(lPre);
         var rStable = string.IsNullOrEmpty(rPre);
+
+        // 约定：-fixN（如 0.4.5-fix1）为同版本的正式热修补丁，优先级高于基础稳定版（fix2 > fix1 > stable > beta/rc）
+        if (lFix > 0 || rFix > 0)
+        {
+            if (lFix > 0 && rFix > 0) return lFix.CompareTo(rFix);
+            return lFix > 0 ? 1 : -1;
+        }
+
         if (lStable && rStable) return 0;
         if (lStable) return 1;
         if (rStable) return -1;
@@ -390,6 +400,16 @@ public static class CoreUpdateService
             }
         }
         return lParts.Length.CompareTo(rParts.Length);
+    }
+
+    private static int TryParseHotfixNumber(string? prerelease)
+    {
+        if (string.IsNullOrWhiteSpace(prerelease)) return 0;
+        var s = prerelease.Trim();
+        if (s.StartsWith("fix", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(s[3..], out var n) && n > 0)
+            return n;
+        return 0;
     }
 
     internal static string ExtractPrereleaseSuffix(string? raw)

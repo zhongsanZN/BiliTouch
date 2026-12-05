@@ -182,13 +182,20 @@ public sealed partial class MessagesPage : Page
         RadioButton[] tabs = [TabPrivate, TabReply, TabLike, TabFans];
         UIElement[] panes = [PrivatePane, ReplyPane, LikePane, FansPane];
         for (var i = 0; i < tabs.Length; i++)
-        {
             tabs[i].IsChecked = i == _activeTab;
-            panes[i].Visibility = i == _activeTab ? Visibility.Visible : Visibility.Collapsed;
-            panes[i].Translation = Vector3.Zero;
-        }
         _syncingTabs = false;
-        _swipe?.SyncSelectedIndex(_activeTab);
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            for (var i = 0; i < panes.Length; i++)
+            {
+                panes[i].Visibility = i == _activeTab ? Visibility.Visible : Visibility.Collapsed;
+                panes[i].Translation = Vector3.Zero;
+            }
+        }
 
         SetError(null);
         MoveTabIndicator(animate: true);

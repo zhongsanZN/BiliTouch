@@ -184,12 +184,18 @@ public sealed partial class MinePage : Page
         for (var i = 0; i < tabs.Length; i++) tabs[i].IsChecked = i == _activeTab;
         _syncingTabs = false;
 
-        OverviewPane.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HistoryPane.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        FavPane.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-        LaterPane.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
-        CachePane.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
-        _swipe?.SyncSelectedIndex(_activeTab);
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            OverviewPane.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            HistoryPane.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+            FavPane.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
+            LaterPane.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
+            CachePane.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
+        }
         UpdateTabIndicator();
 
         if (!_tabLoaded[_activeTab])

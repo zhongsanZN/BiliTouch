@@ -585,13 +585,20 @@ public sealed partial class SettingsPage : Page
         RadioButton[] tabs = [TabGeneral, TabPlayback, TabData, TabAbout];
         ScrollViewer[] panes = [PaneGeneral, PanePlayback, PaneData, PaneAbout];
         for (var i = 0; i < tabs.Length; i++)
-        {
             tabs[i].IsChecked = i == _activeTab;
-            panes[i].Visibility = i == _activeTab ? Visibility.Visible : Visibility.Collapsed;
-            panes[i].Translation = Vector3.Zero;
-        }
         _syncingTabs = false;
-        _swipe?.SyncSelectedIndex(_activeTab);
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            for (var i = 0; i < panes.Length; i++)
+            {
+                panes[i].Visibility = i == _activeTab ? Visibility.Visible : Visibility.Collapsed;
+                panes[i].Translation = Vector3.Zero;
+            }
+        }
         UpdateTabIndicator(animate: true);
         if (_activeTab == 2) _ = RefreshAccountAndCacheStatsAsync();
         else if (_activeTab == 3)

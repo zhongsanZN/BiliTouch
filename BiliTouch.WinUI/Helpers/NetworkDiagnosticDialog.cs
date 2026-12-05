@@ -348,7 +348,7 @@ public static class NetworkDiagnosticDialog
         {
             args.Cancel = true; // 复制后保留弹窗方便继续查看
             if (latestReport == null) return;
-            var ver = typeof(NetworkDiagnosticDialog).Assembly.GetName().Version?.ToString(3) ?? "0.4";
+            var ver = App.VersionText;
             var dp = new DataPackage();
             dp.SetText(latestReport.ToPlainTextReport(ver));
             Clipboard.SetContent(dp);

@@ -622,9 +622,15 @@ public sealed partial class FollowPage : Page
         TabModeVideo.IsChecked = _activeTab == 1;
         _syncingTabs = false;
 
-        AllDynamicScroller.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        VideoFeedPane.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        _swipe?.SyncSelectedIndex(_activeTab);
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            AllDynamicScroller.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            VideoFeedPane.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
         UpdateToolbarStyles();
         PositionTabIndicator(_activeTab);
 

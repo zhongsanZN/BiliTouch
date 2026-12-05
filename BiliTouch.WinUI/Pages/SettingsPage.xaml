@@ -1103,7 +1103,7 @@
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="BiliTouch" FontSize="28" FontWeight="Bold" />
-                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.4.5 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
+                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.4.5-fix1 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
                                 <TextBlock Text="为触控而优化，让操作更顺手。" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
                                 <TextBlock Text="围绕触摸屏、精密触控板手势与原生 GPU 合成持续打磨的哔哩哔哩第三方客户端。"
                                            FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
@@ -1260,7 +1260,7 @@
                                     </StackPanel>
                                 </Button>
 
-                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.5"
+                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.5-fix1"
                                            FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                             </StackPanel>
                         </Border>

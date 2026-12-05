@@ -39,6 +39,7 @@ public sealed partial class HomePage : Page
     private static readonly Random GreetRand = new();
 
     private int _activeTab;
+    private bool _syncingTabs;
     private readonly bool[] _tabLoaded = new bool[5];
     private int _popularPage = 1;
     private bool _popularHasMore = true;
@@ -49,6 +50,7 @@ public sealed partial class HomePage : Page
 
     private bool _searchOpen;
     private bool _searchFocused;
+    private bool _explicitSearchFocus;
     private bool _hotLoaded;
     private bool _hotLoading;
     private bool _historyExpanded;
@@ -246,6 +248,7 @@ public sealed partial class HomePage : Page
 
     private void OnTabChecked(object sender, RoutedEventArgs e)
     {
+        if (_syncingTabs) return;
         if (sender is RadioButton rb && int.TryParse(rb.Tag?.ToString(), out var idx))
             SelectTab(idx);
     }
@@ -256,15 +259,30 @@ public sealed partial class HomePage : Page
         CloseSearchOverlay();
 
         RadioButton[] tabs = [RecommendTab, PopularTab, RankingTab, LiveTab, BangumiTab];
-        if (tabs[_activeTab].IsChecked != true)
-            tabs[_activeTab].IsChecked = true;
+        _syncingTabs = true;
+        try
+        {
+            if (tabs[_activeTab].IsChecked != true)
+                tabs[_activeTab].IsChecked = true;
+        }
+        finally
+        {
+            _syncingTabs = false;
+        }
 
-        RecommendWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        PopularWall.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        RankingWall.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-        LiveWall.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
-        BangumiScroll.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
-        _tabSwipe?.SyncSelectedIndex(_activeTab);
+        // 挂载 WinUiHorizontalSwipe 后由分页器统一管理相邻页可见性，禁止先 Collapse 再 Visible 导致布局抖动与焦点外泄至搜索框
+        if (_tabSwipe != null)
+        {
+            _tabSwipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            RecommendWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            PopularWall.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+            RankingWall.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
+            LiveWall.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
+            BangumiScroll.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         MoveTabIndicator(animate: true);
         UpdateBackToTop(ActiveScrollOffset());
@@ -742,6 +760,10 @@ public sealed partial class HomePage : Page
         SearchInputRing.Opacity = 0;
         RelayoutSearchCard();
         RefreshSearchPlaceholder();
+
+        // 关闭搜索卡时主动迁出输入框焦点，防止光标/平板软键盘残留以及后续切页误重开
+        RadioButton[] tabs = [RecommendTab, PopularTab, RankingTab, LiveTab, BangumiTab];
+        WinUiHorizontalSwipe.EvacuateFocusFrom(SearchCard, tabs[Math.Clamp(_activeTab, 0, tabs.Length - 1)]);
     }
 
     private void RefreshSearchPlaceholder()
@@ -750,21 +772,53 @@ public sealed partial class HomePage : Page
         SearchPlaceholder.Opacity = visible ? 1.0 : 0.0;
     }
 
+    private void FocusSearchBoxExplicitly()
+    {
+        _explicitSearchFocus = true;
+        try { SearchKeywordBox.Focus(FocusState.Programmatic); }
+        finally { _explicitSearchFocus = false; }
+    }
+
     private void OnSearchInputPointerEntered(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 1;
     private void OnSearchInputPointerExited(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 0;
 
-    private void OnSearchInputPointerPressed(object sender, PointerRoutedEventArgs e)
+    private void OnSearchInputTapped(object sender, TappedRoutedEventArgs e)
     {
+        if (WinUiHorizontalSwipe.ShouldSuppressTap) return;
         if (!_searchOpen)
         {
             _ = OpenSearchOverlayAsync();
-            SearchKeywordBox.Focus(FocusState.Programmatic);
+            FocusSearchBoxExplicitly();
+        }
+    }
+
+    private void OnSearchKeywordGettingFocus(object sender, GettingFocusEventArgs e)
+    {
+        if (_searchOpen || _explicitSearchFocus) return;
+
+        // 拦截横滑翻页、邻页隐藏或其他控件 Collapse 触发的 FocusManager 自动焦点顺延，杜绝滑动误弹搜索栏与软键盘
+        var isDirectPointer = e.InputDevice is FocusInputDeviceKind.Mouse or FocusInputDeviceKind.Touch or FocusInputDeviceKind.Pen
+            && e.Direction == FocusNavigationDirection.None;
+        var isIntentionalKeyboard = e.InputDevice == FocusInputDeviceKind.Keyboard
+            && !WinUiHorizontalSwipe.IsTabVisibilityTransitioning
+            && !WinUiHorizontalSwipe.AnyTouchHorizontalActive;
+
+        if (WinUiHorizontalSwipe.AnyTouchHorizontalActive
+            || WinUiHorizontalSwipe.ShouldSuppressTap
+            || WinUiHorizontalSwipe.IsTabVisibilityTransitioning
+            || (!isDirectPointer && !isIntentionalKeyboard))
+        {
+            e.TryCancel();
         }
     }
 
     private void OnSearchKeywordGotFocus(object sender, RoutedEventArgs e)
     {
-        if (SearchKeywordBox.FocusState != FocusState.Pointer && SearchKeywordBox.FocusState != FocusState.Keyboard && !_searchOpen)
+        if (WinUiHorizontalSwipe.AnyTouchHorizontalActive
+            || WinUiHorizontalSwipe.ShouldSuppressTap
+            || WinUiHorizontalSwipe.IsTabVisibilityTransitioning)
+            return;
+        if (SearchKeywordBox.FocusState != FocusState.Pointer && SearchKeywordBox.FocusState != FocusState.Keyboard && !_searchOpen && !_explicitSearchFocus)
             return;
         _searchFocused = true;
         SearchInputRing.Opacity = 1;
@@ -814,7 +868,7 @@ public sealed partial class HomePage : Page
         if (!_searchOpen)
         {
             _ = OpenSearchOverlayAsync();
-            SearchKeywordBox.Focus(FocusState.Programmatic);
+            FocusSearchBoxExplicitly();
             return;
         }
         SubmitSearchText(SearchKeywordBox.Text);

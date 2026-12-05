@@ -157,6 +157,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private int _seamlessRetryCount;
     private List<SeasonEpisode>? _seasonEpisodes;
     private int _sideTab;
+    private bool _syncingSideTabs;
     private int _commentSort = 3;
     private ApiClient.VideoCommentCursor? _commentCursor;
     private readonly HashSet<long> _commentRpids = new();
@@ -4098,6 +4099,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnSideTabChecked(object sender, RoutedEventArgs e)
     {
+        if (_syncingSideTabs) return;
         if (sender is RadioButton rb && int.TryParse(rb.Tag?.ToString(), out var idx)) SelectSideTab(idx);
     }
 
@@ -4108,12 +4110,26 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _sideTab = Math.Clamp(idx, 0, 1);
         RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
-        if (tabs[_sideTab].IsChecked != true) tabs[_sideTab].IsChecked = true;
+        _syncingSideTabs = true;
+        try
+        {
+            if (tabs[_sideTab].IsChecked != true) tabs[_sideTab].IsChecked = true;
+        }
+        finally
+        {
+            _syncingSideTabs = false;
+        }
 
         var detached = _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait;
-        IntroScroll.Visibility = _sideTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        SecondaryPaneHost.Visibility = _sideTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        _sideSwipe?.SyncSelectedIndex(_sideTab);
+        if (_sideSwipe != null)
+        {
+            _sideSwipe.SyncSelectedIndex(_sideTab);
+        }
+        else
+        {
+            IntroScroll.Visibility = _sideTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SecondaryPaneHost.Visibility = _sideTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
         CommentsScroll.Visibility = detached ? Visibility.Collapsed : Visibility.Visible;
         RecommendedScroll.Visibility = detached ? Visibility.Visible : Visibility.Collapsed;
         if (!detached && _sideTab == 0)

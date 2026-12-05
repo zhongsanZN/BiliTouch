@@ -30,12 +30,15 @@ public sealed class WinUiHorizontalSwipe
     private static readonly object PagerTagMarker = new();
     private static long _globalSuppressTapUntil;
     private static bool _anyDragging;
+    private static bool _isTabVisibilityTransitioning;
     private readonly HashSet<UIElement> _preInterceptTargets = new();
 
     public static bool AnyTouchHorizontalActive => _anyDragging;
     public static bool ShouldSuppressTap => _anyDragging || Environment.TickCount64 < _globalSuppressTapUntil;
+    public static bool IsTabVisibilityTransitioning => _isTabVisibilityTransitioning;
 
     private readonly FrameworkElement _host;
+    private readonly FrameworkElement? _tabBar;
     private readonly IReadOnlyList<UIElement> _views;
     private readonly Func<int> _getIndex;
     private readonly Action<int> _setIndex;
@@ -77,6 +80,7 @@ public sealed class WinUiHorizontalSwipe
         bool autoRegisterTouchpad)
     {
         _host = host;
+        _tabBar = tabBar;
         _views = views;
         _getIndex = getIndex;
         _setIndex = setIndex;
@@ -313,20 +317,79 @@ public sealed class WinUiHorizontalSwipe
         _onProgress?.Invoke(leftIdx, rightIdx, clamped - leftIdx);
     }
 
+    public static bool IsDescendantOf(DependencyObject? node, DependencyObject ancestor)
+    {
+        for (var cur = node; cur != null; cur = VisualTreeHelper.GetParent(cur))
+            if (ReferenceEquals(cur, ancestor)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 在隐藏任意子容器（如非邻页、筛选栏）前先检查当前 XAML 焦点是否位于其中；
+    /// 若在其中则先以 Programmatic 迁出到安全非输入控件（如当前页签），
+    /// 彻底阻止 WinUI 3 FocusManager 沿视觉树顺延把焦点自动丢进搜索框 TextBox 并弹出搜索栏/软键盘。
+    /// </summary>
+    public static void EvacuateFocusFrom(DependencyObject collapsingElement, Control? fallbackTarget = null)
+    {
+        try
+        {
+            var xamlRoot = (collapsingElement as UIElement)?.XamlRoot ?? fallbackTarget?.XamlRoot;
+            if (xamlRoot == null) return;
+            if (FocusManager.GetFocusedElement(xamlRoot) is not DependencyObject focused) return;
+            if (!IsDescendantOf(focused, collapsingElement)) return;
+            if (fallbackTarget != null && fallbackTarget.Visibility == Visibility.Visible && fallbackTarget.IsEnabled)
+                fallbackTarget.Focus(FocusState.Programmatic);
+        }
+        catch { }
+    }
+
+    private Control? FindSafeTabFocusTarget()
+    {
+        if (_tabBar == null) return null;
+        Control? firstRadio = null;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(_tabBar);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is RadioButton rb && rb.Visibility == Visibility.Visible && rb.IsEnabled)
+            {
+                if (rb.IsChecked == true) return rb;
+                firstRadio ??= rb;
+            }
+            var count = VisualTreeHelper.GetChildrenCount(cur);
+            for (var i = 0; i < count; i++)
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
+        }
+        return firstRadio;
+    }
+
     private void EnsureNeighborhoodVisible(int centerIndex)
     {
         if (!_mounted) return;
-        for (var i = 0; i < _views.Count; i++)
+        _isTabVisibilityTransitioning = true;
+        try
         {
-            var shouldShow = Math.Abs(i - centerIndex) <= 1;
-            var targetVis = shouldShow ? Visibility.Visible : Visibility.Collapsed;
-            if (_views[i].Visibility != targetVis)
-                _views[i].Visibility = targetVis;
-            _views[i].TranslationTransition = null;
-            if (_views[i].Translation != Vector3.Zero)
-                _views[i].Translation = Vector3.Zero;
-            if (shouldShow && _configuredSubtrees.Add(_views[i]))
-                ConfigureVerticalScrollViewersInSubtree(_views[i], AttachChildWheelPreIntercept);
+            for (var i = 0; i < _views.Count; i++)
+            {
+                var shouldShow = Math.Abs(i - centerIndex) <= 1;
+                var targetVis = shouldShow ? Visibility.Visible : Visibility.Collapsed;
+                if (_views[i].Visibility != targetVis)
+                {
+                    if (targetVis == Visibility.Collapsed)
+                        EvacuateFocusFrom(_views[i], FindSafeTabFocusTarget());
+                    _views[i].Visibility = targetVis;
+                }
+                _views[i].TranslationTransition = null;
+                if (_views[i].Translation != Vector3.Zero)
+                    _views[i].Translation = Vector3.Zero;
+                if (shouldShow && _configuredSubtrees.Add(_views[i]))
+                    ConfigureVerticalScrollViewersInSubtree(_views[i], AttachChildWheelPreIntercept);
+            }
+        }
+        finally
+        {
+            _isTabVisibilityTransitioning = false;
         }
     }
 

@@ -22,6 +22,21 @@ internal static class V045FeedbackFixesTests
         TestRichTextTokenParser(check);
         TestApiErrorFormatter(check);
         TestNetworkDiagnosticConclusion(check);
+        TestHotfixSemVerOrdering(check);
+    }
+
+    private static void TestHotfixSemVerOrdering(Action<bool, string> check)
+    {
+        check(CoreUpdateService.CompareVersionStrings("v0.4.5-fix1", "0.4.5") > 0,
+            "Hotfix v0.4.5-fix1 ranks newer than base 0.4.5");
+        check(CoreUpdateService.CompareVersionStrings("v0.4.5-fix2", "v0.4.5-fix1") > 0,
+            "Hotfix v0.4.5-fix2 ranks newer than v0.4.5-fix1");
+        check(CoreUpdateService.CompareVersionStrings("v0.4.5-fix1", "v0.4.5-rc1") > 0,
+            "Hotfix v0.4.5-fix1 ranks newer than prerelease v0.4.5-rc1");
+        check(CoreUpdateService.CompareVersionStrings("v0.4.5", "v0.4.5-beta1") > 0,
+            "Stable v0.4.5 still ranks newer than v0.4.5-beta1");
+        check(CoreUpdateService.CompareVersionStrings("v0.4.6", "v0.4.5-fix1") > 0,
+            "Next minor v0.4.6 ranks newer than v0.4.5-fix1");
     }
 
     private static void TestDanmakuStickerAndInlineEmotes(Action<bool, string> check)

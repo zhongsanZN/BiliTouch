@@ -32,6 +32,7 @@ public sealed partial class SearchPage : Page
     private string _videoOrder = "";
     private int _videoDuration;
     private bool _searchCardOpen;
+    private bool _explicitSearchFocus;
     private double _bangumiCoverHeight = 266;
     private int _bangumiCols = 5;
     private CancellationTokenSource? _suggestCts;
@@ -143,18 +144,29 @@ public sealed partial class SearchPage : Page
     private void SelectTab(int idx)
     {
         _kindIdx = Math.Clamp(idx, 0, 4);
+        CloseSearchCard();
+
         _syncingTabs = true;
         RadioButton[] tabs = [TabVideo, TabLive, TabBangumi, TabUser, TabArticle];
         for (var i = 0; i < tabs.Length; i++) tabs[i].IsChecked = i == _kindIdx;
         _syncingTabs = false;
 
+        if (_kindIdx != 0)
+            WinUiHorizontalSwipe.EvacuateFocusFrom(VideoFilterBar, tabs[_kindIdx]);
         VideoFilterBar.Visibility = _kindIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
-        VideoWall.Visibility = _kindIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LiveWall.Visibility = _kindIdx == 1 ? Visibility.Visible : Visibility.Collapsed;
-        BangumiScroll.Visibility = _kindIdx == 2 ? Visibility.Visible : Visibility.Collapsed;
-        UserScroll.Visibility = _kindIdx == 3 ? Visibility.Visible : Visibility.Collapsed;
-        ArticleScroll.Visibility = _kindIdx == 4 ? Visibility.Visible : Visibility.Collapsed;
-        _swipe?.SyncSelectedIndex(_kindIdx);
+
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_kindIdx);
+        }
+        else
+        {
+            VideoWall.Visibility = _kindIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
+            LiveWall.Visibility = _kindIdx == 1 ? Visibility.Visible : Visibility.Collapsed;
+            BangumiScroll.Visibility = _kindIdx == 2 ? Visibility.Visible : Visibility.Collapsed;
+            UserScroll.Visibility = _kindIdx == 3 ? Visibility.Visible : Visibility.Collapsed;
+            ArticleScroll.Visibility = _kindIdx == 4 ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         if (!string.IsNullOrWhiteSpace(_keyword) && !_loaded[_kindIdx])
             _ = LoadTabAsync(_kindIdx, reset: true);
@@ -194,6 +206,9 @@ public sealed partial class SearchPage : Page
         SearchContentBox.Opacity = 0;
         SearchContentBox.Visibility = Visibility.Collapsed;
         SearchScrim.Visibility = Visibility.Collapsed;
+
+        RadioButton[] tabs = [TabVideo, TabLive, TabBangumi, TabUser, TabArticle];
+        WinUiHorizontalSwipe.EvacuateFocusFrom(SearchCard, tabs[Math.Clamp(_kindIdx, 0, tabs.Length - 1)]);
     }
 
     private void SyncSearchDropdownMode()
@@ -294,11 +309,54 @@ public sealed partial class SearchPage : Page
         catch { }
     }
 
+    private void FocusSearchBoxExplicitly()
+    {
+        _explicitSearchFocus = true;
+        try { SearchKeywordBox.Focus(FocusState.Programmatic); }
+        finally { _explicitSearchFocus = false; }
+    }
+
     private void OnSearchInputPointerEntered(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 1;
     private void OnSearchInputPointerExited(object sender, PointerRoutedEventArgs e) => SearchCardBgHover.Opacity = 0;
-    private void OnSearchInputPointerPressed(object sender, PointerRoutedEventArgs e) => OpenSearchCard();
+
+    private void OnSearchInputTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (WinUiHorizontalSwipe.ShouldSuppressTap) return;
+        OpenSearchCard();
+        FocusSearchBoxExplicitly();
+    }
+
     private void OnSearchScrimPressed(object sender, PointerRoutedEventArgs e) => CloseSearchCard();
-    private void OnSearchKeywordGotFocus(object sender, RoutedEventArgs e) => OpenSearchCard();
+
+    private void OnSearchKeywordGettingFocus(object sender, GettingFocusEventArgs e)
+    {
+        if (_searchCardOpen || _explicitSearchFocus) return;
+
+        var isDirectPointer = e.InputDevice is FocusInputDeviceKind.Mouse or FocusInputDeviceKind.Touch or FocusInputDeviceKind.Pen
+            && e.Direction == FocusNavigationDirection.None;
+        var isIntentionalKeyboard = e.InputDevice == FocusInputDeviceKind.Keyboard
+            && !WinUiHorizontalSwipe.IsTabVisibilityTransitioning
+            && !WinUiHorizontalSwipe.AnyTouchHorizontalActive;
+
+        if (WinUiHorizontalSwipe.AnyTouchHorizontalActive
+            || WinUiHorizontalSwipe.ShouldSuppressTap
+            || WinUiHorizontalSwipe.IsTabVisibilityTransitioning
+            || (!isDirectPointer && !isIntentionalKeyboard))
+        {
+            e.TryCancel();
+        }
+    }
+
+    private void OnSearchKeywordGotFocus(object sender, RoutedEventArgs e)
+    {
+        if (WinUiHorizontalSwipe.AnyTouchHorizontalActive
+            || WinUiHorizontalSwipe.ShouldSuppressTap
+            || WinUiHorizontalSwipe.IsTabVisibilityTransitioning)
+            return;
+        if (SearchKeywordBox.FocusState != FocusState.Pointer && SearchKeywordBox.FocusState != FocusState.Keyboard && !_searchCardOpen && !_explicitSearchFocus)
+            return;
+        OpenSearchCard();
+    }
 
     private void OnSearchKeywordLostFocus(object sender, RoutedEventArgs e)
     {
@@ -344,7 +402,7 @@ public sealed partial class SearchPage : Page
     private void OnClearSearchClick(object sender, RoutedEventArgs e)
     {
         SearchKeywordBox.Text = "";
-        SearchKeywordBox.Focus(FocusState.Programmatic);
+        FocusSearchBoxExplicitly();
     }
 
     private void OnSearchGoClick(object sender, RoutedEventArgs e) => RunSearch(SearchKeywordBox.Text);

@@ -195,7 +195,7 @@
                   Grid.Row="0"
                   PointerEntered="OnSearchInputPointerEntered"
                   PointerExited="OnSearchInputPointerExited"
-                  PointerPressed="OnSearchInputPointerPressed">
+                  Tapped="OnSearchInputTapped">
                 <Border x:Name="SearchBoxBg"
                         CornerRadius="10"
                         Background="{StaticResource BiliControlFillDefaultBrush}" />
@@ -234,6 +234,7 @@
                              Padding="10,0,74,0"
                              TextChanged="OnSearchKeywordTextChanged"
                              KeyDown="OnSearchKeywordKeyDown"
+                             GettingFocus="OnSearchKeywordGettingFocus"
                              GotFocus="OnSearchKeywordGotFocus"
                              LostFocus="OnSearchKeywordLostFocus" />
 

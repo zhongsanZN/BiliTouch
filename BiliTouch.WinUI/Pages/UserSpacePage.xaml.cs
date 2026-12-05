@@ -159,10 +159,16 @@ public sealed partial class UserSpacePage : Page
         TabArticles.IsChecked = _activeTab == 2;
         _syncingTabs = false;
 
-        VideosWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
-        DynamicsScroll.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
-        ArticlesScroll.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-        _swipe?.SyncSelectedIndex(_activeTab);
+        if (_swipe != null)
+        {
+            _swipe.SyncSelectedIndex(_activeTab);
+        }
+        else
+        {
+            VideosWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
+            DynamicsScroll.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
+            ArticlesScroll.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
+        }
         UpdateTabIndicator();
 
         if (_activeTab == 1 && !_dynamicsLoaded)

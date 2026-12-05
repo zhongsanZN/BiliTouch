@@ -120,6 +120,14 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private volatile bool _userRequestedPause;
     private long _firstFrameGateDeadlineTick;
     private bool _hasEverOpenedStream;
+    private volatile bool _isCurrentStreamLive;
+    private volatile bool _pendingDeferredEnhancementReapply;
+    private int _deferredEnhancementGen;
+    private string _savedScale = "bilinear";
+    private string _savedCscale = "bilinear";
+    private string _savedDscale = "bilinear";
+    private bool _savedDeband;
+    private double _savedSharpen;
     private Format _surfaceFormat = Format.B8G8R8A8_UNorm;
     private bool _isHdrSurface;
     private DisplayColorInfo _displayInfo = new("", 8, false, 0f, 203f, 203f, "");
@@ -559,19 +567,21 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 LibMpvNative.mpv_set_property_string(_mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=5xx,reconnect_delay_max=4");
             }
 
-            var needCleanVppReset = _hasEverOpenedStream
-                && (!string.IsNullOrEmpty(_activeVppFilter) || (request.IsLive && _isEnhancementActive));
-            if (needCleanVppReset)
+            _isCurrentStreamLive = request.IsLive;
+
+            // 直播切线/自动容灾/切清晰度/切集时，若画质增强（硬件 VSR / RTX HDR / CAS / EWA / deband）处于开启态：
+            // 必须先彻底卸载增强管线，让新流在纯净 d3d11va 下完成解码建链并稳定渲染首帧（180ms）后再重建，
+            // 等效于手动“先关再开画质增强”，彻底根治 libmpv d3d11vpp / vo_gpu 沿用旧流纹理步幅与 FBO 导致的画面撕裂。
+            if (_hasEverOpenedStream && HasActiveEnhancementPipelineLocked())
             {
-                // 直播自动切线/重开流时若开启了超分增强（尤其是 d3d11vpp 硬件 VSR / RTX HDR），
-                // 先卸载旧滤镜并 stop 彻底释放旧流的 d3d11va 解码表面与 VideoProcessor 时域历史缓冲，
-                // 防止残帧/步幅失配引发画面撕裂或花屏。
-                LibMpvNative.mpv_set_property_string(_mpv, "vf", _isMirrored ? "hflip" : "");
-                LibMpvNative.Command(_mpv, "stop");
-                _vppDriverConfirm = "";
-                _nvidiaHdrDriverConfirmed = false;
-                _casAppliedLast = SyncGlslShaders(_useCasShaderActive, _isHdrSurface);
-                RebuildHardwareVppFilter();
+                SuspendEnhancementPipelineLocked();
+                Interlocked.Increment(ref _deferredEnhancementGen);
+                _pendingDeferredEnhancementReapply = true;
+            }
+            else
+            {
+                Interlocked.Increment(ref _deferredEnhancementGen);
+                _pendingDeferredEnhancementReapply = false;
             }
 
             _hasEverOpenedStream = true;
@@ -1097,7 +1107,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             // 原生 HDR 直通（含杜比视界）直接按显示器真实峰值亮度线性直出，关闭 vo_gpu 每帧全分辨率计算峰值同步管线（杜绝 4K 杜比视界弹幕掉帧与亮度泵动）
             LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", "no");
             LibMpvNative.mpv_set_property_string(_mpv, "gamut-mapping-mode", "perceptual");
-            SyncGlslShaders(_useCasShaderActive, useScRgbScale: true);
+            SyncGlslShaders(!_pendingDeferredEnhancementReapply && _useCasShaderActive, useScRgbScale: true);
 
             if (iccMode == "Custom" && !string.IsNullOrWhiteSpace(iccPath) && File.Exists(iccPath))
             {
@@ -1125,7 +1135,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             LibMpvNative.mpv_set_property_string(_mpv, "tone-mapping", algo);
             LibMpvNative.mpv_set_property_string(_mpv, "hdr-compute-peak", computePeak ? "yes" : "no");
             LibMpvNative.mpv_set_property_string(_mpv, "gamut-mapping-mode", "perceptual");
-            SyncGlslShaders(_useCasShaderActive, useScRgbScale: false);
+            SyncGlslShaders(!_pendingDeferredEnhancementReapply && _useCasShaderActive, useScRgbScale: false);
 
             string iccTag;
             if (iccMode == "Custom" && !string.IsNullOrWhiteSpace(iccPath) && File.Exists(iccPath))
@@ -1161,7 +1171,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             else
                 _colorSummary += " · RTX Video HDR (重开播放器自动切至 N 卡)";
         }
-        RebuildHardwareVppFilter();
+        if (!_pendingDeferredEnhancementReapply)
+            RebuildHardwareVppFilter();
     }
 
     /// <summary>
@@ -1352,6 +1363,75 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         }
     }
 
+    private bool HasActiveEnhancementPipelineLocked()
+        => _isEnhancementActive
+           || !string.IsNullOrEmpty(_activeVppFilter)
+           || !string.IsNullOrEmpty(_hwVsrMode)
+           || _nvidiaTrueHdr
+           || _useCasShaderActive
+           || _savedDeband
+           || _savedSharpen > 0.001
+           || !string.Equals(_savedScale, "bilinear", StringComparison.OrdinalIgnoreCase);
+
+    private void SuspendEnhancementPipelineLocked()
+    {
+        if (!IsInitialized) return;
+        _activeVppFilter = "";
+        _vppDriverConfirm = "";
+        _nvidiaHdrDriverConfirmed = false;
+        LibMpvNative.mpv_set_property_string(_mpv, "vf", _isMirrored ? "hflip" : "");
+        LibMpvNative.mpv_set_property_string(_mpv, "scale", "bilinear");
+        LibMpvNative.mpv_set_property_string(_mpv, "cscale", "bilinear");
+        LibMpvNative.mpv_set_property_string(_mpv, "dscale", "bilinear");
+        LibMpvNative.mpv_set_property_string(_mpv, "deband", "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", "0");
+        LibMpvNative.mpv_set_property_string(_mpv, "sharpen", "0");
+        SyncGlslShaders(useCas: false, _isHdrSurface);
+    }
+
+    private void ApplySavedEnhancementPipelineLocked()
+    {
+        if (!IsInitialized) return;
+        LibMpvNative.mpv_set_property_string(_mpv, "scale", _savedScale);
+        LibMpvNative.mpv_set_property_string(_mpv, "cscale", _savedCscale);
+        LibMpvNative.mpv_set_property_string(_mpv, "dscale", _savedDscale);
+        LibMpvNative.mpv_set_property_string(_mpv, "deband", _savedDeband ? "yes" : "no");
+        var upscaleActive = !string.Equals(_savedScale, "bilinear", StringComparison.OrdinalIgnoreCase);
+        LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", upscaleActive ? "yes" : "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", upscaleActive ? "yes" : "no");
+        LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", upscaleActive ? "0.7" : "0");
+        LibMpvNative.mpv_set_property_string(_mpv, "sharpen", _savedSharpen.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
+        _casAppliedLast = SyncGlslShaders(_useCasShaderActive, _isHdrSurface);
+        RebuildHardwareVppFilter();
+    }
+
+    private void ScheduleDeferredEnhancementReapply(int expectedGen, int delayMs = 180)
+    {
+        _ = Task.Delay(delayMs).ContinueWith(_ =>
+        {
+            try
+            {
+                var applied = false;
+                lock (_mpvLock)
+                {
+                    if (_disposed || !IsInitialized || !_fileLoaded || !_hasVideoFrame) return;
+                    if (!_pendingDeferredEnhancementReapply || Volatile.Read(ref _deferredEnhancementGen) != expectedGen) return;
+                    _pendingDeferredEnhancementReapply = false;
+                    ApplySavedEnhancementPipelineLocked();
+                    applied = true;
+                }
+                if (applied)
+                {
+                    _forceMpvRedraw = true;
+                    SignalRender();
+                }
+            }
+            catch { }
+        }, TaskScheduler.Default);
+    }
+
     private void ApplyEnhancementCore(
         VideoEnhancementPreset preset,
         string scale,
@@ -1366,6 +1446,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            Interlocked.Increment(ref _deferredEnhancementGen);
+            _pendingDeferredEnhancementReapply = false;
+
             if (!keepHwVsrMode)
                 _hwVsrMode = "";
 
@@ -1373,20 +1456,14 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _isEnhancementActive = preset != VideoEnhancementPreset.None;
             _baseEnhancementLabel = label;
 
-            LibMpvNative.mpv_set_property_string(_mpv, "scale", scale);
-            LibMpvNative.mpv_set_property_string(_mpv, "cscale", cscale);
-            LibMpvNative.mpv_set_property_string(_mpv, "dscale", dscale);
-            LibMpvNative.mpv_set_property_string(_mpv, "deband", deband ? "yes" : "no");
-            var upscaleActive = !string.Equals(scale, "bilinear", StringComparison.OrdinalIgnoreCase);
-            LibMpvNative.mpv_set_property_string(_mpv, "sigmoid-upscaling", upscaleActive ? "yes" : "no");
-            LibMpvNative.mpv_set_property_string(_mpv, "correct-downscaling", upscaleActive ? "yes" : "no");
-            LibMpvNative.mpv_set_property_string(_mpv, "scale-antiring", upscaleActive ? "0.7" : "0");
-            LibMpvNative.mpv_set_property_string(_mpv, "sharpen", sharpen.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture));
-
+            _savedScale = scale;
+            _savedCscale = cscale;
+            _savedDscale = dscale;
+            _savedDeband = deband;
+            _savedSharpen = sharpen;
             _useCasShaderActive = useCasShader;
-            _casAppliedLast = SyncGlslShaders(useCasShader, _isHdrSurface);
 
-            RebuildHardwareVppFilter();
+            ApplySavedEnhancementPipelineLocked();
         }
 
         // 暂停态切换画质增强也立即重绘一帧，方便用户定格画面实时对比
@@ -2253,7 +2330,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             }
                         }
                         if (Interlocked.Exchange(ref _firstFrameNotified, 1) == 0)
+                        {
+                            if (_pendingDeferredEnhancementReapply)
+                                ScheduleDeferredEnhancementReapply(Volatile.Read(ref _deferredEnhancementGen), delayMs: 180);
                             PostEvent(() => FirstFramePresented?.Invoke());
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -2760,6 +2841,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private void QueryAndEmitDisplayVideoSize()
     {
         int w, h;
+        int midStreamResetGen = 0;
         lock (_mpvLock)
         {
             if (_mpv == IntPtr.Zero || _disposed) return;
@@ -2770,12 +2852,26 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             LibMpvNative.mpv_get_property(_mpv, "video-dec-params/h", LibMpvNative.MPV_FORMAT_INT64, (IntPtr)(&decH));
             if (decW > 0 && decH > 0)
             {
-                var prevUltra = _sourceVideoHeight > 1440 || _sourceVideoWidth > 2560;
+                var prevW = _sourceVideoWidth;
+                var prevH = _sourceVideoHeight;
+                var prevUltra = prevH > 1440 || prevW > 2560;
                 _sourceVideoWidth = (int)decW;
                 _sourceVideoHeight = (int)decH;
                 var nowUltra = _sourceVideoHeight > 1440 || _sourceVideoWidth > 2560;
-                if (prevUltra != nowUltra && !string.IsNullOrEmpty(_hwVsrMode))
+
+                if (_isCurrentStreamLive && _fileLoaded && _hasVideoFrame && !_pendingDeferredEnhancementReapply
+                    && prevW > 0 && prevH > 0 && (prevW != _sourceVideoWidth || prevH != _sourceVideoHeight)
+                    && HasActiveEnhancementPipelineLocked())
+                {
+                    // 直播流中途源分辨率变化或内部重连变轨：同样走挂起→180ms 重建，避免 d3d11vpp 沿用旧尺寸撕裂
+                    SuspendEnhancementPipelineLocked();
+                    midStreamResetGen = Interlocked.Increment(ref _deferredEnhancementGen);
+                    _pendingDeferredEnhancementReapply = true;
+                }
+                else if (prevUltra != nowUltra && !string.IsNullOrEmpty(_hwVsrMode) && !_pendingDeferredEnhancementReapply)
+                {
                     RebuildHardwareVppFilter();
+                }
             }
 
             long dw = 0, dh = 0, rot = 0;
@@ -2795,10 +2891,17 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
             w = (int)dw;
             h = (int)dh;
-            if (w == _videoWidth && h == _videoHeight) return;
+            if (w == _videoWidth && h == _videoHeight)
+            {
+                if (midStreamResetGen != 0)
+                    ScheduleDeferredEnhancementReapply(midStreamResetGen, delayMs: 180);
+                return;
+            }
             _videoWidth = w;
             _videoHeight = h;
         }
+        if (midStreamResetGen != 0)
+            ScheduleDeferredEnhancementReapply(midStreamResetGen, delayMs: 180);
         PostEvent(() => VideoSizeChanged?.Invoke(w, h));
     }
 
