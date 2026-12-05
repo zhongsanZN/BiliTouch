@@ -47,7 +47,7 @@
                         <Border.OpacityTransition>
                             <ScalarTransition Duration="0:0:0.16" />
                         </Border.OpacityTransition>
-                        <TextBlock x:Name="SignText" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <controls:WinUiCommentText x:Name="SignText" TextFontSize="13" TextLineHeight="19" TextMaxLines="2" IsSelectable="False" SuppressDefaultContextMenu="True" TextForeground="{StaticResource BiliTextSecondaryBrush}" />
                     </Border>
                     <StackPanel Orientation="Horizontal" Spacing="18" Margin="0,2,0,0">
                         <Button Style="{StaticResource BiliBareIconButtonStyle}" Width="Auto" Height="Auto" Padding="0" Click="OnFollowingClick">

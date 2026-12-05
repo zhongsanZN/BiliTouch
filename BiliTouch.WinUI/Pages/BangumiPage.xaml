@@ -3,6 +3,7 @@
     x:Class="BiliTouch.WinUI.Pages.BangumiPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:BiliTouch.WinUI.Controls"
     Background="Transparent">
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -39,7 +40,7 @@
                             <Border.OpacityTransition>
                                 <ScalarTransition Duration="0:0:0.16" />
                             </Border.OpacityTransition>
-                            <TextBlock x:Name="DescText" FontSize="13" LineHeight="20" TextWrapping="Wrap" MaxLines="5" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                            <controls:WinUiCommentText x:Name="DescText" TextFontSize="13" TextLineHeight="20" TextMaxLines="5" IsSelectable="False" SuppressDefaultContextMenu="True" TextForeground="{StaticResource BiliTextSecondaryBrush}" />
                         </Border>
                         <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,6,0,0">
                             <Button x:Name="BtnPlayFirst" Content="立即播放第 1 话" Style="{StaticResource BiliAccentButtonStyle}" Click="OnPlayFirstClick" />

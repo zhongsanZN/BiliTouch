@@ -864,6 +864,12 @@ public class CommentItem : System.ComponentModel.INotifyPropertyChanged
     public Dictionary<string, CommentEmote> Emotes { get; } = new();
 
     /// <summary>
+    /// 评论接口返回的 @提及 昵称 → UID 精确映射（来自 content.members / content.at_name_to_mid），
+    /// 点击评论内 @用户名 时优先零请求直达对应 UP 主空间。
+    /// </summary>
+    public Dictionary<string, long> MentionMids { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// IP 属地。来自接口的 `reply_control.location`, 是**已经带前缀的展示串**
     /// (形如 "IP属地：上海"), 所以直接显示、不再自己拼前缀。
     /// 可能为空(用户关了展示 / 接口没给), 空则不显示。

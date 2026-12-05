@@ -204,7 +204,7 @@ public sealed partial class LiveRoomWindow : Window
         ChatList.ItemsSource = _chats;
         WinUiQuickCopyHelper.Attach(
             AnnouncementHost,
-            () => AnnouncementText.Text,
+            () => AnnouncementText.PlainText,
             label: "直播公告",
             onFeedback: msg => ShowOsd(msg, "\uE8C8"));
         RootGrid.Loaded += OnLoaded;
@@ -404,7 +404,8 @@ public sealed partial class LiveRoomWindow : Window
 
             if (!string.IsNullOrWhiteSpace(details.Announcement))
             {
-                AnnouncementText.Text = details.Announcement;
+                AnnouncementText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
+                AnnouncementText.RenderRichText(details.Announcement);
                 AnnouncementExpander.Visibility = Visibility.Visible;
             }
             else
@@ -1125,11 +1126,34 @@ public sealed partial class LiveRoomWindow : Window
 
         if (emitOverlay && _dmEnabled)
         {
-            var overlayText = !string.IsNullOrWhiteSpace(entry.Text)
-                ? entry.Text
-                : (entry.IsSticker ? "[表情]" : "");
-            if (!string.IsNullOrWhiteSpace(overlayText))
-                _engine?.Danmaku.EmitComment(overlayText, entry.Color, mode: entry.Mode is 1 or 4 or 5 ? entry.Mode : 1, isSelf: entry.IsSelf);
+            if (!string.IsNullOrEmpty(entry.Text) && entry.Text.Contains('['))
+                CoreSvc.Api.PopulateLiveKnownEmotes(entry);
+
+            DanmakuEmoteInfo? sticker = entry.IsSticker
+                ? new DanmakuEmoteInfo(entry.EmoticonUrl, entry.EmoticonWidth, entry.EmoticonHeight, IsSticker: true)
+                : null;
+
+            Dictionary<string, DanmakuEmoteInfo>? inlineEmotes = null;
+            if (sticker == null && entry.Emotes is { Count: > 0 })
+            {
+                foreach (var kv in entry.Emotes)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Value.PreferredUrl)) continue;
+                    inlineEmotes ??= new Dictionary<string, DanmakuEmoteInfo>(entry.Emotes.Count, StringComparer.Ordinal);
+                    inlineEmotes[kv.Key] = new DanmakuEmoteInfo(kv.Value.PreferredUrl, kv.Value.Size, kv.Value.Size, IsSticker: false);
+                }
+            }
+
+            if (sticker != null || !string.IsNullOrWhiteSpace(entry.Text))
+            {
+                _engine?.Danmaku.EmitComment(
+                    entry.Text ?? "",
+                    entry.Color,
+                    mode: entry.Mode is 1 or 4 or 5 ? entry.Mode : 1,
+                    isSelf: entry.IsSelf,
+                    sticker: sticker,
+                    emotes: inlineEmotes);
+            }
         }
 
         var (shouldScroll, unread) = _chatAutoScroll.OnMessageAppended();
@@ -2767,7 +2791,8 @@ public sealed partial class LiveRoomWindow : Window
             WinUiImageCache.SetUrl(AnchorAvatar, avatarUrl);
         }
 
-        AnnouncementText.Text = "欢迎来到直播间！今晚 20:00 实机试玩新章节，欢迎发弹幕互动提问。";
+        AnnouncementText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
+        AnnouncementText.RenderRichText("欢迎来到直播间！今晚 20:00 实机试玩新章节，欢迎发弹幕互动提问。");
         AnnouncementExpander.Visibility = Visibility.Visible;
         WsStatusText.Text = "已连接 · 实时更新";
         QualityText.Text = "原画";

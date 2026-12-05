@@ -282,6 +282,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
             () => _detail?.Desc?.Trim(),
             label: "视频简介",
             onFeedback: msg => ShowHud(msg, "\uE8C8"));
+        DetailDescText.TimestampClicked += sec =>
+        {
+            if (_disposed || _engine == null) return;
+            var dur = _engine.Duration.TotalSeconds;
+            if (dur > 0 && sec > dur) sec = Math.Max(0, dur - 1);
+            _engine.Seek(TimeSpan.FromSeconds(sec));
+            _engine.Danmaku.ResetClock(sec);
+            ShowHud($"空降至 {FormatTime(TimeSpan.FromSeconds(sec))}", "\uE768");
+        };
 
         Loaded += OnLoaded;
     }
@@ -1081,8 +1090,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         var desc = string.IsNullOrWhiteSpace(d.Desc) ? "暂无简介" : d.Desc.Trim();
         _descExpanded = false;
-        DetailDescText.Text = desc;
-        DetailDescText.MaxHeight = 108;
+        DetailDescText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
+        DetailDescText.TextMaxLines = 5;
+        DetailDescText.RenderRichText(desc, enableTimestamps: !string.IsNullOrWhiteSpace(d.Desc));
         BtnDescFold.Visibility = desc.Length > 100 || desc.Count(c => c == '\n') >= 4 ? Visibility.Visible : Visibility.Collapsed;
         DescFoldLabel.Text = "⌄ 展开简介";
 
@@ -4845,7 +4855,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnToggleDescExpand(object sender, RoutedEventArgs e)
     {
         _descExpanded = !_descExpanded;
-        DetailDescText.MaxHeight = _descExpanded ? double.PositiveInfinity : 108;
+        DetailDescText.TextMaxLines = _descExpanded ? 0 : 5;
         DescFoldLabel.Text = _descExpanded ? "⌃ 收起简介" : "⌄ 展开简介";
     }
 
@@ -5595,8 +5605,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         return null;
     }
 
+    private string _lastErrorTitle = "";
+    private string _lastErrorMessage = "";
+
     private void ShowErrorOverlay(string title, string message)
     {
+        _lastErrorTitle = title ?? "";
+        _lastErrorMessage = message ?? "";
         ErrorOverlayTitle.Text = title;
         ErrorOverlayMessage.Text = message;
         BtnErrorOpenBrowser.Visibility = !string.IsNullOrWhiteSpace(GetCurrentShareUrl()) ? Visibility.Visible : Visibility.Collapsed;
@@ -5607,6 +5622,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void HideErrorOverlay()
     {
         if (ErrorOverlay != null) ErrorOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async void OnErrorDiagnoseClick(object sender, RoutedEventArgs e)
+    {
+        if (XamlRoot == null) return;
+        var summary = string.IsNullOrWhiteSpace(_lastErrorTitle)
+            ? _lastErrorMessage
+            : $"{_lastErrorTitle}：{_lastErrorMessage}";
+        await NetworkDiagnosticDialog.ShowAsync(
+            XamlRoot,
+            targetBvid: _activeBvid,
+            targetCid: _activeCid,
+            targetEpId: _activeEpId,
+            targetTitle: _detail?.Title,
+            lastError: summary);
     }
 
     private void OnErrorRetryClick(object sender, RoutedEventArgs e)

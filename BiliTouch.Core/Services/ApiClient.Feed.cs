@@ -365,7 +365,7 @@ public partial class ApiClient
                 "https://api.bilibili.com/x/web-interface/view",
                 new Dictionary<string, string> { ["bvid"] = bvid });
             if (code != 0 || data == null)
-                return (false, msg ?? $"获取视频信息失败 (code {code})", null);
+                return (false, ApiErrorFormatter.DescribeBiliCode(code, msg), null);
 
             var d = data.Value;
             var detail = new VideoDetail

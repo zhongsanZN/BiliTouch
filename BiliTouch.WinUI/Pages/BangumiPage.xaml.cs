@@ -51,7 +51,8 @@ public sealed partial class BangumiPage : Page
             ScoreText.Text = detail.ScoreText;
             MetaText.Text = string.Join(" · ", new[] { detail.SeasonTypeName, detail.Area, detail.Styles }.Where(s => !string.IsNullOrWhiteSpace(s)));
             RenewalText.Text = detail.Renewal;
-            DescText.Text = detail.Evaluate;
+            DescText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush;
+            DescText.RenderRichText(detail.Evaluate);
             WinUiImageCache.SetDecodeWidth(PosterImg, 360);
             WinUiImageCache.SetUrl(PosterImg, detail.Cover);
             UpdateFollowButtonUi();

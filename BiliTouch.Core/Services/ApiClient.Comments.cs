@@ -942,9 +942,35 @@ public partial class ApiClient
             ? DateTimeOffset.FromUnixTimeSeconds(item.Ctime).LocalDateTime.ToString("yyyy-MM-dd HH:mm")
             : "";
 
-        // @提及(2026-10-30 新增): 扫出正文里 @ 到的昵称, 界面据此把它们染成强调色。
-        // ★ 接口给的 content.message 是**纯文本**, 没有现成的结构化引用字段可用,
-        //   所以只能按 B 站网页版的规则自己扫(见 CommentItem.Mentions 的说明)。
+        // @提及精确 UID 映射：B 站接口在 content.members 与 content.at_name_to_mid 中提供被 @ 用户的 mid
+        if (c.ValueKind == JsonValueKind.Object)
+        {
+            if (c.TryGetProperty("members", out var members) && members.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var mem in members.EnumerateArray())
+                {
+                    if (mem.ValueKind != JsonValueKind.Object) continue;
+                    var mMid = GetLongLoose(mem, "mid");
+                    var mName = GetStr(mem, "uname").Trim();
+                    if (mMid > 0 && mName.Length > 0)
+                        item.MentionMids[mName] = mMid;
+                }
+            }
+            if (c.TryGetProperty("at_name_to_mid", out var atMap) && atMap.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var kv in atMap.EnumerateObject())
+                {
+                    var mName = kv.Name.Trim();
+                    long mMid = 0;
+                    if (kv.Value.ValueKind == JsonValueKind.Number) kv.Value.TryGetInt64(out mMid);
+                    else if (kv.Value.ValueKind == JsonValueKind.String) long.TryParse(kv.Value.GetString(), out mMid);
+                    if (mMid > 0 && mName.Length > 0)
+                        item.MentionMids[mName] = mMid;
+                }
+            }
+        }
+
+        // @提及(2026-10-30 新增): 扫出正文里 @ 到的昵称, 界面据此把它们染成可点击蓝链。
         foreach (var name in MentionParser.Parse(item.Content))
             item.Mentions.Add(name);
 

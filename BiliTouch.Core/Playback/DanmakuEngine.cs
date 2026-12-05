@@ -6,6 +6,23 @@ using BiliTouch.Services;
 namespace BiliTouch.Playback;
 
 /// <summary>
+/// 弹幕内联表情或独立大表情/收藏集贴纸的图片描述。
+/// </summary>
+public sealed record DanmakuEmoteInfo(
+    string Url,
+    float Width = 0f,
+    float Height = 0f,
+    bool IsSticker = false);
+
+/// <summary>
+/// 弹幕文本与内联表情混排切分片段（纯文本或单个 [表情] 节点）。
+/// </summary>
+public readonly record struct DanmakuSegment(string? Text, string? Token, DanmakuEmoteInfo? Emote)
+{
+    public bool IsEmote => Emote != null && !string.IsNullOrWhiteSpace(Emote.Url);
+}
+
+/// <summary>
 /// 活跃在屏弹幕的轻量渲染描述（值类型结构，供 Win2D Direct2D 渲染循环零分配遍历）。
 /// </summary>
 public struct ActiveDanmakuItem
@@ -23,6 +40,8 @@ public struct ActiveDanmakuItem
     public float CurrentOpacity;
     public bool IsLive;
     public bool IsSelf;
+    public DanmakuEmoteInfo? Sticker;
+    public IReadOnlyDictionary<string, DanmakuEmoteInfo>? InlineEmotes;
 }
 
 /// <summary>
@@ -146,17 +165,33 @@ public sealed class DanmakuEngine
     }
 
     public void EmitImmediate(string text, uint colorRgb = 0xFFFFFF, int mode = 1, float viewportWidth = 1280f, float viewportHeight = 720f, bool isSelf = false)
+        => EmitImmediate(text, colorRgb, mode, viewportWidth, viewportHeight, isSelf, sticker: null, inlineEmotes: null);
+
+    public void EmitImmediate(
+        string? text,
+        uint colorRgb,
+        int mode,
+        float viewportWidth,
+        float viewportHeight,
+        bool isSelf,
+        DanmakuEmoteInfo? sticker,
+        IReadOnlyDictionary<string, DanmakuEmoteInfo>? inlineEmotes)
     {
-        if (string.IsNullOrWhiteSpace(text) || !Enabled) return;
-        var clean = text.Trim();
+        if (!Enabled) return;
+        var hasSticker = sticker != null && !string.IsNullOrWhiteSpace(sticker.Url);
+        var clean = (text ?? "").Trim();
+        if (clean.Length == 0 && !hasSticker) return;
+
         var raw = new RawDanmaku(_liveClock, clean, mode, colorRgb);
         if (!isSelf)
         {
-            if (!PassesFilter(raw)) return;
+            if (!PassesFilter(raw, hasSticker)) return;
             if (_active.Count >= MaxActiveItems) return;
         }
         var finalColor = Colorful ? colorRgb : 0xFFFFFFu;
-        TrySpawn(new RawDanmaku(_liveClock, clean, mode, finalColor), _liveClock, viewportWidth, viewportHeight, isLive: true, isSelf: isSelf);
+        var safeEmotes = inlineEmotes is { Count: > 0 } ? inlineEmotes : null;
+        TrySpawn(new RawDanmaku(_liveClock, clean, mode, finalColor), _liveClock, viewportWidth, viewportHeight, isLive: true, isSelf: isSelf,
+            sticker: hasSticker ? sticker : null, inlineEmotes: safeEmotes);
     }
 
     public bool HasAnimationWork(bool isPlaying)
@@ -267,9 +302,9 @@ public sealed class DanmakuEngine
         return _active;
     }
 
-    private bool PassesFilter(RawDanmaku dm)
+    private bool PassesFilter(RawDanmaku dm, bool allowEmptyText = false)
     {
-        if (string.IsNullOrWhiteSpace(dm.Text)) return false;
+        if (!allowEmptyText && string.IsNullOrWhiteSpace(dm.Text)) return false;
         if (dm.Mode is 4 or 5)
         {
             if (!AllowFixed) return false;
@@ -284,7 +319,7 @@ public sealed class DanmakuEngine
         }
 
         if (!AllowColorful && (dm.Color & 0xFFFFFF) != 0xFFFFFF) return false;
-        if (_keywordFilter != null && _keywordFilter.IsBlocked(dm.Text)) return false;
+        if (!string.IsNullOrEmpty(dm.Text) && _keywordFilter != null && _keywordFilter.IsBlocked(dm.Text)) return false;
         return true;
     }
 
@@ -298,7 +333,15 @@ public sealed class DanmakuEngine
         return false;
     }
 
-    private bool TrySpawn(RawDanmaku dm, double spawnTime, float viewportWidth, float viewportHeight, bool isLive, bool isSelf)
+    private bool TrySpawn(
+        RawDanmaku dm,
+        double spawnTime,
+        float viewportWidth,
+        float viewportHeight,
+        bool isLive,
+        bool isSelf,
+        DanmakuEmoteInfo? sticker = null,
+        IReadOnlyDictionary<string, DanmakuEmoteInfo>? inlineEmotes = null)
     {
         if (!isSelf && _active.Count >= MaxActiveItems) return false;
 
@@ -313,7 +356,7 @@ public sealed class DanmakuEngine
         var lineHeight = fontSize * 1.34f;
         var usableHeight = Math.Max(lineHeight * 3f, viewportHeight * Math.Clamp(AreaFraction, 0.25f, 1f) - 16f);
         var maxLanes = Math.Clamp((int)(usableHeight / lineHeight), 1, dm.Mode is 4 or 5 ? topLaneFreeAt.Length : scrollLaneFreeAt.Length);
-        var estWidth = EstimateWidth(dm.Text, fontSize);
+        var estWidth = EstimateWidth(dm.Text, fontSize, sticker, inlineEmotes);
 
         if (dm.Mode == 5) // 顶部固定
         {
@@ -337,7 +380,9 @@ public sealed class DanmakuEngine
                         CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
                         CurrentOpacity = Opacity,
                         IsLive = isLive,
-                        IsSelf = isSelf
+                        IsSelf = isSelf,
+                        Sticker = sticker,
+                        InlineEmotes = inlineEmotes
                     });
                     return true;
                 }
@@ -360,7 +405,9 @@ public sealed class DanmakuEngine
                     CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
                     CurrentOpacity = Opacity,
                     IsLive = true,
-                    IsSelf = isSelf
+                    IsSelf = isSelf,
+                    Sticker = sticker,
+                    InlineEmotes = inlineEmotes
                 });
                 return true;
             }
@@ -389,7 +436,9 @@ public sealed class DanmakuEngine
                         CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
                         CurrentOpacity = Opacity,
                         IsLive = isLive,
-                        IsSelf = isSelf
+                        IsSelf = isSelf,
+                        Sticker = sticker,
+                        InlineEmotes = inlineEmotes
                     });
                     return true;
                 }
@@ -412,7 +461,9 @@ public sealed class DanmakuEngine
                     CurrentX = MathF.Max(8f, (viewportWidth - estWidth) * 0.5f),
                     CurrentOpacity = Opacity,
                     IsLive = true,
-                    IsSelf = isSelf
+                    IsSelf = isSelf,
+                    Sticker = sticker,
+                    InlineEmotes = inlineEmotes
                 });
                 return true;
             }
@@ -462,7 +513,9 @@ public sealed class DanmakuEngine
                 CurrentX = viewportWidth,
                 CurrentOpacity = Opacity,
                 IsLive = isLive,
-                IsSelf = isSelf
+                IsSelf = isSelf,
+                Sticker = sticker,
+                InlineEmotes = inlineEmotes
             });
             return true;
         }
@@ -485,7 +538,9 @@ public sealed class DanmakuEngine
                 CurrentX = viewportWidth,
                 CurrentOpacity = Opacity,
                 IsLive = true,
-                IsSelf = isSelf
+                IsSelf = isSelf,
+                Sticker = sticker,
+                InlineEmotes = inlineEmotes
             });
             return true;
         }
@@ -507,11 +562,95 @@ public sealed class DanmakuEngine
     }
 
     public static float EstimateWidth(string text, float fontSize)
+        => EstimateWidth(text, fontSize, sticker: null, inlineEmotes: null);
+
+    public static (float Width, float Height) ComputeStickerDisplaySize(DanmakuEmoteInfo sticker, float fontSize, float actualPixelW = 0f, float actualPixelH = 0f)
     {
-        float units = 0;
-        foreach (var ch in text)
+        var targetH = Math.Clamp(MathF.Round(fontSize * 1.95f), 28f, 96f);
+        var srcW = actualPixelW > 0f ? actualPixelW : sticker.Width;
+        var srcH = actualPixelH > 0f ? actualPixelH : sticker.Height;
+        var aspect = (srcW > 1f && srcH > 1f) ? Math.Clamp(srcW / srcH, 0.55f, 3.6f) : 1.0f;
+        var targetW = Math.Clamp(MathF.Round(targetH * aspect), 28f, MathF.Max(targetH, fontSize * 6.5f));
+        return (targetW, targetH);
+    }
+
+    public static List<DanmakuSegment> SplitEmoteSegments(string text, IReadOnlyDictionary<string, DanmakuEmoteInfo>? emotes)
+    {
+        var result = new List<DanmakuSegment>();
+        if (string.IsNullOrEmpty(text)) return result;
+        if (emotes == null || emotes.Count == 0 || !text.Contains('['))
         {
-            units += ch <= 0x7F ? 0.58f : 1.04f;
+            result.Add(new DanmakuSegment(text, null, null));
+            return result;
+        }
+
+        var plainStart = 0;
+        var i = 0;
+        while (i < text.Length)
+        {
+            if (text[i] == '[')
+            {
+                var end = text.IndexOf(']', i + 1);
+                if (end > i && end - i <= 40)
+                {
+                    var token = text.Substring(i, end - i + 1);
+                    if (emotes.TryGetValue(token, out var emo) && !string.IsNullOrWhiteSpace(emo.Url))
+                    {
+                        if (i > plainStart)
+                            result.Add(new DanmakuSegment(text.Substring(plainStart, i - plainStart), null, null));
+                        result.Add(new DanmakuSegment(null, token, emo));
+                        i = end + 1;
+                        plainStart = i;
+                        continue;
+                    }
+                }
+            }
+            i++;
+        }
+        if (plainStart < text.Length)
+            result.Add(new DanmakuSegment(text.Substring(plainStart), null, null));
+        return result;
+    }
+
+    public static float EstimateWidth(
+        string text,
+        float fontSize,
+        DanmakuEmoteInfo? sticker,
+        IReadOnlyDictionary<string, DanmakuEmoteInfo>? inlineEmotes)
+    {
+        if (sticker != null && !string.IsNullOrWhiteSpace(sticker.Url))
+        {
+            var (sw, _) = ComputeStickerDisplaySize(sticker, fontSize);
+            return sw + 12f;
+        }
+
+        if (inlineEmotes is { Count: > 0 } && !string.IsNullOrEmpty(text) && text.Contains('['))
+        {
+            float w = 0f;
+            var segs = SplitEmoteSegments(text, inlineEmotes);
+            foreach (var seg in segs)
+            {
+                if (seg.IsEmote)
+                {
+                    var side = fontSize * 1.38f;
+                    w += side + 4f;
+                }
+                else if (!string.IsNullOrEmpty(seg.Text))
+                {
+                    float u = 0f;
+                    foreach (var ch in seg.Text)
+                        u += ch <= 0x7F ? 0.58f : 1.04f;
+                    w += u * fontSize;
+                }
+            }
+            return MathF.Max(fontSize, w + 12f);
+        }
+
+        float units = 0;
+        if (!string.IsNullOrEmpty(text))
+        {
+            foreach (var ch in text)
+                units += ch <= 0x7F ? 0.58f : 1.04f;
         }
         return MathF.Max(fontSize, units * fontSize + 12f);
     }

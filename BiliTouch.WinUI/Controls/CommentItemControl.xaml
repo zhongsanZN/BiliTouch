@@ -17,22 +17,34 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- 圆形头像（常规 28x28，评论详情焦点楼主 40x40） -->
-            <Grid x:Name="AvatarBox"
-                  Width="28" Height="28"
-                  CornerRadius="14"
-                  VerticalAlignment="Top"
-                  Background="{StaticResource BiliAccentSoftFillBrush}"
-                  Tapped="OnUserTapped"
-                  ToolTipService.ToolTip="进入 TA 的主页">
-                <TextBlock Text="&#xE77B;"
-                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                           FontSize="12"
-                           Foreground="{StaticResource BiliAccentTextBrush}"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center" />
-                <Image x:Name="AvatarImg" Stretch="UniformToFill" />
-            </Grid>
+            <!-- 圆形头像按钮（扩大触控热区且保持视觉 28x28 / 详情焦点 40x40，单击/单指轻点直达主页，不干扰滑动） -->
+            <Button x:Name="AvatarBtn"
+                    Grid.Column="0"
+                    Padding="5"
+                    Margin="-5"
+                    MinWidth="0" MinHeight="0"
+                    CornerRadius="26"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    VerticalAlignment="Top"
+                    HorizontalAlignment="Left"
+                    Click="OnUserClick"
+                    ToolTipService.ToolTip="进入 TA 的主页">
+                <Grid x:Name="AvatarBox"
+                      Width="28" Height="28"
+                      CornerRadius="14"
+                      IsHitTestVisible="False"
+                      Background="{StaticResource BiliAccentSoftFillBrush}">
+                    <TextBlock Text="&#xE77B;"
+                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                               FontSize="12"
+                               Foreground="{StaticResource BiliAccentTextBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False" />
+                    <Image x:Name="AvatarImg" Stretch="UniformToFill" IsHitTestVisible="False" />
+                </Grid>
+            </Button>
 
             <StackPanel Grid.Column="1">
                 <!-- 置顶 + 次色加粗昵称 + LV 徽章 + UP 徽章 -->
@@ -46,12 +58,21 @@
                             VerticalAlignment="Center">
                         <TextBlock Text="置顶" FontSize="9" FontWeight="Bold" Foreground="White" />
                     </Border>
-                    <TextBlock x:Name="UserNameText"
-                               FontSize="13"
-                               FontWeight="Bold"
-                               Foreground="{StaticResource BiliTextSecondaryBrush}"
-                               VerticalAlignment="Center"
-                               Tapped="OnUserTapped" />
+                    <Button x:Name="UserNameBtn"
+                            Style="{StaticResource BiliLinkButtonStyle}"
+                            Padding="0,2,4,2"
+                            Margin="0,-2,0,-2"
+                            MinWidth="0" MinHeight="0"
+                            VerticalAlignment="Center"
+                            Click="OnUserClick"
+                            ToolTipService.ToolTip="进入 TA 的主页">
+                        <TextBlock x:Name="UserNameText"
+                                   FontSize="13"
+                                   FontWeight="Bold"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False" />
+                    </Button>
                     <Border x:Name="LevelBadge"
                             Visibility="Collapsed"
                             CornerRadius="3"

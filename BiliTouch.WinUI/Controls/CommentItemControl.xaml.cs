@@ -329,9 +329,16 @@ public sealed partial class CommentItemControl : UserControl
         }
     }
 
+    private void OnUserClick(object sender, RoutedEventArgs e)
+    {
+        if (BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap) return;
+        if (Item != null && Item.Mid > 0) AppShell.OpenUserSpace(Item.Mid, Item.UserName);
+    }
+
     private void OnUserTapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
+        if (BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap) return;
         if (Item != null && Item.Mid > 0) AppShell.OpenUserSpace(Item.Mid, Item.UserName);
     }
 
@@ -410,6 +417,8 @@ public sealed partial class CommentItemControl : UserControl
 
     private async void OnRepliesBoxTapped(object sender, TappedRoutedEventArgs e)
     {
+        if (WinUiCommentText.ShouldSuppressParentTap || BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap)
+            return;
         var item = Item;
         if (item == null) return;
 

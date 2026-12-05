@@ -110,10 +110,12 @@ public partial class ApiClient
         {
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = true,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            ConnectTimeout = TimeSpan.FromSeconds(6),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45)
         })
         {
-            Timeout = TimeSpan.FromSeconds(15)
+            Timeout = TimeSpan.FromSeconds(12)
         };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Ua);
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
@@ -125,11 +127,12 @@ public partial class ApiClient
     private async Task<(int code, string? msg, JsonElement? data)> GetJsonAsync(
         string url, Dictionary<string, string>? ps, bool sign = false, bool allowRetry = true,
         string? referer = null, bool fingerprint = true, string payloadKey = "data",
-        int riskRetries = RiskRetryMax, SessionAccount? requestAccount = null)
+        int riskRetries = RiskRetryMax, SessionAccount? requestAccount = null, int networkRetries = 1)
     {
         var account = requestAccount ?? SessionManager.Instance.CaptureAccount();
         if (!account.IsCurrent) return (-101, "账号已切换，请重试", null);
-        ps = ps != null ? new Dictionary<string, string>(ps) : new Dictionary<string, string>();
+        var rawPs = ps != null ? new Dictionary<string, string>(ps) : new Dictionary<string, string>();
+        ps = new Dictionary<string, string>(rawPs);
         if (sign)
         {
             var mixin = await GetMixinKeyAsync();
@@ -144,12 +147,17 @@ public partial class ApiClient
             : url + "?" + string.Join("&",
                 ps.Select(kv => $"{kv.Key}={(sign ? Enc(kv.Value) : Uri.EscapeDataString(kv.Value))}"));
 
-        // 在 try 外声明: JSON 解析失败时 catch 里要靠它判断是不是 HTML 风控页
+        // 在 try 外声明: JSON 解析失败时 catch 里要靠它判断是不是 HTML 风控页 / 非 200 HTTP 状态
         string text = "";
+        HttpStatusCode lastStatus = HttpStatusCode.OK;
+        Uri.TryCreate(fullUrl, UriKind.Absolute, out var reqUri);
         _lastNonJsonBody = null;
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, fullUrl);
+            // 瞬时网络故障后的首次重试强制走新 TCP 连接，避免复用平板休眠唤醒后的半开死连接
+            if (networkRetries == 0)
+                req.Headers.ConnectionClose = true;
             // fingerprint=false 时**故意不带**设备指纹 Cookie(见 GetCommentsAsync 的说明)
             if (fingerprint)
             {
@@ -161,6 +169,7 @@ public partial class ApiClient
 
             using var resp = await SendThrottledAsync(req, expectedAccount: account);
             if (resp == null) return (-101, "账号已切换，请重试", null);
+            lastStatus = resp.StatusCode;
             text = await resp.Content.ReadAsStringAsync();
             if (!account.IsCurrent) return (-101, "账号已切换，请重试", null);
             int code;
@@ -189,9 +198,9 @@ public partial class ApiClient
                 //   故意不带指纹的调用方只有一个 —— 未登录评论(GetCommentsAsync, 匿名读评论
                 //   不该留下设备痕迹)。它一旦撞上 -403, 重试就会突然**带上**指纹, 把"匿名访问"
                 //   变成"带设备指纹访问", 正好与该调用点的用意相反。参数原样传下去才不会走样。
-                return await GetJsonAsync(url, ps, sign: true, allowRetry: false,
+                return await GetJsonAsync(url, rawPs, sign: true, allowRetry: false,
                     referer: referer, fingerprint: fingerprint, payloadKey: payloadKey,
-                    requestAccount: account);
+                    requestAccount: account, networkRetries: networkRetries);
             }
 
             // ★★★ -412「request was banned」= **IP 级限流**, 等一下重试即可(2026-10-17 修)
@@ -226,29 +235,43 @@ public partial class ApiClient
                     System.Diagnostics.Debug.WriteLine(
                         $"[Api] {url} 命中 -412(IP 限流), 退避 {backoffMs}ms 后重试");
                     await Task.Delay(backoffMs).ConfigureAwait(false);
-                    return await GetJsonAsync(url, ps, sign: sign, allowRetry: allowRetry,
+                    return await GetJsonAsync(url, rawPs, sign: sign, allowRetry: allowRetry,
                         referer: referer, fingerprint: fingerprint, payloadKey: payloadKey,
-                        riskRetries: riskRetries - 1, requestAccount: account).ConfigureAwait(false);
+                        riskRetries: riskRetries - 1, requestAccount: account, networkRetries: networkRetries).ConfigureAwait(false);
                 }
                 return (code, "当前网络请求过于频繁(B站限流), 请稍候再试", data);
             }
 
             return (code, msg, data);
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException ex)
         {
-            return (-1, "网络请求超时", null);
+            if (allowRetry && networkRetries > 0 && account.IsCurrent)
+            {
+                await Task.Delay(250).ConfigureAwait(false);
+                return await GetJsonAsync(url, rawPs, sign: sign, allowRetry: allowRetry,
+                    referer: referer, fingerprint: fingerprint, payloadKey: payloadKey,
+                    riskRetries: riskRetries, requestAccount: account, networkRetries: networkRetries - 1).ConfigureAwait(false);
+            }
+            return (-1, ApiErrorFormatter.DescribeException(ex, reqUri), null);
         }
         catch (HttpRequestException ex)
         {
-            return (-1, "网络请求失败: " + ex.Message, null);
+            if (allowRetry && networkRetries > 0 && account.IsCurrent && ApiErrorFormatter.IsTransientNetworkException(ex))
+            {
+                await Task.Delay(250).ConfigureAwait(false);
+                return await GetJsonAsync(url, rawPs, sign: sign, allowRetry: allowRetry,
+                    referer: referer, fingerprint: fingerprint, payloadKey: payloadKey,
+                    riskRetries: riskRetries, requestAccount: account, networkRetries: networkRetries - 1).ConfigureAwait(false);
+            }
+            return (-1, ApiErrorFormatter.DescribeException(ex, reqUri), null);
         }
         catch (JsonException)
         {
-            // ★ 留下原始 body: 偶尔服务端回的不是 JSON 而是 HTML 风控页(HTTP 200),
-            //   调用方需要看它长什么样才能区分"接口坏了"和"被风控了"(见 IsHtmlRiskPage)。
+            // ★ 留下原始 body: 偶尔服务端回的不是 JSON 而是 HTML 风控页(HTTP 200)或非 200 网关页,
+            //   调用方需要看它长什么样才能区分"接口坏了"、"限流 412"和"被风控了"(见 IsHtmlRiskPage)。
             _lastNonJsonBody = text;
-            return (-2, "响应解析失败", null);
+            return (-2, ApiErrorFormatter.DescribeHttpNonJson(lastStatus, text), null);
         }
     }
 

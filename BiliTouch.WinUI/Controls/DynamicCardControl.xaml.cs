@@ -50,8 +50,11 @@ public sealed partial class DynamicCardControl : UserControl
 
     private static void OnRichNodeActivated(DynamicRichNode node)
     {
-        if (node.IsMention && long.TryParse(node.Rid, out var mid) && mid > 0)
-            AppShell.OpenUserSpace(mid, node.Text.TrimStart('@'));
+        if (node.IsMention)
+        {
+            long.TryParse(node.Rid, out var mid);
+            _ = BiliLinkRouter.OpenMentionAsync(node.Text, mid);
+        }
         else if (node.IsTopic && !string.IsNullOrWhiteSpace(node.Text))
             AppShell.OpenSearch(node.Text.Trim('#'));
         else if (node.IsLink && !string.IsNullOrWhiteSpace(node.JumpUrl))

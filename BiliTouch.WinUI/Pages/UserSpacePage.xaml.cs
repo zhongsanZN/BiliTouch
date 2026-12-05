@@ -96,7 +96,8 @@ public sealed partial class UserSpacePage : Page
             _name = info.Name;
             NameText.Text = info.Name;
             _rawSign = (info.Sign ?? "").Trim();
-            SignText.Text = string.IsNullOrWhiteSpace(_rawSign) ? "这个人很懒，什么都没写" : _rawSign;
+            SignText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush;
+            SignText.RenderRichText(string.IsNullOrWhiteSpace(_rawSign) ? "这个人很懒，什么都没写" : _rawSign);
             if (info.Level > 0)
             {
                 LevelText.Text = $"LV{info.Level}";

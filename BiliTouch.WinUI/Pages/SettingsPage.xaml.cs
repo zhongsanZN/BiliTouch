@@ -1179,6 +1179,18 @@ public sealed partial class SettingsPage : Page
         }
     }
 
+    private async void OnRunNetworkDiagnosticClick(object sender, RoutedEventArgs e)
+    {
+        if (XamlRoot == null) return;
+        await NetworkDiagnosticDialog.ShowAsync(
+            XamlRoot,
+            onCompleted: report =>
+            {
+                if (NetDiagStatusText != null)
+                    NetDiagStatusText.Text = $"最近检测 ({report.Timestamp.ToLocalTime():HH:mm:ss})：{report.OverallTitle} · {report.OverallConclusion}";
+            });
+    }
+
     // ---- 弹幕与 SponsorBlock 事件处理器 ----
 
     private void OnDanmakuSettingChanged(object sender, RoutedEventArgs e)

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using BiliTouch.Models;
@@ -20,6 +22,51 @@ public static class BiliLinkRouter
     private static readonly Regex BareCvRegex = new(@"^cv(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BareLiveRegex = new(@"^live[:：]\s*(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BareUidRegex = new(@"^uid[:：]\s*(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly ConcurrentDictionary<string, long> MentionMidCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 点击 @用户名 蓝链时跳转到对应 UP 主主页：
+    /// 优先使用接口附带的精确 <paramref name="knownMid"/> 或进程内缓存；
+    /// 缺失时通过用户搜索接口精确匹配昵称，找不到则平滑回落到搜索页。
+    /// </summary>
+    public static async Task OpenMentionAsync(string? rawName, long knownMid = 0)
+    {
+        var name = (rawName ?? "").Trim().TrimStart('@').Trim();
+        if (string.IsNullOrEmpty(name)) return;
+
+        if (knownMid > 0)
+        {
+            MentionMidCache[name] = knownMid;
+            AppShell.OpenUserSpace(knownMid, name);
+            return;
+        }
+
+        if (MentionMidCache.TryGetValue(name, out var cachedMid) && cachedMid > 0)
+        {
+            AppShell.OpenUserSpace(cachedMid, name);
+            return;
+        }
+
+        try
+        {
+            var data = await CoreSvc.Api.SearchAsync(name, 1, ContentKind.User);
+            if (data.Ok && data.UserItems.Count > 0)
+            {
+                var exact = data.UserItems.FirstOrDefault(u =>
+                    u.Mid > 0 && string.Equals(u.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+                if (exact != null)
+                {
+                    if (MentionMidCache.Count > 512) MentionMidCache.Clear();
+                    MentionMidCache[name] = exact.Mid;
+                    AppShell.OpenUserSpace(exact.Mid, exact.Name);
+                    return;
+                }
+            }
+        }
+        catch { }
+
+        AppShell.OpenSearch(name);
+    }
 
     /// <summary>
     /// 尝试把任意用户输入或站内超链接路由到原生页面。

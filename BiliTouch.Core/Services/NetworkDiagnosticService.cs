@@ -1,0 +1,623 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using BiliTouch.Helpers;
+using BiliTouch.Models;
+
+namespace BiliTouch.Services;
+
+public enum DiagnosticStatus
+{
+    Pass,
+    Warn,
+    Fail,
+    Info
+}
+
+public sealed record DiagnosticCheckItem(
+    string Key,
+    string Name,
+    DiagnosticStatus Status,
+    long LatencyMs,
+    string Summary,
+    string? Detail = null,
+    string? Suggestion = null);
+
+public sealed record NetworkDiagnosticReport(
+    DateTimeOffset Timestamp,
+    string? TargetBvid,
+    long TargetEpId,
+    string? TargetTitle,
+    string? LastError,
+    IReadOnlyList<DiagnosticCheckItem> Checks,
+    string OverallTitle,
+    string OverallConclusion,
+    IReadOnlyList<string> Suggestions)
+{
+    public string ToPlainTextReport(string? appVersion = null)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("=== BiliTouch 网络环境诊断报告 ===");
+        sb.AppendLine($"时间: {Timestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        if (!string.IsNullOrWhiteSpace(appVersion))
+            sb.AppendLine($"版本: {appVersion}");
+        sb.AppendLine($"系统: {Environment.OSVersion}");
+        if (!string.IsNullOrWhiteSpace(TargetBvid) || TargetEpId > 0)
+        {
+            var id = !string.IsNullOrWhiteSpace(TargetBvid) ? TargetBvid : $"ep{TargetEpId}";
+            sb.AppendLine($"排查对象: {id}{(string.IsNullOrWhiteSpace(TargetTitle) ? "" : $" ({TargetTitle})")}");
+        }
+        if (!string.IsNullOrWhiteSpace(LastError))
+            sb.AppendLine($"触发错误: {LastError}");
+        sb.AppendLine($"总体结论: [{OverallTitle}] {OverallConclusion}");
+        sb.AppendLine();
+        foreach (var c in Checks)
+        {
+            var tag = c.Status switch
+            {
+                DiagnosticStatus.Pass => "[正常]",
+                DiagnosticStatus.Warn => "[警告]",
+                DiagnosticStatus.Fail => "[失败]",
+                _ => "[信息]"
+            };
+            var ms = c.LatencyMs >= 0 ? $" ({c.LatencyMs} ms)" : "";
+            sb.AppendLine($"{tag} {c.Name}{ms}: {c.Summary}");
+            if (!string.IsNullOrWhiteSpace(c.Detail))
+                sb.AppendLine($"    详情: {c.Detail}");
+            if (!string.IsNullOrWhiteSpace(c.Suggestion))
+                sb.AppendLine($"    建议: {c.Suggestion}");
+        }
+        if (Suggestions.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("建议操作:");
+            for (var i = 0; i < Suggestions.Count; i++)
+                sb.AppendLine($"  {i + 1}. {Suggestions[i]}");
+        }
+        return sb.ToString().TrimEnd();
+    }
+}
+
+/// <summary>
+/// 内置网络环境与稿件播放故障排查服务：
+/// 依次检查本机网卡与系统代理、DNS 解析 (IPv4/IPv6)、主站 API/TLS/登录态、设备指纹 buvid3、
+/// 视频 CDN 节点可达性，以及可选的目标稿件 view/playurl 专项检测。
+/// </summary>
+public static class NetworkDiagnosticService
+{
+    private const string ProbeUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    public static async Task<NetworkDiagnosticReport> RunAsync(
+        ApiClient api,
+        SettingsStore settings,
+        string? targetBvid = null,
+        long targetCid = 0,
+        long targetEpId = 0,
+        string? targetTitle = null,
+        string? lastError = null,
+        Action<DiagnosticCheckItem>? onItemCompleted = null,
+        CancellationToken ct = default)
+    {
+        var checks = new List<DiagnosticCheckItem>(6);
+        void Emit(DiagnosticCheckItem item)
+        {
+            checks.Add(item);
+            onItemCompleted?.Invoke(item);
+        }
+
+        using var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            ConnectTimeout = TimeSpan.FromSeconds(6),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(1)
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProbeUa);
+        http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.bilibili.com/");
+
+        // 1. 本机网络与系统代理
+        var (hasProxy, proxyAddr) = ApiErrorFormatter.DescribeSystemProxy(new Uri("https://api.bilibili.com/"));
+        Emit(await CheckLocalNetworkAndProxyAsync(hasProxy, proxyAddr, ct).ConfigureAwait(false));
+
+        // 2. DNS 解析（api.bilibili.com）
+        Emit(await CheckDnsAsync("api.bilibili.com", hasProxy, proxyAddr, ct).ConfigureAwait(false));
+
+        // 3. 主站 API / TLS / 登录与风控状态（/x/web-interface/nav）
+        Emit(await CheckBiliNavApiAsync(http, ct).ConfigureAwait(false));
+
+        // 4. 设备指纹（buvid3 / spi）
+        Emit(await CheckFingerprintAsync(http, ct).ConfigureAwait(false));
+
+        // 5. 视频 CDN 节点可达性与拉流延迟
+        Emit(await CheckCdnAsync(api, http, settings, ct).ConfigureAwait(false));
+
+        // 6. 目标稿件专项检测（播放器错误页点击「排查原因」时执行）
+        if (!string.IsNullOrWhiteSpace(targetBvid) || targetEpId > 0)
+            Emit(await CheckTargetVideoAsync(api, targetBvid, targetCid, targetEpId, ct).ConfigureAwait(false));
+
+        var (title, conclusion, suggestions) = BuildConclusion(checks, hasProxy ? proxyAddr : null, targetBvid, targetEpId, lastError);
+        return new NetworkDiagnosticReport(
+            DateTimeOffset.Now,
+            targetBvid,
+            targetEpId,
+            targetTitle,
+            lastError,
+            checks,
+            title,
+            conclusion,
+            suggestions);
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckLocalNetworkAndProxyAsync(bool hasProxy, string? proxyAddr, CancellationToken ct)
+    {
+        var netUp = false;
+        try { netUp = NetworkInterface.GetIsNetworkAvailable(); } catch { }
+        if (!netUp)
+        {
+            return new DiagnosticCheckItem(
+                "net",
+                "本机网络与系统代理",
+                DiagnosticStatus.Fail,
+                -1,
+                "未检测到可用网络连接",
+                "NetworkInterface.GetIsNetworkAvailable() 返回 false",
+                "请检查 Wi-Fi / 网线 / 飞行模式设置，确认设备已联网。");
+        }
+
+        if (!hasProxy || string.IsNullOrWhiteSpace(proxyAddr))
+        {
+            return new DiagnosticCheckItem(
+                "net",
+                "本机网络与系统代理",
+                DiagnosticStatus.Pass,
+                -1,
+                "已联网 · 直连（未启用系统代理）",
+                "api.bilibili.com 未命中系统 HTTP/PAC 代理");
+        }
+
+        // 若启用了系统代理，尝试做一次轻量 TCP 端口探测确认代理服务本身是否存活
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var pUri = new Uri(proxyAddr);
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            await tcp.ConnectAsync(pUri.Host, pUri.Port, cts.Token).ConfigureAwait(false);
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "net",
+                "本机网络与系统代理",
+                DiagnosticStatus.Warn,
+                sw.ElapsedMilliseconds,
+                $"已启用系统代理 {proxyAddr}（端口可达）",
+                "若代理将 B 站流量转发至海外节点或规则异常，易导致超时、-352/-412 风控或版权受限",
+                "建议在代理规则中将 bilibili.com、bilivideo.com、hdslb.com 设为直连 (DIRECT)。");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "net",
+                "本机网络与系统代理",
+                DiagnosticStatus.Fail,
+                sw.ElapsedMilliseconds,
+                $"系统代理 {proxyAddr} 无法连接",
+                ex.Message,
+                "常见于代理软件异常退出后残留 Windows 系统代理设置；请重启代理软件，或在「Windows 设置 → 网络和 Internet → 代理」中关闭代理。");
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckDnsAsync(string host, bool hasProxy, string? proxyAddr, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            var addrs = await Dns.GetHostAddressesAsync(host, cts.Token).ConfigureAwait(false);
+            sw.Stop();
+
+            var v4 = addrs.Count(a => a.AddressFamily == AddressFamily.InterNetwork);
+            var v6 = addrs.Count(a => a.AddressFamily == AddressFamily.InterNetworkV6);
+            var preview = string.Join(", ", addrs.Take(3).Select(a => a.ToString()));
+
+            if (addrs.Length == 0)
+            {
+                return new DiagnosticCheckItem(
+                    "dns", "DNS 域名解析", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    $"未解析到 {host} 的任何 IP 记录", null,
+                    "请更换可靠 DNS（如 223.5.5.5 / 119.29.29.29）或刷新 DNS 缓存。");
+            }
+            if (v4 == 0 && v6 > 0)
+            {
+                return new DiagnosticCheckItem(
+                    "dns", "DNS 域名解析", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                    $"仅返回 IPv6 地址（{v6} 条）",
+                    $"{host} -> {preview}",
+                    "若当前网络 IPv6 出口不稳定，可能引起连接超时。");
+            }
+            if (sw.ElapsedMilliseconds > 1500)
+            {
+                return new DiagnosticCheckItem(
+                    "dns", "DNS 域名解析", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                    $"解析较慢（IPv4: {v4} / IPv6: {v6}）",
+                    $"{host} -> {preview}",
+                    "DNS 响应超过 1.5 秒，建议切换更快的本地/公共 DNS。");
+            }
+            return new DiagnosticCheckItem(
+                "dns", "DNS 域名解析", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                $"解析正常（IPv4: {v4} / IPv6: {v6}）",
+                $"{host} -> {preview}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "dns", "DNS 域名解析", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                $"无法解析 {host}",
+                ApiErrorFormatter.DescribeException(ex, new Uri($"https://{host}/"), hasProxy ? proxyAddr : ""),
+                "请检查路由器 DNS、校园网认证或关闭代理软件的 Fake-IP / DNS 劫持后重试。");
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckBiliNavApiAsync(HttpClient http, CancellationToken ct)
+    {
+        var uri = new Uri("https://api.bilibili.com/x/web-interface/nav");
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            var cookie = SessionManager.Instance.BuildCookieHeader();
+            if (!string.IsNullOrEmpty(cookie))
+                req.Headers.TryAddWithoutValidation("Cookie", cookie);
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            sw.Stop();
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new DiagnosticCheckItem(
+                    "api", "主站 API 与 HTTPS 连通性", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    ApiErrorFormatter.DescribeHttpStatus(resp.StatusCode),
+                    $"GET {uri.AbsolutePath} -> HTTP {(int)resp.StatusCode}",
+                    (int)resp.StatusCode == 412 ? "当前出口 IP 触发 B 站限流，请等待 1~3 分钟或切换网络/关闭共享代理节点。" : "请检查网络代理或稍后重试。");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var code = root.TryGetProperty("code", out var ce) && ce.TryGetInt32(out var c) ? c : -999;
+            var msg = root.TryGetProperty("message", out var me) && me.ValueKind == JsonValueKind.String ? me.GetString() : "";
+            var hasWbi = root.TryGetProperty("data", out var de) && de.ValueKind == JsonValueKind.Object
+                && de.TryGetProperty("wbi_img", out var wi) && wi.ValueKind == JsonValueKind.Object
+                && wi.TryGetProperty("img_url", out _);
+
+            if (code == 0)
+            {
+                var uname = de.TryGetProperty("uname", out var ue) ? ue.GetString() : "";
+                var slow = sw.ElapsedMilliseconds > 2500;
+                return new DiagnosticCheckItem(
+                    "api", "主站 API 与 HTTPS 连通性", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                    slow ? $"连通正常但延迟偏高 · 已登录 ({uname})" : $"连通正常 · 已登录 ({uname})",
+                    $"HTTP 200 · WBI 签名密钥{(hasWbi ? "正常" : "缺失")}",
+                    slow ? "API 响应超过 2.5 秒，弱网或绕路代理容易触发播放详情超时。" : null);
+            }
+            if (code == -101)
+            {
+                return new DiagnosticCheckItem(
+                    "api", "主站 API 与 HTTPS 连通性", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                    "连通正常 · 当前未登录（游客态）",
+                    $"HTTP 200 · WBI 签名密钥{(hasWbi ? "正常" : "缺失")}",
+                    SessionManager.Instance.HasLogin ? "本地 Cookie 可能已失效，建议重新登录账号。" : "登录账号可显著降低风控概率并解锁更高清晰度。");
+            }
+            return new DiagnosticCheckItem(
+                "api", "主站 API 与 HTTPS 连通性", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                ApiErrorFormatter.DescribeBiliCode(code, msg),
+                $"HTTP 200 · code={code}",
+                code is -352 or -412 ? "建议等待片刻、登录账号或切换直连网络。" : null);
+        }
+        catch (JsonException)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "api", "主站 API 与 HTTPS 连通性", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                "主站接口返回了非 JSON 内容",
+                "可能被校园网/公共 Wi-Fi 登录页重定向或触发风控页面",
+                "请在浏览器中打开 bilibili.com 确认是否需要网络认证或人机验证。");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "api", "主站 API 与 HTTPS 连通性", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                ApiErrorFormatter.DescribeException(ex, uri),
+                ex.GetType().Name + ": " + ex.Message,
+                "若平板刚从休眠唤醒可先重试；若持续超时请重点检查代理分流、防火墙或切换手机热点对比。");
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckFingerprintAsync(HttpClient http, CancellationToken ct)
+    {
+        var cur = SessionManager.Instance.Current;
+        var hasLocal = !string.IsNullOrWhiteSpace(cur.Buvid3);
+        var uri = new Uri("https://api.bilibili.com/x/frontend/finger/spi");
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var resp = await http.GetAsync(uri, ct).ConfigureAwait(false);
+            var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            sw.Stop();
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new DiagnosticCheckItem(
+                    "spi", "设备指纹 (buvid)", hasLocal ? DiagnosticStatus.Warn : DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    $"spi 接口返回 HTTP {(int)resp.StatusCode}（本地指纹{(hasLocal ? "已缓存" : "缺失")}）",
+                    null,
+                    hasLocal ? null : "未获取到 buvid3 时部分详情与取流接口会被拦截。");
+            }
+            using var doc = JsonDocument.Parse(text);
+            var code = doc.RootElement.TryGetProperty("code", out var c) && c.TryGetInt32(out var ci) ? ci : -1;
+            if (code == 0)
+            {
+                return new DiagnosticCheckItem(
+                    "spi", "设备指纹 (buvid)", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                    hasLocal ? "正常（本地已持久化 buvid3）" : "spi 下发正常",
+                    hasLocal ? $"buvid3 长度 {cur.Buvid3!.Length}" : "首次请求将自动写入指纹");
+            }
+            return new DiagnosticCheckItem(
+                "spi", "设备指纹 (buvid)", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                ApiErrorFormatter.DescribeBiliCode(code),
+                $"本地指纹{(hasLocal ? "存在" : "缺失")}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "spi", "设备指纹 (buvid)", hasLocal ? DiagnosticStatus.Warn : DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                hasLocal ? "spi 探测失败（本地已有缓存指纹）" : "spi 探测失败且本地无指纹",
+                ApiErrorFormatter.DescribeException(ex, uri));
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckCdnAsync(ApiClient api, HttpClient http, SettingsStore settings, CancellationToken ct)
+    {
+        var modeLabel = settings.CdnMode switch
+        {
+            CdnSelectMode.Manual => $"手动指定 ({settings.CdnManualId})",
+            CdnSelectMode.ServerDefault => "跟随服务端",
+            _ => "自动测速"
+        };
+        var pcdnLabel = settings.BlockPcdn ? "已屏蔽 PCDN" : "未屏蔽 PCDN";
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var samples = await api.GetCdnSampleUrlsAsync("BV1xx411c7mD", 0).ConfigureAwait(false);
+            if (samples.Count == 0)
+            {
+                sw.Stop();
+                return new DiagnosticCheckItem(
+                    "cdn", "视频 CDN 拉流节点", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                    $"未能获取样本流地址（策略：{modeLabel} · {pcdnLabel}）",
+                    "可能是主站取流接口超时或受限",
+                    "请先确认「主站 API」正常，或在设置中尝试切换线路策略。");
+            }
+
+            var probeUrl = samples[0];
+            var host = Uri.TryCreate(probeUrl, UriKind.Absolute, out var pu) ? pu.Host : "unknown";
+            var dlSw = Stopwatch.StartNew();
+            using var req = new HttpRequestMessage(HttpMethod.Get, probeUrl);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 65535);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            dlSw.Stop();
+            sw.Stop();
+
+            if (!resp.IsSuccessStatusCode && resp.StatusCode != HttpStatusCode.PartialContent)
+            {
+                return new DiagnosticCheckItem(
+                    "cdn", "视频 CDN 拉流节点", DiagnosticStatus.Fail, dlSw.ElapsedMilliseconds,
+                    $"节点 {host} 返回 HTTP {(int)resp.StatusCode}",
+                    $"策略：{modeLabel} · {pcdnLabel}",
+                    "建议在「设置 → 播放 → 线路选择」点击「重新测速」或切换手动 CDN 节点。");
+            }
+
+            var kbps = dlSw.ElapsedMilliseconds > 0
+                ? (long)(bytes.Length / 1024.0 / (dlSw.ElapsedMilliseconds / 1000.0))
+                : 0;
+            var slow = dlSw.ElapsedMilliseconds > 2500;
+            return new DiagnosticCheckItem(
+                "cdn", "视频 CDN 拉流节点", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, dlSw.ElapsedMilliseconds,
+                slow ? $"可达但首包偏慢 · {host} ({kbps} KB/s)" : $"拉流正常 · {host} ({kbps} KB/s)",
+                $"策略：{modeLabel} · {pcdnLabel} · 探测 {bytes.Length / 1024.0:F0} KB",
+                slow ? "建议在设置页重新测速挑选更快的 CDN 节点，并确保开启「屏蔽 PCDN」。" : null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "cdn", "视频 CDN 拉流节点", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                "视频 CDN 节点探测失败",
+                ApiErrorFormatter.DescribeException(ex),
+                "建议在「设置 → 播放 → 线路选择」切换为「手动指定」或检查代理对 bilivideo.com 的分流。");
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckTargetVideoAsync(
+        ApiClient api, string? bvid, long cid, long epId, CancellationToken ct)
+    {
+        _ = ct;
+        var label = !string.IsNullOrWhiteSpace(bvid) ? bvid : $"ep{epId}";
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            if (epId > 0 && string.IsNullOrWhiteSpace(bvid))
+            {
+                var pgc = await api.GetPgcPlayUrlAsync(epId, cid).ConfigureAwait(false);
+                sw.Stop();
+                return pgc.ok
+                    ? new DiagnosticCheckItem("target", $"目标剧集探测 ({label})", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                        "本次重新探测可正常获取播放流", "先前失败很可能是瞬时网络抖动或休眠连接超时，返回点击「重试」即可。")
+                    : new DiagnosticCheckItem("target", $"目标剧集探测 ({label})", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                        pgc.err ?? "番剧取流失败", null,
+                        "若提示 DRM / 大会员 / 地区版权限制，可点击「在浏览器中打开」确认权限。");
+            }
+
+            var view = await api.GetVideoAsync(bvid!).ConfigureAwait(false);
+            if (!view.ok || view.data == null)
+            {
+                sw.Stop();
+                return new DiagnosticCheckItem(
+                    "target", $"目标稿件探测 ({label})", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    $"获取稿件详情失败：{view.err ?? "未知原因"}",
+                    "接口：/x/web-interface/view",
+                    view.err?.Contains("超时", StringComparison.Ordinal) == true
+                        ? "当前仍超时，请结合上方代理与主站 API 检查结果排查。"
+                        : "若为稿件下架/私密/不存在（-404 / 62002），属服务端状态而非客户端故障。");
+            }
+
+            var detail = view.data;
+            var useCid = cid > 0 ? cid : detail.Cid;
+            if (detail.RedirectEpId > 0)
+            {
+                var pgc = await api.GetPgcPlayUrlAsync(detail.RedirectEpId, useCid).ConfigureAwait(false);
+                sw.Stop();
+                return pgc.ok
+                    ? new DiagnosticCheckItem("target", $"目标稿件探测 ({label})", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                        $"详情与番剧流 (ep{detail.RedirectEpId}) 均已恢复正常", "先前多为瞬时网络波动，点击「重试」即可。")
+                    : new DiagnosticCheckItem("target", $"目标稿件探测 ({label})", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                        $"详情正常（重定向至番剧 ep{detail.RedirectEpId}），但取流失败：{pgc.err}",
+                        $"标题：{detail.Title}",
+                        "番剧/影视可能受大会员、地区版权或 DRM 加密限制，建议在浏览器中核实。");
+            }
+
+            var play = await api.GetPlayUrlAsync(bvid!, useCid).ConfigureAwait(false);
+            sw.Stop();
+            if (play.ok)
+            {
+                var host = Uri.TryCreate(play.url, UriKind.Absolute, out var u) ? u.Host : "";
+                return new DiagnosticCheckItem(
+                    "target", $"目标稿件探测 ({label})", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                    "稿件详情与播放地址均已正常获取",
+                    $"实际清晰度 qn={play.actualQn}{(string.IsNullOrEmpty(host) ? "" : $" · 节点 {host}")}",
+                    "先前失败很可能是瞬时超时或休眠后旧连接失效，现在可以关闭弹窗点击「重试」。");
+            }
+            return new DiagnosticCheckItem(
+                "target", $"目标稿件探测 ({label})", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                $"详情正常，但无法获取播放地址：{play.err ?? "未知原因"}",
+                $"标题：{detail.Title} · cid={useCid}",
+                "若该稿件为充电专属、互动视频、付费课程或地区受限，可点击「在浏览器中打开」确认。");
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            return new DiagnosticCheckItem(
+                "target", $"目标稿件探测 ({label})", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                ApiErrorFormatter.DescribeException(ex));
+        }
+    }
+
+    /// <summary>根据各项检测结果生成总体中文结论与可执行排查建议（纯函数，便于单元测试）。</summary>
+    public static (string Title, string Conclusion, IReadOnlyList<string> Suggestions) BuildConclusion(
+        IReadOnlyList<DiagnosticCheckItem> checks,
+        string? activeProxy,
+        string? targetBvid = null,
+        long targetEpId = 0,
+        string? lastError = null)
+    {
+        DiagnosticCheckItem? Find(string key) => checks.FirstOrDefault(c => c.Key == key);
+        var net = Find("net");
+        var dns = Find("dns");
+        var api = Find("api");
+        var cdn = Find("cdn");
+        var target = Find("target");
+
+        var tips = new List<string>();
+        foreach (var c in checks)
+        {
+            if (c.Status is DiagnosticStatus.Fail or DiagnosticStatus.Warn && !string.IsNullOrWhiteSpace(c.Suggestion))
+            {
+                if (!tips.Contains(c.Suggestion, StringComparer.Ordinal))
+                    tips.Add(c.Suggestion);
+            }
+        }
+
+        if (net?.Status == DiagnosticStatus.Fail)
+        {
+            var isProxyDead = !string.IsNullOrWhiteSpace(activeProxy);
+            return (
+                isProxyDead ? "系统代理不可达" : "本机未联网",
+                isProxyDead
+                    ? $"已配置系统代理 {activeProxy} 但端口无法连接，所有 B 站接口均会失败或超时。"
+                    : "当前设备未检测到有效网络连接，请先恢复 Wi-Fi 或移动网络。",
+                tips);
+        }
+
+        if (dns?.Status == DiagnosticStatus.Fail)
+        {
+            return (
+                "DNS 解析异常",
+                "本机已联网，但无法解析 api.bilibili.com 域名，导致所有稿件都无法加载。",
+                tips);
+        }
+
+        if (api?.Status == DiagnosticStatus.Fail)
+        {
+            var proxyHint = !string.IsNullOrWhiteSpace(activeProxy)
+                ? $"（当前正经由系统代理 {activeProxy} 访问，高概率为代理节点或分流规则问题）"
+                : "";
+            return (
+                "主站接口不可达",
+                $"DNS 正常，但无法正常访问 B 站主站 API：{api.Summary}{proxyHint}。",
+                tips);
+        }
+
+        if (target != null && target.Status == DiagnosticStatus.Fail)
+        {
+            return (
+                "网络正常 · 该稿件受限或异常",
+                $"你的 B 站基础网络连通正常，但目标稿件 ({targetBvid ?? $"ep{targetEpId}"}) 仍加载失败：{target.Summary}。",
+                tips);
+        }
+
+        if (cdn?.Status == DiagnosticStatus.Fail)
+        {
+            return (
+                "主站正常 · 视频 CDN 异常",
+                $"能拿到稿件信息，但视频流 CDN 节点探测失败：{cdn.Summary}，可能导致黑屏转圈或起播失败。",
+                tips);
+        }
+
+        if (target?.Status == DiagnosticStatus.Pass && !string.IsNullOrWhiteSpace(lastError))
+        {
+            if (tips.Count == 0)
+                tips.Add("请关闭本弹窗后点击「重试」重新起播当前视频。");
+            return (
+                "当前已恢复正常",
+                "本轮网络与目标稿件探测全部通过；先前失败多为瞬时网络波动、代理抖动或设备休眠唤醒后的旧连接超时。",
+                tips);
+        }
+
+        if (checks.Any(c => c.Status == DiagnosticStatus.Warn))
+        {
+            return (
+                "网络可用 · 存在潜在风险",
+                "B 站接口与视频流目前均可访问，但检测到代理、延迟偏高或 IPv6 等注意事项。",
+                tips);
+        }
+
+        return (
+            "网络环境良好",
+            "本机网络、DNS、主站 API、设备指纹与视频 CDN 节点均工作正常。",
+            tips);
+    }
+}

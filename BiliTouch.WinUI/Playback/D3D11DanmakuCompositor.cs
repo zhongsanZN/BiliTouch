@@ -3,8 +3,11 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using BiliTouch.Helpers;
 using BiliTouch.Playback;
 using BiliTouch.Services;
@@ -17,6 +20,7 @@ using Vortice.DXGI;
 using Windows.Foundation;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
+using Windows.Storage.Streams;
 using Windows.UI;
 using WinRT;
 
@@ -95,6 +99,28 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         return Color.FromArgb(a, r, g, b);
     }
 
+    private static readonly HttpClient EmoteHttpClient = CreateEmoteHttpClient();
+    private static readonly ConcurrentDictionary<string, byte[]> EmoteBytesCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, long> EmoteFailedUntil = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, byte> EmoteInFlight = new(StringComparer.Ordinal);
+    private const int MaxEmoteBytesEntries = 256;
+    private const int MaxEmoteBitmaps = 192;
+    private const int MaxEmoteFileBytes = 2 * 1024 * 1024;
+
+    private static HttpClient CreateEmoteHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3),
+            ConnectTimeout = TimeSpan.FromSeconds(5)
+        };
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://live.bilibili.com/");
+        return client;
+    }
+
     private readonly record struct DanmakuSpriteKey(
         string Text,
         uint ColorRgb,
@@ -103,7 +129,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         bool IsSelf,
         bool IsHdrScRgb,
         string FontId,
-        int DpiRounded);
+        int DpiRounded,
+        string EmoteSignature);
 
     private sealed class CachedDanmakuSprite(
         CanvasRenderTarget target,
@@ -111,7 +138,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         float dipHeight,
         float padX,
         float padY,
-        long lastUsedFrame)
+        long lastUsedFrame,
+        bool hasPendingImages = false)
     {
         public CanvasRenderTarget Target { get; } = target;
         public float DipWidth { get; } = dipWidth;
@@ -119,11 +147,13 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         public float PadX { get; } = padX;
         public float PadY { get; } = padY;
         public long LastUsedFrame { get; set; } = lastUsedFrame;
+        public bool HasPendingImages { get; } = hasPendingImages;
     }
 
     private const int MaxCachedSprites = 384;
 
     private readonly Dictionary<DanmakuSpriteKey, CachedDanmakuSprite> _spriteCache = new(128);
+    private readonly Dictionary<string, CanvasBitmap?> _emoteBitmapCache = new(64, StringComparer.Ordinal);
     private readonly List<DanmakuSpriteKey> _evictScratch = new(64);
     private readonly Dictionary<ulong, CanvasSolidColorBrush> _brushCache = new(32);
 
@@ -258,13 +288,156 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         _wakeRender?.Invoke();
     }
 
-    public void EmitComment(string text, uint colorRgb = 0xFFFFFF, int mode = 1, bool isSelf = false)
+    public void EmitComment(
+        string text,
+        uint colorRgb = 0xFFFFFF,
+        int mode = 1,
+        bool isSelf = false,
+        DanmakuEmoteInfo? sticker = null,
+        IReadOnlyDictionary<string, DanmakuEmoteInfo>? emotes = null)
     {
+        if (sticker != null && !string.IsNullOrWhiteSpace(sticker.Url))
+            PrefetchEmoteUrl(sticker.Url);
+        if (emotes is { Count: > 0 })
+        {
+            foreach (var kv in emotes)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Value.Url))
+                    PrefetchEmoteUrl(kv.Value.Url);
+            }
+        }
         lock (_sync)
         {
-            _engine.EmitImmediate(text, colorRgb, mode, _lastViewportW, _lastViewportH, isSelf);
+            _engine.EmitImmediate(text, colorRgb, mode, _lastViewportW, _lastViewportH, isSelf, sticker, emotes);
         }
         _wakeRender?.Invoke();
+    }
+
+    private void PrefetchEmoteUrl(string rawUrl)
+    {
+        var url = rawUrl.Trim();
+        if (url.Length == 0) return;
+        if (url.StartsWith("//", StringComparison.Ordinal)) url = "https:" + url;
+        else if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) url = "https://" + url[7..];
+        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
+
+        if (EmoteBytesCache.ContainsKey(url)) return;
+        if (EmoteFailedUntil.TryGetValue(url, out var until) && Environment.TickCount64 < until) return;
+        if (!EmoteInFlight.TryAdd(url, 0)) return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var resp = await EmoteHttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    EmoteFailedUntil[url] = Environment.TickCount64 + 30_000;
+                    return;
+                }
+                if (resp.Content.Headers.ContentLength is > MaxEmoteFileBytes)
+                {
+                    EmoteFailedUntil[url] = Environment.TickCount64 + 120_000;
+                    return;
+                }
+                var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (bytes.Length == 0 || bytes.Length > MaxEmoteFileBytes)
+                {
+                    EmoteFailedUntil[url] = Environment.TickCount64 + 60_000;
+                    return;
+                }
+                if (EmoteBytesCache.Count >= MaxEmoteBytesEntries)
+                {
+                    var toDrop = MaxEmoteBytesEntries / 4;
+                    foreach (var k in EmoteBytesCache.Keys)
+                    {
+                        if (toDrop-- <= 0) break;
+                        EmoteBytesCache.TryRemove(k, out _);
+                    }
+                }
+                EmoteBytesCache[url] = bytes;
+                EmoteFailedUntil.TryRemove(url, out _);
+                if (!_disposed) _wakeRender?.Invoke();
+            }
+            catch
+            {
+                EmoteFailedUntil[url] = Environment.TickCount64 + 20_000;
+            }
+            finally
+            {
+                EmoteInFlight.TryRemove(url, out _);
+            }
+        });
+    }
+
+    private static string NormalizeEmoteUrl(string rawUrl)
+    {
+        var url = rawUrl.Trim();
+        if (url.StartsWith("//", StringComparison.Ordinal)) return "https:" + url;
+        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return "https://" + url[7..];
+        return url;
+    }
+
+    private CanvasBitmap? TryGetEmoteBitmap(string rawUrl, out bool pending)
+    {
+        pending = false;
+        if (_canvasDevice == null || string.IsNullOrWhiteSpace(rawUrl)) return null;
+        var url = NormalizeEmoteUrl(rawUrl);
+
+        if (_emoteBitmapCache.TryGetValue(url, out var existing))
+            return existing;
+
+        if (!EmoteBytesCache.TryGetValue(url, out var bytes))
+        {
+            if (EmoteFailedUntil.TryGetValue(url, out var until) && Environment.TickCount64 < until)
+                return null;
+            pending = true;
+            PrefetchEmoteUrl(url);
+            return null;
+        }
+
+        if (_emoteBitmapCache.Count >= MaxEmoteBitmaps)
+        {
+            foreach (var kv in _emoteBitmapCache)
+                try { kv.Value?.Dispose(); } catch { }
+            _emoteBitmapCache.Clear();
+        }
+
+        try
+        {
+            using var ras = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(ras.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(bytes);
+                writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                writer.DetachStream();
+            }
+            ras.Seek(0);
+            var bmp = CanvasBitmap.LoadAsync(_canvasDevice, ras).AsTask().GetAwaiter().GetResult();
+            _emoteBitmapCache[url] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            _emoteBitmapCache[url] = null;
+            return null;
+        }
+    }
+
+    private static string BuildEmoteSignature(in ActiveDanmakuItem item)
+    {
+        if (item.Sticker != null && !string.IsNullOrWhiteSpace(item.Sticker.Url))
+            return "S:" + NormalizeEmoteUrl(item.Sticker.Url);
+        if (item.InlineEmotes is not { Count: > 0 } || string.IsNullOrEmpty(item.Text) || !item.Text.Contains('['))
+            return "";
+        var sb = new StringBuilder(64);
+        sb.Append("E:");
+        foreach (var kv in item.InlineEmotes)
+        {
+            if (item.Text.Contains(kv.Key, StringComparison.Ordinal))
+                sb.Append(kv.Key).Append('=').Append(NormalizeEmoteUrl(kv.Value.Url)).Append(';');
+        }
+        return sb.Length > 2 ? sb.ToString() : "";
     }
 
     public void EmitBurstTest(int count = 120)
@@ -382,25 +555,45 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         float dpi,
         long frameSeq)
     {
-        if (_canvasDevice == null || string.IsNullOrEmpty(item.Text)) return null;
+        var hasSticker = item.Sticker != null && !string.IsNullOrWhiteSpace(item.Sticker.Url);
+        if (_canvasDevice == null || (string.IsNullOrEmpty(item.Text) && !hasSticker)) return null;
         var fontSizeQuarter = Math.Clamp((int)MathF.Round(item.FontSize * 4f), 32, 256);
         var fmt = GetDanmakuTextFormat(fontSizeQuarter);
         if (fmt == null) return null;
+        var emoteSig = BuildEmoteSignature(in item);
         var key = new DanmakuSpriteKey(
-            item.Text,
+            item.Text ?? "",
             item.ColorRgb & 0xFFFFFFu,
             fontSizeQuarter,
             showOutline,
             item.IsSelf,
             isHdrScRgb,
             _cachedFontId,
-            (int)MathF.Round(dpi));
+            (int)MathF.Round(dpi),
+            emoteSig);
 
         if (_spriteCache.TryGetValue(key, out var cached))
         {
-            cached.LastUsedFrame = frameSeq;
-            return cached;
+            if (!cached.HasPendingImages)
+            {
+                cached.LastUsedFrame = frameSeq;
+                return cached;
+            }
+            // 若此前贴纸/内联表情仍在下载，检查是否已就绪；就绪则重建高清贴图精灵
+            if (!AnyEmoteNewlyReady(in item))
+            {
+                cached.LastUsedFrame = frameSeq;
+                return cached;
+            }
+            _spriteCache.Remove(key);
+            try { cached.Target.Dispose(); } catch { }
         }
+
+        if (hasSticker)
+            return CreateStickerSprite(key, in item, fmt, surfaceFmt, isHdrScRgb, showOutline, dpi, frameSeq);
+
+        if (emoteSig.Length > 0 && item.InlineEmotes is { Count: > 0 })
+            return CreateMixedEmoteSprite(key, in item, fmt, surfaceFmt, isHdrScRgb, showOutline, dpi, frameSeq);
 
         // 单条弹幕整个生命周期（约 500~1000 帧）仅做一次 DirectWrite 排版与 4 向描边光栅化，后续每帧仅 1 次 GPU 纹理贴图
         using var layout = new CanvasTextLayout(_canvasDevice, item.Text, fmt, 4096f, 256f);
@@ -456,6 +649,246 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         var entry = new CachedDanmakuSprite(spriteRt, dipW, dipH, padX, padY, frameSeq);
         _spriteCache[key] = entry;
         return entry;
+    }
+
+    private bool AnyEmoteNewlyReady(in ActiveDanmakuItem item)
+    {
+        if (item.Sticker != null && !string.IsNullOrWhiteSpace(item.Sticker.Url))
+        {
+            var u = NormalizeEmoteUrl(item.Sticker.Url);
+            return _emoteBitmapCache.ContainsKey(u) || EmoteBytesCache.ContainsKey(u) || EmoteFailedUntil.ContainsKey(u);
+        }
+        if (item.InlineEmotes is { Count: > 0 } && !string.IsNullOrEmpty(item.Text))
+        {
+            foreach (var kv in item.InlineEmotes)
+            {
+                if (!item.Text.Contains(kv.Key, StringComparison.Ordinal)) continue;
+                var u = NormalizeEmoteUrl(kv.Value.Url);
+                if (EmoteBytesCache.ContainsKey(u) && !_emoteBitmapCache.ContainsKey(u))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private CachedDanmakuSprite? CreateStickerSprite(
+        DanmakuSpriteKey key,
+        in ActiveDanmakuItem item,
+        CanvasTextFormat fmt,
+        Format surfaceFmt,
+        bool isHdrScRgb,
+        bool showOutline,
+        float dpi,
+        long frameSeq)
+    {
+        var sticker = item.Sticker!;
+        var bmp = TryGetEmoteBitmap(sticker.Url, out var pending);
+        var pixelFmt = isHdrScRgb ? DirectXPixelFormat.R16G16B16A16Float : DirectXPixelFormat.B8G8R8A8UIntNormalized;
+
+        if (bmp != null)
+        {
+            var (sw, sh) = DanmakuEngine.ComputeStickerDisplaySize(sticker, item.FontSize, bmp.SizeInPixels.Width, bmp.SizeInPixels.Height);
+            var padX = item.IsSelf ? 6f : 3f;
+            var padY = item.IsSelf ? 6f : 3f;
+            var dipW = Math.Clamp(MathF.Ceiling(sw + padX * 2f), 16f, 512f);
+            var dipH = Math.Clamp(MathF.Ceiling(sh + padY * 2f), 16f, 160f);
+            // 让大表情垂直居中贴合原文字泳道，视觉与 B 站直播间一致
+            var laneH = item.FontSize * 1.34f;
+            var effectivePadY = padY + MathF.Max(0f, (sh - laneH) * 0.35f);
+
+            var spriteRt = new CanvasRenderTarget(_canvasDevice!, dipW, dipH, dpi, pixelFmt, CanvasAlphaMode.Premultiplied);
+            try
+            {
+                using var sds = spriteRt.CreateDrawingSession();
+                sds.Clear(Color.FromArgb(0, 0, 0, 0));
+                sds.DrawImage(bmp, new Rect(padX, padY, sw, sh), bmp.Bounds, 1.0f, CanvasImageInterpolation.Linear);
+                if (item.IsSelf)
+                {
+                    var selfBrush = GetCachedBrush(surfaceFmt, isHdrScRgb, 255, 0xFB, 0x72, 0x99);
+                    sds.DrawRoundedRectangle(new Rect(1.5, 1.5, dipW - 3.0, dipH - 3.0), 8, 8, selfBrush, 1.5f);
+                }
+            }
+            catch
+            {
+                spriteRt.Dispose();
+                throw;
+            }
+            var entry = new CachedDanmakuSprite(spriteRt, dipW, dipH, padX, effectivePadY, frameSeq, hasPendingImages: false);
+            _spriteCache[key] = entry;
+            return entry;
+        }
+
+        // 图片下载中暂不刷“【表情】”硬字；仅在下载失败时以原表情名温和回退
+        if (pending) return null;
+
+        var fallbackText = string.IsNullOrWhiteSpace(item.Text) ? "[表情]" : item.Text;
+        using var layout = new CanvasTextLayout(_canvasDevice!, fallbackText, fmt, 1024f, 128f);
+        var bounds = layout.LayoutBounds;
+        var fPadX = item.IsSelf ? 8f : 3f;
+        var fPadY = item.IsSelf ? 4f : 3f;
+        var fDipW = Math.Clamp(MathF.Ceiling((float)Math.Max(bounds.Width, 1.0) + fPadX * 2f), 8f, 1024f);
+        var fDipH = Math.Clamp(MathF.Ceiling((float)Math.Max(bounds.Height, item.FontSize * 1.35f) + fPadY * 2f), 8f, 128f);
+        var fRt = new CanvasRenderTarget(_canvasDevice!, fDipW, fDipH, dpi, pixelFmt, CanvasAlphaMode.Premultiplied);
+        try
+        {
+            using var sds = fRt.CreateDrawingSession();
+            sds.Clear(Color.FromArgb(0, 0, 0, 0));
+            var dx = fPadX - (float)bounds.X;
+            var dy = fPadY - (float)bounds.Y;
+            if (showOutline)
+            {
+                var outlineBrush = GetCachedBrush(surfaceFmt, isHdrScRgb, 217, 0, 0, 0);
+                sds.DrawTextLayout(layout, dx - 1.3f, dy, outlineBrush);
+                sds.DrawTextLayout(layout, dx + 1.3f, dy, outlineBrush);
+                sds.DrawTextLayout(layout, dx, dy - 1.3f, outlineBrush);
+                sds.DrawTextLayout(layout, dx, dy + 1.3f, outlineBrush);
+            }
+            var fillBrush = GetCachedBrush(surfaceFmt, isHdrScRgb, 255, (byte)((item.ColorRgb >> 16) & 0xFF), (byte)((item.ColorRgb >> 8) & 0xFF), (byte)(item.ColorRgb & 0xFF));
+            sds.DrawTextLayout(layout, dx, dy, fillBrush);
+        }
+        catch
+        {
+            fRt.Dispose();
+            throw;
+        }
+        var fEntry = new CachedDanmakuSprite(fRt, fDipW, fDipH, fPadX, fPadY, frameSeq, hasPendingImages: false);
+        _spriteCache[key] = fEntry;
+        return fEntry;
+    }
+
+    private CachedDanmakuSprite? CreateMixedEmoteSprite(
+        DanmakuSpriteKey key,
+        in ActiveDanmakuItem item,
+        CanvasTextFormat fmt,
+        Format surfaceFmt,
+        bool isHdrScRgb,
+        bool showOutline,
+        float dpi,
+        long frameSeq)
+    {
+        var segs = DanmakuEngine.SplitEmoteSegments(item.Text, item.InlineEmotes);
+        var layouts = new List<(CanvasTextLayout? Layout, CanvasBitmap? Bitmap, float Width, float Height)>(segs.Count);
+        var hasPending = false;
+        var emoteSide = Math.Clamp(MathF.Round(item.FontSize * 1.42f), 18f, 64f);
+        float totalW = 0f;
+        float maxH = item.FontSize * 1.35f;
+
+        try
+        {
+            foreach (var seg in segs)
+            {
+                if (seg.IsEmote)
+                {
+                    var bmp = TryGetEmoteBitmap(seg.Emote!.Url, out var pending);
+                    if (pending) hasPending = true;
+                    if (bmp != null)
+                    {
+                        var bw = bmp.SizeInPixels.Width;
+                        var bh = bmp.SizeInPixels.Height;
+                        var aspect = (bw > 0 && bh > 0) ? Math.Clamp((float)bw / bh, 0.6f, 2.6f) : 1.0f;
+                        var w = emoteSide * aspect;
+                        layouts.Add((null, bmp, w + 4f, emoteSide));
+                        totalW += w + 4f;
+                        if (emoteSide > maxH) maxH = emoteSide;
+                        continue;
+                    }
+                    var fallback = seg.Token ?? "";
+                    if (fallback.Length == 0) continue;
+                    var fl = new CanvasTextLayout(_canvasDevice!, fallback, fmt, 1024f, 128f);
+                    var fw = (float)Math.Max(fl.LayoutBounds.Width, 1.0);
+                    var fh = (float)Math.Max(fl.LayoutBounds.Height, item.FontSize * 1.25f);
+                    layouts.Add((fl, null, fw, fh));
+                    totalW += fw;
+                    if (fh > maxH) maxH = fh;
+                }
+                else if (!string.IsNullOrEmpty(seg.Text))
+                {
+                    var tl = new CanvasTextLayout(_canvasDevice!, seg.Text, fmt, 2048f, 128f);
+                    var tw = (float)Math.Max(tl.LayoutBounds.Width + tl.LayoutBounds.X, tl.LayoutBoundsIncludingTrailingWhitespace.Width);
+                    if (tw < 1f) tw = (float)Math.Max(tl.LayoutBounds.Width, 1.0);
+                    var th = (float)Math.Max(tl.LayoutBounds.Height, item.FontSize * 1.25f);
+                    layouts.Add((tl, null, tw, th));
+                    totalW += tw;
+                    if (th > maxH) maxH = th;
+                }
+            }
+
+            if (layouts.Count == 0) return null;
+
+            var padX = item.IsSelf ? 8f : 3f;
+            var padY = item.IsSelf ? 4f : 3f;
+            var dipW = Math.Clamp(MathF.Ceiling(totalW + padX * 2f), 8f, 2048f);
+            var dipH = Math.Clamp(MathF.Ceiling(maxH + padY * 2f), 8f, 256f);
+            var pixelFmt = isHdrScRgb ? DirectXPixelFormat.R16G16B16A16Float : DirectXPixelFormat.B8G8R8A8UIntNormalized;
+            var spriteRt = new CanvasRenderTarget(_canvasDevice!, dipW, dipH, dpi, pixelFmt, CanvasAlphaMode.Premultiplied);
+            try
+            {
+                using var sds = spriteRt.CreateDrawingSession();
+                sds.Clear(Color.FromArgb(0, 0, 0, 0));
+
+                var outlineBrush = showOutline ? GetCachedBrush(surfaceFmt, isHdrScRgb, 217, 0, 0, 0) : null;
+                var shadowBrush = !showOutline ? GetCachedBrush(surfaceFmt, isHdrScRgb, 184, 0, 0, 0) : null;
+                var fillBrush = GetCachedBrush(
+                    surfaceFmt,
+                    isHdrScRgb,
+                    255,
+                    (byte)((item.ColorRgb >> 16) & 0xFF),
+                    (byte)((item.ColorRgb >> 8) & 0xFF),
+                    (byte)(item.ColorRgb & 0xFF));
+
+                float cursorX = padX;
+                foreach (var part in layouts)
+                {
+                    if (part.Bitmap != null)
+                    {
+                        var imgW = part.Width - 4f;
+                        var imgY = padY + (maxH - part.Height) * 0.5f;
+                        sds.DrawImage(part.Bitmap, new Rect(cursorX + 2f, imgY, imgW, part.Height), part.Bitmap.Bounds, 1.0f, CanvasImageInterpolation.Linear);
+                        cursorX += part.Width;
+                    }
+                    else if (part.Layout != null)
+                    {
+                        var b = part.Layout.LayoutBounds;
+                        var dy = padY + (maxH - (float)b.Height) * 0.5f - (float)b.Y;
+                        if (outlineBrush != null)
+                        {
+                            sds.DrawTextLayout(part.Layout, cursorX - 1.3f, dy, outlineBrush);
+                            sds.DrawTextLayout(part.Layout, cursorX + 1.3f, dy, outlineBrush);
+                            sds.DrawTextLayout(part.Layout, cursorX, dy - 1.3f, outlineBrush);
+                            sds.DrawTextLayout(part.Layout, cursorX, dy + 1.3f, outlineBrush);
+                        }
+                        else if (shadowBrush != null)
+                        {
+                            sds.DrawTextLayout(part.Layout, cursorX + 1.2f, dy + 1.2f, shadowBrush);
+                        }
+                        sds.DrawTextLayout(part.Layout, cursorX, dy, fillBrush);
+                        cursorX += part.Width;
+                    }
+                }
+
+                if (item.IsSelf)
+                {
+                    var selfBrush = GetCachedBrush(surfaceFmt, isHdrScRgb, 255, 0xFB, 0x72, 0x99);
+                    sds.DrawRoundedRectangle(new Rect(1.5, 1.5, dipW - 3.0, dipH - 3.0), 6, 6, selfBrush, 1.5f);
+                }
+            }
+            catch
+            {
+                spriteRt.Dispose();
+                throw;
+            }
+
+            var laneH = item.FontSize * 1.34f;
+            var effectivePadY = padY + MathF.Max(0f, (maxH - laneH) * 0.4f);
+            var entry = new CachedDanmakuSprite(spriteRt, dipW, dipH, padX, effectivePadY, frameSeq, hasPendingImages: hasPending);
+            _spriteCache[key] = entry;
+            return entry;
+        }
+        finally
+        {
+            foreach (var part in layouts)
+                try { part.Layout?.Dispose(); } catch { }
+        }
     }
 
     private void PruneSpriteCacheIfNeeded(long frameSeq)
@@ -586,7 +1019,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
 
                 var x = item.CurrentX;
                 var y = item.Y;
-                if (x > dipWidth + 8 || x + item.MeasuredWidth < -32) continue;
+                if (x > dipWidth + 8 || x + MathF.Max(item.MeasuredWidth, 160f) < -32) continue;
 
                 var sprite = GetOrCreateDanmakuSprite(in item, surfaceFmt, isHdrScRgb, showOutline, dpi, frameSeq);
                 if (sprite == null) continue;
@@ -736,6 +1169,9 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseCachedSurface();
+        foreach (var bmp in _emoteBitmapCache.Values)
+            try { bmp?.Dispose(); } catch { }
+        _emoteBitmapCache.Clear();
         foreach (var f in _textFormats.Values)
             try { f.Dispose(); } catch { }
         _textFormats.Clear();

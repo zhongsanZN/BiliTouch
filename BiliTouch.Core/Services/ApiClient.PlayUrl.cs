@@ -103,7 +103,7 @@ public partial class ApiClient
                 ["fourk"] = "1"
             };
             ApplyTryLook(ps);
-            var (code, _, data) = await GetJsonAsync(
+            var (code, dashMsg, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/player/wbi/playurl", ps, sign: true);
             if (code == 0 && data != null)
             {
@@ -119,9 +119,14 @@ public partial class ApiClient
             // 这里仍然保留兜底: DASH 取不到(付费/大会员/该档无源)时, 单流往往还能救回来。
             var (mUrl2, mBackups2, mQn2, mQualities2, dur2) = await FetchMuxedAsync(bvid, cid, qn);
             if (mUrl2 == null)
-                return (false, "DASH 与 durl 都没能取到可播放的地址(可能是大会员/付费专属, 或该清晰度无源)",
+            {
+                var reason = code != 0
+                    ? ApiErrorFormatter.DescribeBiliCode(code, dashMsg)
+                    : "DASH 与 durl 均未返回可播放流（可能是大会员/充电专属/互动视频，或该清晰度无源）";
+                return (false, reason,
                     null, new List<string>(), 0, qualities, 0, null, null,
                     new List<AudioTrack>(), AudioQuality.Auto);
+            }
             if (mQualities2.Count > 0) qualities = mQualities2;
             return (true, null, mUrl2, mBackups2, dur2, qualities, mQn2, null, null, new List<AudioTrack>(), AudioQuality.Auto);
         }

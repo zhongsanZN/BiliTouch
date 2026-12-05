@@ -286,6 +286,30 @@ public sealed partial class MainWindow : Window
     private bool IsTabletPortrait => _posture == WinUiLayoutPosture.TabletPortrait;
 
     private DispatcherTimer? _prewarmTimer;
+    private bool _resumeEmbeddedPlayerOnEmptyStack;
+
+    private void BringMainWindowToFront()
+    {
+        try
+        {
+            if (AppWindow?.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } op)
+                op.Restore();
+            AppWindow?.Show();
+            WindowChromeHelper.BringToFrontAtomic(this);
+            Activate();
+        }
+        catch { }
+    }
+
+    private void SuspendEmbeddedPlayerForPageNavigation()
+    {
+        if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer != null)
+        {
+            try { _embeddedPlayer.PauseForSeamlessClose(); } catch { }
+            EmbeddedPlayerHost.Visibility = Visibility.Collapsed;
+            _resumeEmbeddedPlayerOnEmptyStack = true;
+        }
+    }
 
     /// <summary>空闲静默预热桌面独立播放器窗口（绝不显示、绝不抢焦点），彻底消除首次打开视频的 XAML 冷启动卡顿。</summary>
     private void SchedulePlayerPrewarm()
@@ -551,6 +575,7 @@ public sealed partial class MainWindow : Window
     {
         if (IsTabletPortrait)
         {
+            _resumeEmbeddedPlayerOnEmptyStack = false;
             var p = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
             _ = p.PlayLocalFileAsync(path, title);
@@ -566,6 +591,7 @@ public sealed partial class MainWindow : Window
     {
         if (IsTabletPortrait)
         {
+            _resumeEmbeddedPlayerOnEmptyStack = false;
             var p = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
             _ = p.PlayOfflineEntryAsync(entry);
@@ -579,6 +605,7 @@ public sealed partial class MainWindow : Window
 
     private PlayerView EnsureEmbeddedPlayer()
     {
+        _resumeEmbeddedPlayerOnEmptyStack = false;
         if (_embeddedPlayer == null)
         {
             _embeddedPlayer = new PlayerView();
@@ -597,6 +624,7 @@ public sealed partial class MainWindow : Window
 
     private void CloseEmbeddedPlayer()
     {
+        _resumeEmbeddedPlayerOnEmptyStack = false;
         var oldPlayer = _embeddedPlayer;
         _embeddedPlayer = null;
         if (EmbeddedPlayerHost.Visibility == Visibility.Visible && oldPlayer != null)
@@ -1040,6 +1068,8 @@ public sealed partial class MainWindow : Window
 
     public void OpenMessagesPage()
     {
+        SuspendEmbeddedPlayerForPageNavigation();
+        _resumeEmbeddedPlayerOnEmptyStack = false;
         var prevNav = _activeNav;
         _activeNav = 4;
         HidePartitionPanel();
@@ -1048,10 +1078,13 @@ public sealed partial class MainWindow : Window
         SyncNavCheckedStates();
         MoveNavIndicators(animate: false);
         if (prevNav is 0 or 5) UpdateDragRectangles();
+        BringMainWindowToFront();
     }
 
     public void OpenSearchPage(string query)
     {
+        SuspendEmbeddedPlayerForPageNavigation();
+        _resumeEmbeddedPlayerOnEmptyStack = false;
         if (_activeNav is >= 0 and <= 3) _prevNavBeforeSearch = _activeNav;
         _activeNav = 5;
         HidePartitionPanel();
@@ -1069,6 +1102,7 @@ public sealed partial class MainWindow : Window
         SyncNavCheckedStates();
         MoveNavIndicators(animate: false);
         UpdateDragRectangles();
+        BringMainWindowToFront();
     }
 
     // ---- 统一横向滚轮 / 精密触控板横滑 + 鼠标侧键路由（单一状态机，零双体系冲突） ----
@@ -1238,6 +1272,7 @@ public sealed partial class MainWindow : Window
     {
         WinUiHorizontalSwipe.ResetGlobalDragState();
         HidePartitionPanel();
+        SuspendEmbeddedPlayerForPageNavigation();
         _embeddedStack.Push((title, content));
         EmbeddedTitleText.Text = title;
         EmbeddedContent.Content = content;
@@ -1245,6 +1280,7 @@ public sealed partial class MainWindow : Window
         PageHost.Visibility = Visibility.Collapsed;
         EmbeddedHost.Visibility = Visibility.Visible;
         EmbeddedHeaderSurface.UpdateVisibilityAndInvalidate();
+        BringMainWindowToFront();
     }
 
     private void ClearEmbeddedPages()
@@ -1280,6 +1316,11 @@ public sealed partial class MainWindow : Window
         else
         {
             ClearEmbeddedPages();
+            if (_resumeEmbeddedPlayerOnEmptyStack && _embeddedPlayer != null)
+            {
+                _resumeEmbeddedPlayerOnEmptyStack = false;
+                EmbeddedPlayerHost.Visibility = Visibility.Visible;
+            }
         }
     }
 

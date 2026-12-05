@@ -259,6 +259,7 @@
                             <TextBlock x:Name="ErrorOverlayMessage" Text="" FontSize="12.5" Foreground="#C8FFFFFF" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
                                 <Button Content="重试" Style="{StaticResource BiliTagChipStyle}" Padding="18,7" Click="OnErrorRetryClick" />
+                                <Button x:Name="BtnErrorDiagnose" Content="排查原因" Style="{StaticResource BiliTagChipStyle}" Padding="18,7" Click="OnErrorDiagnoseClick" />
                                 <Button x:Name="BtnErrorOpenBrowser" Content="在浏览器中打开" Style="{StaticResource BiliAccentButtonStyle}" Padding="18,7" Click="OnErrorOpenBrowserClick" />
                             </StackPanel>
                         </StackPanel>
@@ -768,12 +769,14 @@
                                     <Border.OpacityTransition>
                                         <ScalarTransition Duration="0:0:0.16" />
                                     </Border.OpacityTransition>
-                                    <TextBlock x:Name="DetailDescText"
-                                               FontSize="12.5"
-                                               LineHeight="19"
-                                               MaxHeight="108"
-                                               TextWrapping="Wrap"
-                                               Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                    <controls:WinUiCommentText x:Name="DetailDescText"
+                                                               TextFontSize="12.5"
+                                                               TextLineHeight="19"
+                                                               TextMaxLines="5"
+                                                               IsSelectable="False"
+                                                               SuppressDefaultContextMenu="True"
+                                                               EnableTimestamps="True"
+                                                               TextForeground="{StaticResource BiliTextSecondaryBrush}" />
                                 </Border>
                                 <Button x:Name="BtnDescFold"
                                         Style="{StaticResource BiliLinkButtonStyle}"

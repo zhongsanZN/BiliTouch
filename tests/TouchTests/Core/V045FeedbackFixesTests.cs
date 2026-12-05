@@ -1,0 +1,162 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Threading.Tasks;
+using BiliTouch.Helpers;
+using BiliTouch.Playback;
+using BiliTouch.Services;
+
+/// <summary>
+/// v0.4.5 用户反馈 7 项核心修复回归测试（--v045-fixes，并纳入 --ci）：
+/// 覆盖直播弹幕大表情/收藏集贴纸与内联表情调度、富文本蓝链与 @提及/BV/av/cv/ep/ss/URL/时间锚点切分、
+/// 网络异常与 B 站业务码细分归因、以及内置网络环境诊断结论引擎。
+/// </summary>
+internal static class V045FeedbackFixesTests
+{
+    public static void Run(Action<bool, string> check)
+    {
+        TestDanmakuStickerAndInlineEmotes(check);
+        TestRichTextTokenParser(check);
+        TestApiErrorFormatter(check);
+        TestNetworkDiagnosticConclusion(check);
+    }
+
+    private static void TestDanmakuStickerAndInlineEmotes(Action<bool, string> check)
+    {
+        var engine = new DanmakuEngine { Enabled = true, BaseFontSize = 20f, AreaFraction = 0.8f };
+        var sticker = new DanmakuEmoteInfo("https://i0.hdslb.com/bfs/garb/sticker.png", 160, 160, IsSticker: true);
+
+        // 纯贴纸弹幕（Text 为空）也能通过过滤并正确分配轨道和尺寸
+        engine.EmitImmediate("", 0xFFFFFF, mode: 1, viewportWidth: 1280f, viewportHeight: 720f, isSelf: false, sticker: sticker, inlineEmotes: null);
+        var items = engine.Step(0, 0.016, 1280f, 720f, isPlaying: true);
+        check(items.Count == 1 && items[0].Sticker?.Url == sticker.Url,
+            $"Pure sticker danmaku spawns with empty text (count={items.Count})");
+        check(items.Count == 1 && items[0].MeasuredWidth >= 32f,
+            $"Sticker danmaku computes valid width (w={items[0].MeasuredWidth:F1})");
+
+        // 内联表情混排切分：只识别字典内的已知表情，保留普通文本与未知方括号文本
+        var emotes = new Dictionary<string, DanmakuEmoteInfo>(StringComparer.Ordinal)
+        {
+            ["[花]"] = new DanmakuEmoteInfo("https://i0.hdslb.com/bfs/live/flower.png"),
+            ["[dog]"] = new DanmakuEmoteInfo("https://i0.hdslb.com/bfs/live/dog.png")
+        };
+        var segs = DanmakuEngine.SplitEmoteSegments("太强了[花]哈哈[未知][dog]!", emotes);
+        check(segs.Count == 5
+              && !segs[0].IsEmote && segs[0].Text == "太强了"
+              && segs[1].IsEmote && segs[1].Token == "[花]"
+              && !segs[2].IsEmote && segs[2].Text == "哈哈[未知]"
+              && segs[3].IsEmote && segs[3].Token == "[dog]"
+              && !segs[4].IsEmote && segs[4].Text == "!",
+            $"SplitEmoteSegments accurately splits text and inline emotes (count={segs.Count})");
+
+        var (sw, sh) = DanmakuEngine.ComputeStickerDisplaySize(new DanmakuEmoteInfo("https://x/y.png", 1000, 10, true), 20f);
+        check(sh >= 28f && sw <= 20f * 6.5f + 1f && sw >= sh,
+            $"ComputeStickerDisplaySize clamps extreme aspect ratio safely ({sw:F0}x{sh:F0})");
+    }
+
+    private static void TestRichTextTokenParser(Action<bool, string> check)
+    {
+        var sample = "看看 @中三 的视频 BV1xx411c7mD 和 av170001、cv12345、ep88、ss99，短链 b23.tv/abcXYZ，网页 https://en.wikipedia.org/wiki/C_(programming_language)。邮箱 foo@bar.com 不算，空降 01:23 见！";
+        var tokens = RichTextTokenParser.Tokenize(sample, enableLinks: true, enableMentions: true, enableTimestamps: true);
+
+        bool Has(RichTextTokenKind kind, string target)
+        {
+            foreach (var t in tokens)
+                if (t.Kind == kind && string.Equals(t.Target, target, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        check(Has(RichTextTokenKind.Mention, "中三"), "RichTextTokenParser extracts @mention");
+        check(Has(RichTextTokenKind.BiliId, "BV1xx411c7mD"), "RichTextTokenParser extracts bare BV id");
+        check(Has(RichTextTokenKind.BiliId, "av170001"), "RichTextTokenParser extracts bare av id");
+        check(Has(RichTextTokenKind.BiliId, "cv12345"), "RichTextTokenParser extracts bare cv id");
+        check(Has(RichTextTokenKind.BiliId, "ep88"), "RichTextTokenParser extracts bare ep id");
+        check(Has(RichTextTokenKind.BiliId, "ss99"), "RichTextTokenParser extracts bare ss id");
+        check(Has(RichTextTokenKind.Url, "https://b23.tv/abcXYZ"), "RichTextTokenParser normalizes bare b23.tv short URL");
+        check(Has(RichTextTokenKind.Url, "https://en.wikipedia.org/wiki/C_(programming_language)"),
+            "RichTextTokenParser keeps balanced parentheses in URL and trims trailing punctuation");
+        check(!Has(RichTextTokenKind.Mention, "bar"), "RichTextTokenParser ignores email addresses as mentions");
+        check(Has(RichTextTokenKind.Timestamp, "83"), "RichTextTokenParser parses timestamp 01:23 -> 83s");
+
+        // URL 内部端口与冒号不能被误拆为时间锚点
+        var urlOnly = RichTextTokenParser.Tokenize("见 https://example.com:8080/12:34 详情", enableLinks: true, enableMentions: true, enableTimestamps: true);
+        var hasTsInUrl = false;
+        foreach (var t in urlOnly)
+            if (t.Kind == RichTextTokenKind.Timestamp) hasTsInUrl = true;
+        check(!hasTsInUrl, "RichTextTokenParser does not split timestamps inside URLs");
+    }
+
+    private static void TestApiErrorFormatter(Action<bool, string> check)
+    {
+        var dnsMsg = ApiErrorFormatter.DescribeException(new HttpRequestException("dns", new SocketException((int)SocketError.HostNotFound)), proxyOverride: "");
+        check(dnsMsg.Contains("DNS 解析失败", StringComparison.Ordinal), $"Socket HostNotFound classified as DNS failure ({dnsMsg})");
+
+        var proxyRefused = ApiErrorFormatter.DescribeException(new HttpRequestException("refused", new SocketException((int)SocketError.ConnectionRefused)), proxyOverride: "http://127.0.0.1:7890");
+        check(proxyRefused.Contains("系统代理拒绝", StringComparison.Ordinal) && proxyRefused.Contains("127.0.0.1:7890", StringComparison.Ordinal),
+            $"ConnectionRefused with proxy reports proxy address ({proxyRefused})");
+
+        var tlsMsg = ApiErrorFormatter.DescribeException(new HttpRequestException("ssl", new AuthenticationException("cert")), proxyOverride: "");
+        check(tlsMsg.Contains("TLS", StringComparison.Ordinal), $"AuthenticationException classified as TLS error ({tlsMsg})");
+
+        var timeoutProxy = ApiErrorFormatter.DescribeException(new TaskCanceledException("timeout"), proxyOverride: "http://127.0.0.1:7890");
+        check(timeoutProxy.Contains("超时", StringComparison.Ordinal) && timeoutProxy.Contains("127.0.0.1:7890", StringComparison.Ordinal),
+            $"Timeout with proxy surfaces active proxy ({timeoutProxy})");
+
+        check(ApiErrorFormatter.DescribeBiliCode(-404).Contains("不存在", StringComparison.Ordinal), "Bili code -404 mapped");
+        check(ApiErrorFormatter.DescribeBiliCode(-352).Contains("风控", StringComparison.Ordinal), "Bili code -352 mapped");
+        check(ApiErrorFormatter.DescribeBiliCode(-412).Contains("限流", StringComparison.Ordinal), "Bili code -412 mapped");
+        check(ApiErrorFormatter.DescribeBiliCode(-10403).Contains("地区", StringComparison.Ordinal), "Bili code -10403 mapped");
+        check(ApiErrorFormatter.DescribeBiliCode(62002).Contains("不可见", StringComparison.Ordinal), "Bili code 62002 mapped");
+        check(ApiErrorFormatter.DescribeHttpNonJson(HttpStatusCode.PreconditionFailed).Contains("412", StringComparison.Ordinal), "HTTP 412 non-JSON mapped");
+        check(ApiErrorFormatter.DescribeHttpNonJson(HttpStatusCode.OK, "<html>risk</html>").Contains("网页", StringComparison.Ordinal), "HTML 200 risk page detected");
+
+        check(ApiErrorFormatter.IsTransientNetworkException(new TaskCanceledException()), "TaskCanceledException is retryable transient error");
+        check(!ApiErrorFormatter.IsTransientNetworkException(new AuthenticationException()), "AuthenticationException is NOT transient");
+    }
+
+    private static void TestNetworkDiagnosticConclusion(Action<bool, string> check)
+    {
+        var proxyDeadChecks = new List<DiagnosticCheckItem>
+        {
+            new("net", "本机网络与系统代理", DiagnosticStatus.Fail, 12, "系统代理无法连接", Suggestion: "关闭残留系统代理"),
+            new("dns", "DNS 域名解析", DiagnosticStatus.Pass, 8, "正常")
+        };
+        var c1 = NetworkDiagnosticService.BuildConclusion(proxyDeadChecks, "http://127.0.0.1:7890");
+        check(c1.Title == "系统代理不可达" && c1.Suggestions.Count == 1,
+            $"Diagnostic concludes dead proxy accurately ({c1.Title})");
+
+        var targetFailChecks = new List<DiagnosticCheckItem>
+        {
+            new("net", "本机网络与系统代理", DiagnosticStatus.Pass, -1, "直连"),
+            new("dns", "DNS 域名解析", DiagnosticStatus.Pass, 15, "正常"),
+            new("api", "主站 API", DiagnosticStatus.Pass, 42, "正常"),
+            new("cdn", "视频 CDN", DiagnosticStatus.Pass, 66, "正常"),
+            new("target", "目标稿件探测", DiagnosticStatus.Fail, 50, "稿件不可见 (62002)")
+        };
+        var c2 = NetworkDiagnosticService.BuildConclusion(targetFailChecks, null, targetBvid: "BV1test123456");
+        check(c2.Title == "网络正常 · 该稿件受限或异常",
+            $"Diagnostic separates healthy network from restricted video ({c2.Title})");
+
+        var recoveredChecks = new List<DiagnosticCheckItem>
+        {
+            new("net", "本机网络与系统代理", DiagnosticStatus.Pass, -1, "直连"),
+            new("dns", "DNS 域名解析", DiagnosticStatus.Pass, 12, "正常"),
+            new("api", "主站 API", DiagnosticStatus.Pass, 35, "正常"),
+            new("cdn", "视频 CDN", DiagnosticStatus.Pass, 55, "正常"),
+            new("target", "目标稿件探测", DiagnosticStatus.Pass, 48, "已恢复")
+        };
+        var c3 = NetworkDiagnosticService.BuildConclusion(recoveredChecks, null, targetBvid: "BV1test123456", lastError: "网络请求超时");
+        check(c3.Title == "当前已恢复正常",
+            $"Diagnostic identifies transient recovery when re-probe passes ({c3.Title})");
+
+        var report = new NetworkDiagnosticReport(
+            DateTimeOffset.Now, "BV1test123456", 0, "测试视频", "网络请求超时",
+            recoveredChecks, c3.Title, c3.Conclusion, c3.Suggestions);
+        var plain = report.ToPlainTextReport("0.4.5");
+        check(plain.Contains("BV1test123456", StringComparison.Ordinal) && plain.Contains("当前已恢复正常", StringComparison.Ordinal),
+            "ToPlainTextReport formats target bvid and overall conclusion");
+    }
+}
