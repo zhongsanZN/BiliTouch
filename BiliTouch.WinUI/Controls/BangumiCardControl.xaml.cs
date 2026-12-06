@@ -3,11 +3,15 @@ using System.IO;
 using System.Numerics;
 using BiliTouch.Models;
 using BiliTouch.Services;
+using BiliTouch.WinUI.Helpers;
+using BiliTouch.WinUI.Helpers.Touch;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 
 namespace BiliTouch.WinUI.Controls;
 
@@ -18,6 +22,7 @@ public sealed partial class BangumiCardControl : UserControl
             new PropertyMetadata(null, OnItemChanged));
 
     private double _explicitCoverHeight;
+    private readonly Func<bool> _suppressTapAfterHold;
 
     public BangumiItem? Item
     {
@@ -47,6 +52,10 @@ public sealed partial class BangumiCardControl : UserControl
             if (args.NewValue is BangumiItem bi && !ReferenceEquals(Item, bi))
                 Item = bi;
         };
+        _suppressTapAfterHold = VideoCardContextMenuHelper.AttachGesture(
+            RootPanel,
+            ShowContextMenu,
+            onBeforeShow: () => RootPanel.Scale = Vector3.One);
     }
 
     private static void OnItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -151,14 +160,6 @@ public sealed partial class BangumiCardControl : UserControl
     private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>
         RootPanel.Scale = Vector3.One;
 
-    private void OnCardHolding(object sender, HoldingRoutedEventArgs e)
-    {
-        if (e.HoldingState != Microsoft.UI.Input.HoldingState.Started) return;
-        e.Handled = true;
-        RootPanel.Scale = Vector3.One;
-        ShowContextMenu();
-    }
-
     private void OnTitlePointerEntered(object sender, PointerRoutedEventArgs e) =>
         TitleText.Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
 
@@ -167,20 +168,19 @@ public sealed partial class BangumiCardControl : UserControl
 
     private void OnCardTapped(object sender, TappedRoutedEventArgs e)
     {
+        if (WinUiHorizontalSwipe.ShouldSuppressTap || _suppressTapAfterHold())
+        {
+            e.Handled = true;
+            return;
+        }
         if (Item != null && Item.SeasonId > 0)
             AppShell.OpenBangumi(Item.SeasonId);
     }
 
-    private void OnRightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        ShowContextMenu();
-    }
-
-    private void ShowContextMenu()
+    private void ShowContextMenu(FrameworkElement anchor, Point? position)
     {
         var item = Item;
-        if (item == null) return;
+        if (item == null || anchor.XamlRoot == null) return;
 
         var flyout = new MenuFlyout();
 
@@ -227,6 +227,9 @@ public sealed partial class BangumiCardControl : UserControl
         };
         flyout.Items.Add(miOpenBrowser);
 
-        flyout.ShowAt(PosterHost);
+        if (position.HasValue && double.IsFinite(position.Value.X) && double.IsFinite(position.Value.Y))
+            flyout.ShowAt(anchor, new FlyoutShowOptions { Position = position.Value });
+        else
+            flyout.ShowAt(PosterHost);
     }
 }

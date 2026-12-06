@@ -186,19 +186,31 @@
 
                 <!-- 居中加载/未开播/重连状态层 -->
                 <Border x:Name="PlaybackStateOverlay"
+                        RequestedTheme="Dark"
                         Background="#B8000000"
                         Visibility="Visible">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
-                        <ProgressRing x:Name="LoadingRing" Width="40" Height="40" IsActive="True" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="PlaybackStateText" Text="正在获取直播间…" FontSize="13.5" Foreground="#E6FFFFFF" HorizontalAlignment="Center" />
-                        <Button x:Name="BtnOverlayRetry"
-                                Content="重新连接"
-                                Style="{StaticResource BiliAccentButtonStyle}"
-                                Padding="18,6"
-                                HorizontalAlignment="Center"
-                                Visibility="Collapsed"
-                                Click="OnReconnectClick" />
-                    </StackPanel>
+                    <Border x:Name="PlaybackStateCard"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            MinWidth="192"
+                            Padding="24,18"
+                            CornerRadius="14"
+                            Background="#D916181D"
+                            BorderBrush="#2EFFFFFF"
+                            BorderThickness="1">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                            <ProgressRing x:Name="LoadingRing" Width="38" Height="38" IsActive="True" Foreground="{StaticResource BiliAccentBrush}" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="PlaybackStateText" Text="正在获取直播间…" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" />
+                            <TextBlock x:Name="PlaybackStateSubText" Text="" FontSize="11.5" Foreground="#B8FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" Visibility="Collapsed" />
+                            <Button x:Name="BtnOverlayRetry"
+                                    Content="重新连接"
+                                    Style="{StaticResource BiliAccentButtonStyle}"
+                                    Padding="18,6"
+                                    HorizontalAlignment="Center"
+                                    Visibility="Collapsed"
+                                    Click="OnReconnectClick" />
+                        </StackPanel>
+                    </Border>
                 </Border>
 
                 <!-- 触控手势 OSD（亮度/音量/静音） -->

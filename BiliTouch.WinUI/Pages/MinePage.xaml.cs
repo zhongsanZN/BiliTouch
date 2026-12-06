@@ -1194,9 +1194,13 @@ public sealed partial class MinePage : Page
             BorderThickness = new Thickness(1),
             Child = row
         };
+        var suppressCacheTap = VideoCardContextMenuHelper.AttachGesture(
+            card,
+            (anchor, pos) => ShowCacheGroupContextMenu(anchor, pos, grp),
+            shouldIgnoreSource: src => IsButtonOrCheckBox(src, card));
         card.Tapped += (_, e) =>
         {
-            if (IsButtonOrCheckBox(e.OriginalSource as DependencyObject, card)) return;
+            if (suppressCacheTap() || IsButtonOrCheckBox(e.OriginalSource as DependencyObject, card)) return;
             ActivateCacheGroup(grp);
         };
         return card;
@@ -1313,12 +1317,122 @@ public sealed partial class MinePage : Page
             BorderThickness = new Thickness(1),
             Child = row
         };
+        var suppressEpTap = VideoCardContextMenuHelper.AttachGesture(
+            card,
+            (anchor, pos) => ShowCacheEntryContextMenu(anchor, pos, ep),
+            shouldIgnoreSource: src => IsButtonOrCheckBox(src, card));
         card.Tapped += (_, e) =>
         {
-            if (IsButtonOrCheckBox(e.OriginalSource as DependencyObject, card)) return;
+            if (suppressEpTap() || IsButtonOrCheckBox(e.OriginalSource as DependencyObject, card)) return;
             ActivateCacheEntry(ep);
         };
         return card;
+    }
+
+    private void ShowCacheGroupContextMenu(FrameworkElement anchor, Windows.Foundation.Point? pos, CacheGroup grp)
+    {
+        if (!grp.IsMulti)
+        {
+            ShowCacheEntryContextMenu(anchor, pos, grp.Primary);
+            return;
+        }
+        var flyout = new MenuFlyout();
+        var miOpen = new MenuFlyoutItem { Text = $"展开合集（{grp.Episodes.Count} 集）", Icon = new FontIcon { Glyph = "\uE8B7" } };
+        miOpen.Click += (_, _) => ActivateCacheGroup(grp);
+        flyout.Items.Add(miOpen);
+
+        var primaryBvid = grp.Primary.Bvid;
+        if (!string.IsNullOrWhiteSpace(primaryBvid) && primaryBvid.StartsWith("BV", StringComparison.OrdinalIgnoreCase))
+        {
+            var miDetail = new MenuFlyoutItem { Text = "打开原视频详情页", Icon = new FontIcon { Glyph = "\uE768" } };
+            miDetail.Click += (_, _) => AppShell.OpenBvid(primaryBvid, grp.Title);
+            flyout.Items.Add(miDetail);
+
+            var miCopy = new MenuFlyoutItem { Text = "复制视频链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
+            miCopy.Click += (_, _) =>
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText($"https://www.bilibili.com/video/{primaryBvid}");
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                try { Windows.ApplicationModel.DataTransfer.Clipboard.Flush(); } catch { }
+                AppShell.ShowToast("已复制链接到剪贴板");
+            };
+            flyout.Items.Add(miCopy);
+        }
+
+        var miDir = new MenuFlyoutItem { Text = "打开缓存文件夹", Icon = new FontIcon { Glyph = "\uE838" } };
+        miDir.Click += (_, _) => OnOpenCacheDirClick(anchor, new RoutedEventArgs());
+        flyout.Items.Add(miDir);
+
+        var native = grp.Episodes.Where(x => !x.IsExternalClientCache).ToList();
+        if (native.Count > 0 && _auditCacheOverride == null)
+        {
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            var miDel = new MenuFlyoutItem { Text = $"删除合集缓存（{native.Count} 集）", Icon = new FontIcon { Glyph = "\uE74D" } };
+            miDel.Click += async (_, _) => await ConfirmDeleteCacheEntriesAsync(native, grp.Title);
+            flyout.Items.Add(miDel);
+        }
+
+        if (pos.HasValue && double.IsFinite(pos.Value.X) && double.IsFinite(pos.Value.Y))
+            flyout.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = pos.Value });
+        else
+            flyout.ShowAt(anchor);
+    }
+
+    private void ShowCacheEntryContextMenu(FrameworkElement anchor, Windows.Foundation.Point? pos, OfflineEntry ep)
+    {
+        var isBiliBv = !string.IsNullOrWhiteSpace(ep.Bvid) && ep.Bvid.StartsWith("BV", StringComparison.OrdinalIgnoreCase);
+        var menuItem = new VideoItem
+        {
+            Bvid = isBiliBv ? ep.Bvid : "",
+            Title = ep.Title,
+            Author = ep.Author,
+            Cover = ep.Cover ?? ""
+        };
+        var options = new VideoCardMenuOptions
+        {
+            PlayLabel = ep.IsComplete ? "播放离线缓存" : ep.ActionText,
+            OnPlay = _ => ActivateCacheEntry(ep),
+            SecondaryOpenLabel = isBiliBv ? "打开原视频详情页" : null,
+            OnSecondaryOpen = isBiliBv ? _ => AppShell.OpenBvid(ep.Bvid, ep.Title, ep.Cid) : null,
+            HideCache = true,
+            HideBlockActions = true,
+            ExtraActionLabel = !ep.IsExternalClientCache && _auditCacheOverride == null ? "删除此条缓存" : null,
+            OnExtraAction = !ep.IsExternalClientCache && _auditCacheOverride == null
+                ? v => _ = ConfirmDeleteCacheEntriesAsync([ep], ep.DisplayPartTitle)
+                : null
+        };
+        var flyout = VideoCardContextMenuHelper.BuildFlyout(menuItem, options);
+        var miDir = new MenuFlyoutItem { Text = "打开缓存文件夹", Icon = new FontIcon { Glyph = "\uE838" } };
+        miDir.Click += (_, _) => OnOpenCacheDirClick(anchor, new RoutedEventArgs());
+        var insertAt = options.ExtraActionLabel != null && flyout.Items.Count >= 2 ? flyout.Items.Count - 2 : flyout.Items.Count;
+        flyout.Items.Insert(insertAt, miDir);
+
+        if (pos.HasValue && double.IsFinite(pos.Value.X) && double.IsFinite(pos.Value.Y))
+            flyout.ShowAt(anchor, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = pos.Value });
+        else
+            flyout.ShowAt(anchor);
+    }
+
+    private async Task ConfirmDeleteCacheEntriesAsync(List<OfflineEntry> entries, string label)
+    {
+        if (entries.Count == 0 || XamlRoot == null) return;
+        var dlg = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "删除缓存",
+            Content = entries.Count == 1
+                ? $"确定删除「{label}」及本地缓存文件？"
+                : $"确定删除「{label}」共 {entries.Count} 项缓存及本地视频文件？",
+            PrimaryButtonText = "删除",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
+        foreach (var item in entries)
+            CoreOfflineDownloadService.Instance.Remove(item, deleteFile: true);
+        RefreshCacheUi();
+        AppShell.ShowToast(entries.Count == 1 ? "已删除离线缓存" : $"已删除 {entries.Count} 项离线缓存");
     }
 
     private static bool IsButtonOrCheckBox(DependencyObject? d, DependencyObject stop)

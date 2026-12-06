@@ -34,6 +34,10 @@ public sealed partial class DynamicCardControl : UserControl
     public event Action? CommentRequested;
     public event Action<IReadOnlyList<string>, int, string>? ImageRequested;
 
+    private readonly Func<bool> _suppressCardTapAfterHold;
+    private readonly Func<bool> _suppressVideoTapAfterHold;
+    private readonly Func<bool> _suppressForwardVideoTapAfterHold;
+
     public DynamicCardControl()
     {
         InitializeComponent();
@@ -43,6 +47,56 @@ public sealed partial class DynamicCardControl : UserControl
         DataContextChanged += (_, args) =>
         {
             if (args.NewValue is DynamicItem d && !ReferenceEquals(Item, d)) Item = d;
+        };
+
+        _suppressVideoTapAfterHold = VideoCardContextMenuHelper.Attach(
+            VideoCardPanel,
+            () => ResolveDynamicVideoItem(Item?.Video, Item),
+            () => new VideoCardMenuOptions
+            {
+                PlayLabel = "播放视频",
+                OnPlay = AppShell.OpenVideo,
+                ExtraActionLabel = "查看动态详情",
+                ExtraActionGlyph = "\uE8A7",
+                OnExtraAction = _ => { if (Item != null) AppShell.OpenDynamicDetail(Item); }
+            },
+            onBeforeShow: () => CardRoot.Scale = Vector3.One);
+
+        _suppressForwardVideoTapAfterHold = VideoCardContextMenuHelper.Attach(
+            ForwardVideoPanel,
+            () => ResolveDynamicVideoItem(Item?.Original?.Video, Item?.Original),
+            () => new VideoCardMenuOptions
+            {
+                PlayLabel = "播放转发视频",
+                OnPlay = AppShell.OpenVideo,
+                ExtraActionLabel = "查看动态详情",
+                ExtraActionGlyph = "\uE8A7",
+                OnExtraAction = _ => { if (Item != null) AppShell.OpenDynamicDetail(Item); }
+            },
+            onBeforeShow: () => CardRoot.Scale = Vector3.One);
+
+        _suppressCardTapAfterHold = VideoCardContextMenuHelper.AttachGesture(
+            CardRoot,
+            ShowContextMenu,
+            onBeforeShow: () => CardRoot.Scale = Vector3.One);
+    }
+
+    private static VideoItem? ResolveDynamicVideoItem(VideoItem? video, DynamicItem? owner)
+    {
+        if (video == null) return null;
+        if (owner == null || (video.OwnerMid > 0 && !string.IsNullOrWhiteSpace(video.Author)))
+            return video;
+        return new VideoItem
+        {
+            Aid = video.Aid,
+            Bvid = video.Bvid,
+            Title = video.Title,
+            Cover = video.Cover,
+            Duration = video.Duration,
+            Author = !string.IsNullOrWhiteSpace(video.Author) ? video.Author : owner.AuthorName,
+            OwnerMid = video.OwnerMid > 0 ? video.OwnerMid : owner.AuthorMid,
+            VideoWidth = video.VideoWidth,
+            VideoHeight = video.VideoHeight
         };
     }
 
@@ -362,22 +416,6 @@ public sealed partial class DynamicCardControl : UserControl
         CardRoot.Scale = Vector3.One;
     }
 
-    private void OnCardHolding(object sender, HoldingRoutedEventArgs e)
-    {
-        if (e.HoldingState == HoldingState.Started)
-        {
-            e.Handled = true;
-            CardRoot.Scale = Vector3.One;
-            ShowContextMenu(CardRoot, e.GetPosition(CardRoot));
-        }
-    }
-
-    private void OnCardRightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        ShowContextMenu(CardRoot, e.GetPosition(CardRoot));
-    }
-
     private void OnMoreMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe) ShowContextMenu(fe, null);
@@ -432,7 +470,7 @@ public sealed partial class DynamicCardControl : UserControl
 
     private void OnBodyTapped(object sender, TappedRoutedEventArgs e)
     {
-        if (IsDetail) return;
+        if (IsDetail || _suppressCardTapAfterHold()) return;
         if (Item != null) AppShell.OpenDynamicDetail(Item);
     }
 
@@ -449,6 +487,7 @@ public sealed partial class DynamicCardControl : UserControl
     private void OnVideoTapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
+        if (_suppressVideoTapAfterHold()) return;
         if (Item?.Video != null)
         {
             if (VideoCoverImg.Parent is FrameworkElement covHost)
@@ -485,6 +524,7 @@ public sealed partial class DynamicCardControl : UserControl
     private void OnForwardVideoTapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
+        if (_suppressForwardVideoTapAfterHold()) return;
         if (Item?.Original?.Video != null)
         {
             if (ForwardVideoCover.Parent is FrameworkElement covHost)

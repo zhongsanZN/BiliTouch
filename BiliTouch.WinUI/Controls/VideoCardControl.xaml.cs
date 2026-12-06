@@ -1,14 +1,12 @@
 using System;
-using System.IO;
 using System.Numerics;
 using BiliTouch.Models;
-using BiliTouch.Services;
+using BiliTouch.WinUI.Helpers;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Windows.ApplicationModel.DataTransfer;
 
 namespace BiliTouch.WinUI.Controls;
 
@@ -30,6 +28,7 @@ public sealed partial class VideoCardControl : UserControl
             new PropertyMetadata(false, OnSelectStateChanged));
 
     private double _explicitCoverHeight;
+    private readonly Func<bool> _shouldSuppressTapAfterHold;
 
     public VideoItem? Item
     {
@@ -80,6 +79,11 @@ public sealed partial class VideoCardControl : UserControl
             if (args.NewValue is VideoItem vi && !ReferenceEquals(Item, vi))
                 Item = vi;
         };
+        _shouldSuppressTapAfterHold = VideoCardContextMenuHelper.Attach(
+            RootPanel,
+            () => Item,
+            BuildMenuOptions,
+            onBeforeShow: () => RootPanel.Scale = Vector3.One);
     }
 
     private static void OnItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -213,14 +217,6 @@ public sealed partial class VideoCardControl : UserControl
     private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>
         RootPanel.Scale = Vector3.One;
 
-    private void OnCardHolding(object sender, HoldingRoutedEventArgs e)
-    {
-        if (e.HoldingState != Microsoft.UI.Input.HoldingState.Started) return;
-        e.Handled = true;
-        RootPanel.Scale = Vector3.One;
-        ShowContextMenu(CoverHost);
-    }
-
     private void OnTitlePointerEntered(object sender, PointerRoutedEventArgs e) =>
         TitleText.Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
 
@@ -235,7 +231,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnCardTapped(object sender, TappedRoutedEventArgs e)
     {
-        if (BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap)
+        if (BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap || _shouldSuppressTapAfterHold())
         {
             e.Handled = true;
             return;
@@ -275,155 +271,16 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnMoreTapped(object sender, TappedRoutedEventArgs e) => e.Handled = true;
 
-    private void OnMoreClick(object sender, RoutedEventArgs e) => ShowContextMenu(MoreBtn);
-
-    private void OnRightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        e.Handled = true;
-        ShowContextMenu(CoverHost);
-    }
-
-    private void ShowContextMenu(FrameworkElement target)
+    private void OnMoreClick(object sender, RoutedEventArgs e)
     {
         var item = Item;
         if (item == null) return;
-
-        var flyout = new MenuFlyout();
-
-        var miPreview = new MenuFlyoutItem { Text = "预览封面", Icon = new FontIcon { Glyph = "\uE8B9" } };
-        miPreview.Click += (_, _) =>
-        {
-            if (!string.IsNullOrWhiteSpace(item.Cover)) AppShell.OpenImagePreview(item.Cover);
-        };
-        flyout.Items.Add(miPreview);
-
-        var miDownloadCover = new MenuFlyoutItem { Text = "下载封面到本地", Icon = new FontIcon { Glyph = "\uE896" } };
-        miDownloadCover.Click += async (_, _) =>
-        {
-            try
-            {
-                if (string.IsNullOrWhiteSpace(item.Cover)) return;
-                var cached = await WinUiImageCache.EnsureCachedAsync(WinUiImageCache.NormalizeBiliImageUrl(item.Cover, 0));
-                if (cached == null) { AppShell.ShowToast("封面下载失败"); return; }
-                var destDir = AppPaths.DownloadDir;
-                Directory.CreateDirectory(destDir);
-                var ext = Path.GetExtension(cached);
-                var file = Path.Combine(destDir, $"cover_{item.Bvid}_{DateTime.Now:yyyyMMddHHmmss}{ext}");
-                File.Copy(cached, file, overwrite: true);
-                AppShell.ShowToast($"封面已保存至 {Path.GetFileName(file)}");
-            }
-            catch (Exception ex)
-            {
-                CoreHost.ReportError(ex);
-                AppShell.ShowToast($"封面保存失败：{ex.Message}");
-            }
-        };
-        flyout.Items.Add(miDownloadCover);
-
-        if (!item.IsLive && !string.IsNullOrWhiteSpace(item.Bvid))
-        {
-            flyout.Items.Add(new MenuFlyoutSeparator());
-
-            var miCache = new MenuFlyoutItem { Text = "缓存视频", Icon = new FontIcon { Glyph = "\uE896" } };
-            miCache.Click += async (_, _) =>
-            {
-                try
-                {
-                    var (ok, err, detail) = await CoreSvc.Api.GetVideoAsync(item.Bvid);
-                    if (!ok || detail == null || detail.Cid <= 0)
-                    {
-                        AppShell.ShowToast($"缓存失败：{err ?? "无法解析分 P"}");
-                        return;
-                    }
-                    CoreOfflineDownloadService.Instance.Enqueue(
-                        item.Bvid, detail.Cid, detail.Title, detail.Owner, detail.Pic, CoreSvc.Settings.PreferredQualityQn);
-                    AppShell.ShowToast($"已加入离线缓存：{detail.Title}");
-                }
-                catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"缓存失败：{ex.Message}"); }
-            };
-            flyout.Items.Add(miCache);
-
-            flyout.Items.Add(new MenuFlyoutSeparator());
-
-            var miLater = new MenuFlyoutItem { Text = "加入稍后再看", Icon = new FontIcon { Glyph = "\uE7C1" } };
-            miLater.Click += async (_, _) =>
-            {
-                try
-                {
-                    if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
-                    var aid = item.Aid;
-                    if (aid <= 0 && !string.IsNullOrWhiteSpace(item.Bvid))
-                    {
-                        var det = await CoreSvc.Api.GetVideoAsync(item.Bvid);
-                        if (det.ok && det.data != null) aid = det.data.Aid;
-                    }
-                    if (aid <= 0) { AppShell.ShowToast("无法获取稿件 avid"); return; }
-                    var res = await CoreSvc.Api.AddWatchLaterAsync(aid);
-                    if (res.ok) UserStateBus.Instance.PublishWatchLater(aid, item.Bvid, added: true);
-                    AppShell.ShowToast(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
-                }
-                catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"操作失败：{ex.Message}"); }
-            };
-            flyout.Items.Add(miLater);
-        }
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-
-        var miBlockUp = new MenuFlyoutItem { Text = "屏蔽此 UP 主", Icon = new FontIcon { Glyph = "\uE77B" } };
-        miBlockUp.Click += (_, _) =>
-        {
-            CoreFilterService.Instance.BlockUp(item.Author, item.OwnerMid);
-            AppShell.ShowToast($"已屏蔽 UP 主：{item.Author}");
-        };
-        flyout.Items.Add(miBlockUp);
-
-        var miBlockTitle = new MenuFlyoutItem { Text = "屏蔽此标题", Icon = new FontIcon { Glyph = "\uE7BA" } };
-        miBlockTitle.Click += (_, _) =>
-        {
-            CoreFilterService.Instance.BlockTitle(item.Title);
-            AppShell.ShowToast("已屏蔽此视频标题");
-        };
-        flyout.Items.Add(miBlockTitle);
-
-        var miOpenBrowser = new MenuFlyoutItem { Text = "在浏览器中打开", Icon = new FontIcon { Glyph = "\uE8A7" } };
-        miOpenBrowser.Click += (_, _) =>
-        {
-            var url = item.IsLive
-                ? $"https://live.bilibili.com/{item.RoomId}"
-                : $"https://www.bilibili.com/video/{item.Bvid}";
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                CoreHost.ReportError(ex);
-                AppShell.ShowToast($"无法打开浏览器：{ex.Message}");
-            }
-        };
-        flyout.Items.Add(miOpenBrowser);
-
-        var miCopy = new MenuFlyoutItem { Text = "复制链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
-        miCopy.Click += (_, _) =>
-        {
-            var url = item.IsLive
-                ? $"https://live.bilibili.com/{item.RoomId}"
-                : $"https://www.bilibili.com/video/{item.Bvid}";
-            var dp = new DataPackage();
-            dp.SetText(url);
-            Clipboard.SetContent(dp);
-            AppShell.ShowToast("已复制链接到剪贴板");
-        };
-        flyout.Items.Add(miCopy);
-
-        if (!string.IsNullOrWhiteSpace(ExtraActionLabel))
-        {
-            flyout.Items.Add(new MenuFlyoutSeparator());
-            var miExtra = new MenuFlyoutItem { Text = ExtraActionLabel, Icon = new FontIcon { Glyph = "\uE74D" } };
-            miExtra.Click += (_, _) => ExtraActionClicked?.Invoke(item);
-            flyout.Items.Add(miExtra);
-        }
-
-        flyout.ShowAt(target);
+        VideoCardContextMenuHelper.ShowAt(MoreBtn, item, options: BuildMenuOptions());
     }
+
+    private VideoCardMenuOptions BuildMenuOptions() => new()
+    {
+        ExtraActionLabel = ExtraActionLabel,
+        OnExtraAction = string.IsNullOrWhiteSpace(ExtraActionLabel) ? null : item => ExtraActionClicked?.Invoke(item)
+    };
 }

@@ -1,11 +1,14 @@
 """Publish both x64 and ARM64 versioned installers to the BiliTouch repository."""
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -80,28 +83,91 @@ def main():
             body = response.read()
             return json.loads(body) if body else None
 
+    def stream_upload(upload_url_base, asset_name, file_path, release_id):
+        target = upload_url_base + "?name=" + urllib.parse.quote(asset_name)
+        parsed = urllib.parse.urlsplit(target)
+        if parsed.hostname != "uploads.github.com":
+            raise RuntimeError("Unexpected release upload endpoint")
+        size = file_path.stat().st_size
+        req_path = parsed.path + ("?" + parsed.query if parsed.query else "")
+        for attempt in range(1, 4):
+            print(f"[upload] {asset_name} ({size / 1048576:.1f} MB), attempt {attempt}/3 ...", flush=True)
+            conn = http.client.HTTPSConnection(parsed.hostname, 443, timeout=90, context=ssl.create_default_context())
+            try:
+                conn.putrequest("POST", req_path)
+                for k, v in headers.items():
+                    conn.putheader(k, v)
+                conn.putheader("Content-Type", "application/octet-stream")
+                conn.putheader("Content-Length", str(size))
+                conn.endheaders()
+                sent = 0
+                next_report = 25 * 1024 * 1024
+                t0 = time.monotonic()
+                with file_path.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(256 * 1024)
+                        if not chunk:
+                            break
+                        conn.send(chunk)
+                        sent += len(chunk)
+                        if sent >= next_report or sent == size:
+                            elapsed = max(0.001, time.monotonic() - t0)
+                            print(f"  {asset_name}: {sent / 1048576:.1f}/{size / 1048576:.1f} MB ({(sent / 1048576) / elapsed:.2f} MB/s)", flush=True)
+                            next_report += 25 * 1024 * 1024
+                resp = conn.getresponse()
+                body = resp.read()
+                if 200 <= resp.status < 300:
+                    print(f"[ok] {asset_name} uploaded (HTTP {resp.status})", flush=True)
+                    return json.loads(body) if body else None
+                raise RuntimeError(f"Upload {asset_name} failed: HTTP {resp.status}: {body[:300]!r}")
+            except Exception as exc:
+                print(f"[warn] {asset_name} attempt {attempt} failed: {exc}", flush=True)
+                try:
+                    cur_assets = request(f"{BASE}/releases/{release_id}/assets")
+                    for a in cur_assets:
+                        if a["name"] == asset_name and a.get("state") != "uploaded":
+                            request(f"{BASE}/releases/assets/{a['id']}", method="DELETE")
+                except Exception:
+                    pass
+                if attempt == 3:
+                    raise
+                time.sleep(5)
+            finally:
+                conn.close()
+
     try:
         release = request(BASE + "/releases/tags/" + urllib.parse.quote(tag))
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
-        release = request(BASE + "/releases", {"tag_name": tag, "name": release_title, "draft": True})
+        recent = request(BASE + "/releases?per_page=10")
+        release = next((r for r in recent if r.get("tag_name") == tag and r.get("draft")), None)
+        if release is None:
+            release = request(BASE + "/releases", {"tag_name": tag, "name": release_title, "draft": True})
 
     expected_digests = {}
     expected_sizes = {}
     upload_base = release["upload_url"].split("{")[0]
     for name, path in upload_plan:
-        data = path.read_bytes()
-        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        digest = "sha256:" + h.hexdigest()
+        size = path.stat().st_size
         expected_digests[name] = digest
-        expected_sizes[name] = len(data)
+        expected_sizes[name] = size
         existing = next((asset for asset in release["assets"] if asset["name"] == name), None)
         if existing:
-            if existing.get("digest") != digest:
+            if existing.get("state") != "uploaded":
+                request(BASE + "/releases/assets/" + str(existing["id"]), method="DELETE")
+                stream_upload(upload_base, name, path, release["id"])
+            elif existing.get("digest") != digest:
                 raise RuntimeError(f"Existing installer {name} differs; publish a new version")
+            else:
+                print(f"[skip] {name} already uploaded and SHA-256 verified", flush=True)
         else:
-            request(upload_base + "?name=" + urllib.parse.quote(name), data,
-                    "POST", "application/octet-stream")
+            stream_upload(upload_base, name, path, release["id"])
 
     assets = request(release["assets_url"])
     keep_ids = set()

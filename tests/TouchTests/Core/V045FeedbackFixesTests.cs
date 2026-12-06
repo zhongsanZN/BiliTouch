@@ -23,6 +23,79 @@ internal static class V045FeedbackFixesTests
         TestApiErrorFormatter(check);
         TestNetworkDiagnosticConclusion(check);
         TestHotfixSemVerOrdering(check);
+        TestPlaybackStateResolverAndBufferingUi(check);
+    }
+
+    private static void TestPlaybackStateResolverAndBufferingUi(Action<bool, string> check)
+    {
+        // 1. 慢网起播时首帧门控超时但流尚未 FILE_LOADED，必须保持 Opening 而非退回 Idle
+        check(PlaybackStateResolver.Compute(
+                eofReached: false, fileLoaded: false, isLooping: false,
+                awaitingFirstFramePauseGate: false, userRequestedPause: false,
+                isOpening: true, isPaused: false, isBuffering: false, isSeeking: false, isIdle: true)
+            == PlaybackState.Opening,
+            "Slow startup after first-frame gate stays Opening instead of Idle");
+
+        // 2. 已加载流在播放中途因网络波动/HTTP重连/DASH断流进入 core-idle=yes（即便 paused-for-cache=no），必须归类为 Buffering
+        check(PlaybackStateResolver.Compute(
+                eofReached: false, fileLoaded: true, isLooping: false,
+                awaitingFirstFramePauseGate: false, userRequestedPause: false,
+                isOpening: false, isPaused: false, isBuffering: false, isSeeking: false, isIdle: true)
+            == PlaybackState.Buffering,
+            "Loaded stream entering core-idle while unpaused maps to Buffering");
+
+        // 3. 慢网 seek 期间 seeking=yes 且 paused-for-cache=no，必须归类为 Buffering
+        check(PlaybackStateResolver.Compute(
+                eofReached: false, fileLoaded: true, isLooping: false,
+                awaitingFirstFramePauseGate: false, userRequestedPause: false,
+                isOpening: false, isPaused: false, isBuffering: false, isSeeking: true, isIdle: false)
+            == PlaybackState.Buffering,
+            "Unpaused seek maps to Buffering");
+
+        // 4. 用户在缓冲期间主动点击暂停，必须立刻进入 Paused（隐藏转圈并切回播放三角）
+        check(PlaybackStateResolver.Compute(
+                eofReached: false, fileLoaded: true, isLooping: false,
+                awaitingFirstFramePauseGate: false, userRequestedPause: true,
+                isOpening: false, isPaused: true, isBuffering: true, isSeeking: false, isIdle: true)
+            == PlaybackState.Paused,
+            "Explicit user pause overrides paused-for-cache and maps to Paused");
+
+        // 5. Stop 后未加载且未打开流 -> Idle
+        check(PlaybackStateResolver.Compute(
+                eofReached: false, fileLoaded: false, isLooping: false,
+                awaitingFirstFramePauseGate: false, userRequestedPause: false,
+                isOpening: false, isPaused: false, isBuffering: false, isSeeking: false, isIdle: true)
+            == PlaybackState.Idle,
+            "Stopped engine maps cleanly to Idle");
+
+        // 6. 左下角播放/暂停图标语义：未主动暂停时 Opening / Buffering 必须保持暂停双竖线，绝不误变播放三角
+        check(PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Playing, isPausedByUser: false),
+            "Playing shows Pause icon");
+        check(PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Buffering, isPausedByUser: false),
+            "Buffering without user pause keeps Pause icon (no misleading Play triangle)");
+        check(PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Opening, isPausedByUser: false),
+            "Opening without user pause keeps Pause icon");
+        check(!PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Paused, isPausedByUser: true),
+            "User-paused shows Play triangle");
+        check(!PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Buffering, isPausedByUser: true),
+            "Buffering while user paused shows Play triangle");
+        check(!PlaybackStateResolver.ShouldShowPauseIcon(PlaybackState.Ended, isPausedByUser: false),
+            "Ended shows Play triangle");
+
+        // 7. 缓冲文案与网速格式化
+        check(PlaybackStateResolver.FormatCacheSpeed(512) == "512 B/s", "FormatCacheSpeed bytes");
+        check(PlaybackStateResolver.FormatCacheSpeed(256 * 1024) == "256 KB/s", "FormatCacheSpeed KB/s");
+        check(PlaybackStateResolver.FormatCacheSpeed(2L * 1024 * 1024 + 512 * 1024) == "2.5 MB/s", "FormatCacheSpeed MB/s");
+
+        var (p1, s1) = PlaybackStateResolver.FormatBufferingLabels(PlaybackState.Buffering, 42, 300 * 1024, isSeeking: false);
+        check(p1 == "正在缓冲 42%" && s1 == "当前网速 300 KB/s", $"FormatBufferingLabels pct+speed ({p1} | {s1})");
+
+        var (p2, s2) = PlaybackStateResolver.FormatBufferingLabels(PlaybackState.Buffering, 0, 0, isSeeking: false);
+        check(p2 == "正在缓冲…" && s2.Contains("等待视频数据", StringComparison.Ordinal),
+            $"FormatBufferingLabels fallback ({p2} | {s2})");
+
+        var (p3, _) = PlaybackStateResolver.FormatBufferingLabels(PlaybackState.Buffering, 0, 0, isSeeking: true);
+        check(p3 == "正在定位并缓冲…", $"FormatBufferingLabels seeking ({p3})");
     }
 
     private static void TestHotfixSemVerOrdering(Action<bool, string> check)

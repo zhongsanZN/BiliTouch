@@ -22,7 +22,7 @@
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
     <RollForward>Major</RollForward>
-    <Version>0.4.5-fix1</Version>
+    <Version>0.4.6</Version>
     <Product>BiliTouch</Product>
     <Authors>中三</Authors>
     <IsArm64Target>false</IsArm64Target>

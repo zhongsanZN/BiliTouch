@@ -161,7 +161,19 @@ public sealed partial class ArticlePage : Page
                             BorderThickness = new Thickness(1),
                             Child = vRow
                         };
-                        vCard.Tapped += (_, _) => AppShell.OpenVideo(vid);
+                        var suppressVideoTap = BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
+                            vCard,
+                            () => vid,
+                            new BiliTouch.WinUI.Helpers.VideoCardMenuOptions
+                            {
+                                PlayLabel = "播放视频",
+                                OnPlay = AppShell.OpenVideo
+                            });
+                        vCard.Tapped += (_, _) =>
+                        {
+                            if (suppressVideoTap()) return;
+                            AppShell.OpenVideo(vid);
+                        };
                         BlocksStack.Children.Add(vCard);
                         break;
                     }

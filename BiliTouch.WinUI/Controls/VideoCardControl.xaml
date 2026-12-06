@@ -13,9 +13,7 @@
                 PointerExited="OnCardPointerExited"
                 PointerPressed="OnCardPointerPressed"
                 PointerReleased="OnCardPointerReleased"
-                PointerCanceled="OnCardPointerReleased"
-                Holding="OnCardHolding"
-                RightTapped="OnRightTapped">
+                PointerCanceled="OnCardPointerReleased">
         <StackPanel.ScaleTransition>
             <Vector3Transition Duration="0:0:0.14" />
         </StackPanel.ScaleTransition>

@@ -231,13 +231,32 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- 加载遮罩 -->
-                    <Border x:Name="LoadingOverlay" Background="#CC000000" Visibility="Collapsed" IsHitTestVisible="False">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
-                            <ProgressRing x:Name="VideoBufferingRing" Width="40" Height="40" IsActive="False" HorizontalAlignment="Center" />
-                            <TextBlock x:Name="LoadingKaomoji" Text="(´･ω･`)" FontSize="18" HorizontalAlignment="Center" Foreground="{StaticResource BiliAccentTextBrush}" />
-                            <TextBlock x:Name="LoadingText" Text="正在加载视频…" FontSize="13" Foreground="#B3FFFFFF" HorizontalAlignment="Center" />
-                        </StackPanel>
+                    <!-- 加载 / 网络缓冲遮罩（RequestedTheme=Dark 确保浅色主题下转圈与文字同样清晰醒目） -->
+                    <Border x:Name="LoadingOverlay"
+                            RequestedTheme="Dark"
+                            Background="#52000000"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False">
+                        <Border x:Name="LoadingCard"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                MinWidth="184"
+                                Padding="24,18"
+                                CornerRadius="14"
+                                Background="#D916181D"
+                                BorderBrush="#2EFFFFFF"
+                                BorderThickness="1">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
+                                <ProgressRing x:Name="VideoBufferingRing"
+                                              Width="38" Height="38"
+                                              IsActive="False"
+                                              Foreground="{StaticResource BiliAccentBrush}"
+                                              HorizontalAlignment="Center" />
+                                <TextBlock x:Name="LoadingKaomoji" Text="(´･ω･`)" FontSize="17" HorizontalAlignment="Center" Foreground="{StaticResource BiliAccentTextBrush}" />
+                                <TextBlock x:Name="LoadingText" Text="正在加载视频…" FontSize="13.5" FontWeight="SemiBold" Foreground="#F5FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" />
+                                <TextBlock x:Name="LoadingSubText" Text="" FontSize="11.5" Foreground="#B8FFFFFF" HorizontalAlignment="Center" TextAlignment="Center" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
                     </Border>
 
                     <!-- 播完遮罩 -->
@@ -982,6 +1001,24 @@
                   PointerEntered="OnWebMiniPointerEntered"
                   PointerExited="OnWebMiniPointerExited"
                   Tapped="OnWebMiniOverlayTapped">
+                <!-- 网页停靠小窗原生 1:1 清晰缓冲胶囊（不随视频舞台 0.41x 缩小模糊） -->
+                <Border x:Name="MiniBufferingBadge"
+                        RequestedTheme="Dark"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Padding="12,7"
+                        CornerRadius="10"
+                        Background="#D916181D"
+                        BorderBrush="#2EFFFFFF"
+                        BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <ProgressRing x:Name="MiniBufferingRing" Width="16" Height="16" IsActive="False" Foreground="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="MiniBufferingText" Text="正在缓冲…" FontSize="12" FontWeight="SemiBold" Foreground="#F5FFFFFF" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
                 <!-- 底部常显细进度条（即使迷你控制条自动隐藏也能一眼掌握播放进度） -->
                 <Grid VerticalAlignment="Bottom" Height="3" Background="#44FFFFFF" IsHitTestVisible="False">
                     <Border x:Name="MiniProgressFill" HorizontalAlignment="Left" Width="0" Background="{StaticResource BiliAccentBrush}" />

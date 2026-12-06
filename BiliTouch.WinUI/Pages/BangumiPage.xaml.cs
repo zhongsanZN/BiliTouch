@@ -99,6 +99,24 @@ public sealed partial class BangumiPage : Page
                         IsEnabled = !string.IsNullOrWhiteSpace(e.Bvid) || (e.EpId > 0 && e.Cid > 0)
                     };
                     btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
+                    if (!string.IsNullOrWhiteSpace(e.Bvid))
+                    {
+                        var epVideo = new VideoItem
+                        {
+                            Bvid = e.Bvid,
+                            Title = $"{detail.Title} {e.DisplayTitle}",
+                            Cover = !string.IsNullOrWhiteSpace(e.Cover) ? e.Cover : detail.Cover
+                        };
+                        BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
+                            btn,
+                            () => epVideo,
+                            new BiliTouch.WinUI.Helpers.VideoCardMenuOptions
+                            {
+                                PlayLabel = "播放此集",
+                                OnPlay = _ => AppShell.OpenBvid(e.Bvid, epVideo.Title, e.Cid, e.EpId),
+                                HideBlockActions = true
+                            });
+                    }
                     buttons.Add(btn);
                 }
                 EpisodesRepeater.ItemsSource = buttons;
@@ -140,6 +158,24 @@ public sealed partial class BangumiPage : Page
                             Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style
                         };
                         btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
+                        if (!string.IsNullOrWhiteSpace(e.Bvid))
+                        {
+                            var epVideo = new VideoItem
+                            {
+                                Bvid = e.Bvid,
+                                Title = $"{detail.Title} {e.DisplayTitle}",
+                                Cover = !string.IsNullOrWhiteSpace(e.Cover) ? e.Cover : detail.Cover
+                            };
+                            BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
+                                btn,
+                                () => epVideo,
+                                new BiliTouch.WinUI.Helpers.VideoCardMenuOptions
+                                {
+                                    PlayLabel = "播放此集",
+                                    OnPlay = _ => AppShell.OpenBvid(e.Bvid, epVideo.Title, e.Cid, e.EpId),
+                                    HideBlockActions = true
+                                });
+                        }
                         secBtns.Add(btn);
                     }
                     rep.ItemsSource = secBtns;

@@ -44,6 +44,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private DispatcherTimer? _tripleHoldTimer;
     private DispatcherTimer? _favHoldTimer;
     private DispatcherTimer? _skipNoticeTimer;
+    private DispatcherTimer? _bufferingDelayTimer;
+    private string? _customLoadingText;
+    private bool _softStallBuffering;
+    private double _lastProgressPosSec = -1;
+    private long _lastProgressRenderedFrames = -1;
+    private long _progressStallStartTick;
+    private long _lastBufferingLabelRefreshTick;
 
     private VideoDetail? _detail;
     private string _activeBvid = "";
@@ -167,6 +174,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private long _replyParent;
     private bool _commentsLoaded;
     private bool _descExpanded;
+    private bool _descFoldable;
+    private bool _descUserToggled;
+    private PlayerLayoutMode? _lastNonFullscreenLayout;
     private bool _pagesExpanded = true;
     private bool _seasonExpanded = true;
     private bool _disposed;
@@ -1090,12 +1100,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         DetailStatsText.Text = $"{VideoItem.FormatCount(d.ViewCount)} 播放 · {VideoItem.FormatCount(d.DanmakuCount)} 弹幕 · {pub}";
 
         var desc = string.IsNullOrWhiteSpace(d.Desc) ? "暂无简介" : d.Desc.Trim();
-        _descExpanded = false;
+        _descFoldable = desc.Length > 100 || desc.Count(c => c == '\n') >= 4;
+        _descUserToggled = false;
         DetailDescText.TextForeground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
-        DetailDescText.TextMaxLines = 5;
+        ApplyDescExpandState(ShouldAutoExpandDescription(_mountedLayout) || ShouldAutoExpandDescription(ComputeDesiredLayout()));
         DetailDescText.RenderRichText(desc, enableTimestamps: !string.IsNullOrWhiteSpace(d.Desc));
-        BtnDescFold.Visibility = desc.Length > 100 || desc.Count(c => c == '\n') >= 4 ? Visibility.Visible : Visibility.Collapsed;
-        DescFoldLabel.Text = "⌄ 展开简介";
 
         LikeActionText.Text = d.LikeCount > 0 ? VideoItem.FormatCount(d.LikeCount) : "点赞";
         CoinActionText.Text = d.CoinCount > 0 ? VideoItem.FormatCount(d.CoinCount) : "投币";
@@ -1328,8 +1337,25 @@ public sealed partial class PlayerView : UserControl, IDisposable
             };
             row.PointerEntered += (_, _) => row.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
             row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            var suppressRelatedTap = VideoCardContextMenuHelper.Attach(
+                row,
+                () => item,
+                new VideoCardMenuOptions
+                {
+                    PlayLabel = "在当前窗口播放",
+                    OnPlay = v =>
+                    {
+                        WinUiSeamlessTransition.Capture(covHost, v.Bvid, v.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
+                        _ = PlayBvidAsync(v.Bvid, v.Title);
+                    },
+                    SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
+                    OnSecondaryOpen = _embeddedMode ? null : AppShell.OpenVideo,
+                    OnAfterBlock = _ => row.Visibility = Visibility.Collapsed,
+                    OnFeedback = msg => ShowHud(msg)
+                });
             row.Tapped += (_, _) =>
             {
+                if (WinUiHorizontalSwipe.ShouldSuppressTap || suppressRelatedTap()) return;
                 WinUiSeamlessTransition.Capture(covHost, item.Bvid, item.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
                 _ = PlayBvidAsync(item.Bvid, item.Title);
             };
@@ -1416,6 +1442,30 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     Padding = new Thickness(10, 7, 10, 7)
                 };
                 btn.Click += (_, _) => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid);
+                if (!string.IsNullOrWhiteSpace(e.Bvid))
+                {
+                    var epVideo = new VideoItem
+                    {
+                        Aid = e.Aid,
+                        Bvid = e.Bvid,
+                        Title = e.Title,
+                        Cover = !string.IsNullOrWhiteSpace(e.Cover) ? e.Cover : d.Pic,
+                        Author = d.Owner,
+                        OwnerMid = d.OwnerMid
+                    };
+                    VideoCardContextMenuHelper.Attach(
+                        btn,
+                        () => epVideo,
+                        new VideoCardMenuOptions
+                        {
+                            PlayLabel = "在当前窗口播放",
+                            OnPlay = v => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid),
+                            SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
+                            OnSecondaryOpen = _embeddedMode ? null : _ => AppShell.OpenBvid(e.Bvid, e.Title, e.Cid),
+                            HideBlockActions = true,
+                            OnFeedback = msg => ShowHud(msg)
+                        });
+                }
                 SeasonStack.Children.Add(btn);
             }
         }
@@ -1564,6 +1614,48 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         var pos = _engine.Position.TotalSeconds;
+        var nowTick = Environment.TickCount64;
+        var curState = _engine.State;
+        if (curState is PlaybackState.Opening or PlaybackState.Buffering)
+        {
+            if (LoadingOverlay.Visibility == Visibility.Visible && nowTick - _lastBufferingLabelRefreshTick >= 420)
+                RefreshBufferingOverlayLabels(forceShow: false);
+        }
+        else if (curState == PlaybackState.Playing
+            && !_seekingByDrag
+            && !_ptpVideoActive
+            && _touchSession?.Action != PlayerTouchAction.Seek)
+        {
+            var durSec = _engine.Duration.TotalSeconds;
+            var rendered = _engine.RenderedFrames;
+            var progressed = _lastProgressPosSec < 0
+                || Math.Abs(pos - _lastProgressPosSec) > 0.02
+                || (!_listenMode && rendered != _lastProgressRenderedFrames);
+            if (progressed || (durSec > 0 && pos >= durSec - 0.5))
+            {
+                _lastProgressPosSec = pos;
+                _lastProgressRenderedFrames = rendered;
+                _progressStallStartTick = 0;
+                if (_softStallBuffering)
+                {
+                    _softStallBuffering = false;
+                    HideLoadingOverlay();
+                }
+            }
+            else
+            {
+                if (_progressStallStartTick == 0)
+                    _progressStallStartTick = nowTick;
+                else if (nowTick - _progressStallStartTick >= 1000)
+                {
+                    var newlyStalled = !_softStallBuffering;
+                    _softStallBuffering = true;
+                    if (newlyStalled || nowTick - _lastBufferingLabelRefreshTick >= 420)
+                        RefreshBufferingOverlayLabels(forceShow: true);
+                }
+            }
+        }
+
         _smtc?.UpdateTimeline(_engine.Position, _engine.Duration);
 
         if (_activeSubCues.Count > 0)
@@ -1915,6 +2007,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             WebLeftPane.Visibility = Visibility.Collapsed;
             ResetVideoStageToGridCell();
             ApplyCompactControls(false);
+            SyncDescExpandForLayout(desired);
             return;
         }
 
@@ -1956,6 +2049,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
             UpdatePortraitVideoGeometry();
         }
+        SyncDescExpandForLayout(desired);
     }
 
     private void MountDetachedLayout(bool isPortrait)
@@ -2394,10 +2488,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _miniControlsVisible = true;
             UpdateMiniControlsVisibility();
             SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
+            SyncMiniBufferingVisual();
         }
         else
         {
             WebMiniOverlay.Visibility = Visibility.Collapsed;
+            SyncMiniBufferingVisual();
         }
     }
 
@@ -2488,7 +2584,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private async void OnFirstFramePresented()
     {
         if (_disposed) return;
-        HideLoadingOverlay();
+        ResetStallTracking();
+        var isBufferingNow = _engine?.State == PlaybackState.Buffering;
+        if (!isBufferingNow)
+        {
+            _customLoadingText = null;
+            HideLoadingOverlay();
+        }
         HideErrorOverlay();
         if (LoadingPosterImg.Visibility == Visibility.Visible)
         {
@@ -2497,6 +2599,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (!_disposed && LoadingPosterImg.Opacity <= 0.01)
                 LoadingPosterImg.Visibility = Visibility.Collapsed;
         }
+        if (!_disposed && _engine?.State == PlaybackState.Buffering)
+            RefreshBufferingOverlayLabels(forceShow: true);
     }
 
     public void RefreshScaleMetrics()
@@ -3028,16 +3132,44 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStateChanged(PlaybackState state)
     {
         var playing = state == PlaybackState.Playing;
-        PlayPauseIcon.IsPause = playing;
+        var showPause = PlaybackStateResolver.ShouldShowPauseIcon(state, _engine?.IsPausedByUser ?? false);
+        PlayPauseIcon.IsPause = showPause;
         PlayPauseIcon.Refresh();
-        MiniPlayPauseIcon.IsPause = playing;
+        MiniPlayPauseIcon.IsPause = showPause;
         MiniPlayPauseIcon.Refresh();
         UpdateMiniControlsVisibility();
 
-        if (state is PlaybackState.Opening or PlaybackState.Buffering)
-            ShowLoadingOverlay("正在缓冲…");
+        if (state == PlaybackState.Opening)
+        {
+            _bufferingDelayTimer?.Stop();
+            _softStallBuffering = false;
+            ResetStallTracking();
+            ShowLoadingOverlay(_customLoadingText ?? "正在加载视频…", isMidPlaybackBuffering: false);
+        }
+        else if (state == PlaybackState.Buffering)
+        {
+            _softStallBuffering = false;
+            ResetStallTracking();
+            // paused-for-cache 或遮罩本已可见时立即显示缓冲转圈与文字；
+            // 短暂 seek / core-idle 延迟 160ms 显示，避免已缓存片段快进时闪屏，同时不错过任何真实网络卡顿
+            if (_engine?.IsPausedForCache == true || LoadingOverlay.Visibility == Visibility.Visible)
+            {
+                _bufferingDelayTimer?.Stop();
+                RefreshBufferingOverlayLabels(forceShow: true);
+            }
+            else
+            {
+                ScheduleDelayedBufferingOverlay();
+            }
+        }
         else
+        {
+            _bufferingDelayTimer?.Stop();
+            _softStallBuffering = false;
+            _customLoadingText = null;
+            ResetStallTracking();
             HideLoadingOverlay();
+        }
 
         if (playing)
         {
@@ -3056,22 +3188,90 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _smtc?.UpdateTimeline(_engine.Position, _engine.Duration, force: true);
     }
 
-    private void ShowLoadingOverlay(string text)
+    private void ScheduleDelayedBufferingOverlay()
     {
-        // 首帧封面承接期间绝不用 #CC000000 重黑遮罩盖住封面（消除一镜到底落位瞬间的暗闪），仅叠加轻盈半透明提示
+        if (_bufferingDelayTimer == null)
+        {
+            _bufferingDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+            _bufferingDelayTimer.Tick += (_, _) =>
+            {
+                _bufferingDelayTimer.Stop();
+                if (!_disposed && _engine?.State == PlaybackState.Buffering)
+                    RefreshBufferingOverlayLabels(forceShow: true);
+            };
+        }
+        _bufferingDelayTimer.Stop();
+        _bufferingDelayTimer.Start();
+    }
+
+    private void ResetStallTracking()
+    {
+        _lastProgressPosSec = _engine?.Position.TotalSeconds ?? -1;
+        _lastProgressRenderedFrames = _engine?.RenderedFrames ?? -1;
+        _progressStallStartTick = 0;
+    }
+
+    private void RefreshBufferingOverlayLabels(bool forceShow)
+    {
+        if (_disposed || _engine == null || !_engine.IsInitialized) return;
+        var st = _softStallBuffering ? PlaybackState.Buffering : _engine.State;
+        if (st is not (PlaybackState.Opening or PlaybackState.Buffering)) return;
+
+        var snap = _engine.GetBufferingSnapshot();
+        var isMidBuffering = st == PlaybackState.Buffering && string.IsNullOrEmpty(_customLoadingText);
+        var (primary, secondary) = PlaybackStateResolver.FormatBufferingLabels(
+            st,
+            snap.BufferingPercent,
+            snap.CacheSpeedBytesPerSec,
+            snap.IsSeeking,
+            isLive: false,
+            customPrimary: st == PlaybackState.Opening ? _customLoadingText : null);
+        _lastBufferingLabelRefreshTick = Environment.TickCount64;
+
+        if (forceShow || LoadingOverlay.Visibility == Visibility.Visible)
+        {
+            ShowLoadingOverlay(primary, isMidPlaybackBuffering: isMidBuffering, subText: secondary, preserveCustomText: true);
+        }
+    }
+
+    private void ShowLoadingOverlay(string text, bool isMidPlaybackBuffering = false, string? subText = null, bool preserveCustomText = false)
+    {
+        if (!preserveCustomText)
+            _customLoadingText = isMidPlaybackBuffering ? null : text;
+
+        // 首帧封面承接期间绝不用重黑遮罩盖住封面（消除一镜到底落位瞬间的暗闪）；
+        // 播放中途网络缓冲采用轻柔压暗 + 居中清晰磨砂胶囊，既看清画面又明确提示正在缓冲。
         var posterHolding = LoadingPosterImg.Visibility == Visibility.Visible && LoadingPosterImg.Opacity > 0.1;
-        LoadingOverlay.Background = new SolidColorBrush(posterHolding
-            ? Color.FromArgb(0x28, 0, 0, 0)
-            : Color.FromArgb(0xB8, 0, 0, 0));
+        var alpha = posterHolding ? (byte)0x24 : (isMidPlaybackBuffering ? (byte)0x52 : (byte)0x8A);
+        LoadingOverlay.Background = new SolidColorBrush(Color.FromArgb(alpha, 0, 0, 0));
+        LoadingKaomoji.Visibility = isMidPlaybackBuffering ? Visibility.Collapsed : Visibility.Visible;
         LoadingText.Text = text;
+        var hasSub = !string.IsNullOrWhiteSpace(subText);
+        LoadingSubText.Text = hasSub ? subText! : "";
+        LoadingSubText.Visibility = hasSub ? Visibility.Visible : Visibility.Collapsed;
+        MiniBufferingText.Text = text;
         VideoBufferingRing.IsActive = true;
         LoadingOverlay.Visibility = Visibility.Visible;
+        SyncMiniBufferingVisual();
     }
 
     private void HideLoadingOverlay()
     {
         VideoBufferingRing.IsActive = false;
         LoadingOverlay.Visibility = Visibility.Collapsed;
+        LoadingSubText.Visibility = Visibility.Collapsed;
+        SyncMiniBufferingVisual();
+    }
+
+    private void SyncMiniBufferingVisual()
+    {
+        var active = LoadingOverlay.Visibility == Visibility.Visible;
+        var miniVisible = WebMiniOverlay.Visibility == Visibility.Visible && _webDocked;
+        var showMini = active && miniVisible;
+        MiniBufferingBadge.Visibility = showMini ? Visibility.Visible : Visibility.Collapsed;
+        MiniBufferingRing.IsActive = showMini;
+        // 停靠小窗时由原生 1:1 MiniBufferingBadge 承接缓冲提示，隐藏被 0.41x 缩小的 LoadingCard 避免重影
+        LoadingCard.Visibility = showMini ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OnErrorOccurred(string msg)
@@ -4868,11 +5068,39 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_detail != null && _detail.OwnerMid > 0) AppShell.OpenUserSpace(_detail.OwnerMid, _detail.Owner);
     }
 
+    private static bool ShouldAutoExpandDescription(PlayerLayoutMode mode) =>
+        mode == PlayerLayoutMode.Web
+        || (mode == PlayerLayoutMode.Portrait && CoreSvc.Settings.UseWebPlayerLayout);
+
+    private void ApplyDescExpandState(bool expanded)
+    {
+        _descExpanded = expanded;
+        DetailDescText.TextMaxLines = _descExpanded ? 0 : 5;
+        BtnDescFold.Visibility = _descFoldable ? Visibility.Visible : Visibility.Collapsed;
+        DescFoldLabel.Text = _descExpanded ? "⌃ 收起简介" : "⌄ 展开简介";
+    }
+
+    private void SyncDescExpandForLayout(PlayerLayoutMode desired)
+    {
+        var prev = _lastNonFullscreenLayout;
+        _lastNonFullscreenLayout = desired;
+        var autoExpand = ShouldAutoExpandDescription(desired);
+        var prevAutoExpand = prev.HasValue && ShouldAutoExpandDescription(prev.Value);
+        if (prev.HasValue && prevAutoExpand != autoExpand)
+        {
+            _descUserToggled = false;
+            ApplyDescExpandState(autoExpand);
+        }
+        else if (!_descUserToggled && _descExpanded != autoExpand)
+        {
+            ApplyDescExpandState(autoExpand);
+        }
+    }
+
     private void OnToggleDescExpand(object sender, RoutedEventArgs e)
     {
-        _descExpanded = !_descExpanded;
-        DetailDescText.TextMaxLines = _descExpanded ? 0 : 5;
-        DescFoldLabel.Text = _descExpanded ? "⌃ 收起简介" : "⌄ 展开简介";
+        _descUserToggled = true;
+        ApplyDescExpandState(!_descExpanded);
     }
 
     private void OnTogglePagesClick(object sender, RoutedEventArgs e)
@@ -5412,7 +5640,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         var menu = new MenuFlyout();
 
-        var isPlaying = _engine?.State == PlaybackState.Playing;
+        var isPlaying = _engine != null && PlaybackStateResolver.ShouldShowPauseIcon(_engine.State, _engine.IsPausedByUser);
         var playItem = new MenuFlyoutItem { Text = isPlaying ? "暂停播放 (Space / Enter)" : "继续播放 (Space / Enter)" };
         playItem.Click += (_, _) => _engine?.TogglePlayPause();
         menu.Items.Add(playItem);
@@ -6357,6 +6585,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();
         _skipNoticeTimer?.Stop();
+        _bufferingDelayTimer?.Stop();
 
         ++_playbackSessionGen;
         ++_streamGen;
@@ -6487,6 +6716,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();
         _skipNoticeTimer?.Stop();
+        _bufferingDelayTimer?.Stop();
         DetachAndDisposeEngine(background: backgroundEngine);
         _smtc?.Dispose();
         _smtc = null;

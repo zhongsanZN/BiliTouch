@@ -9,8 +9,6 @@
                 Margin="8,10"
                 Background="Transparent"
                 Tapped="OnCardTapped"
-                RightTapped="OnRightTapped"
-                Holding="OnCardHolding"
                 PointerPressed="OnCardPointerPressed"
                 PointerReleased="OnCardPointerReleased"
                 PointerCanceled="OnCardPointerReleased"

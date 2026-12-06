@@ -666,6 +666,24 @@ public sealed partial class MessagesPage : Page
                 cardPanel.Children.Add(actionsWrap);
             }
 
+            if (!string.IsNullOrWhiteSpace(m.Bvid))
+            {
+                var msgVideo = new VideoItem
+                {
+                    Bvid = m.Bvid,
+                    Title = m.Title ?? "",
+                    Cover = m.CoverUrl ?? ""
+                };
+                VideoCardContextMenuHelper.Attach(
+                    cardPanel,
+                    () => msgVideo,
+                    new VideoCardMenuOptions
+                    {
+                        PlayLabel = "播放视频",
+                        OnPlay = _ => OpenMsgTarget(m)
+                    });
+            }
+
             contentStack.Children.Add(cardPanel);
         }
         else

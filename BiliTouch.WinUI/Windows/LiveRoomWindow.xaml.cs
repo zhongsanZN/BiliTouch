@@ -816,6 +816,13 @@ public sealed partial class LiveRoomWindow : Window
         if (_disposed || _auditMode || _engine == null) return;
         var stats = _engine.GetStats();
         var action = _streamWatchdog.Tick(_engine.State, stats.RenderedFrames, _isPaused, _liveStatus != 0, _autoReconnectPending);
+        if (_engine.State == PlaybackState.Buffering && !_autoReconnectPending && PlaybackStateOverlay.Visibility == Visibility.Visible)
+        {
+            var snap = _engine.GetBufferingSnapshot();
+            var (primary, secondary) = PlaybackStateResolver.FormatBufferingLabels(
+                PlaybackState.Buffering, snap.BufferingPercent, snap.CacheSpeedBytesPerSec, snap.IsSeeking, isLive: true);
+            ShowPlaybackState(primary, showRetry: false, subText: secondary, isMidBuffering: true);
+        }
         switch (action)
         {
             case LiveWatchdogAction.RecoveredStable:
@@ -873,13 +880,18 @@ public sealed partial class LiveRoomWindow : Window
     {
         if (_disposed) return;
         var playing = st == PlaybackState.Playing;
-        PlayPauseIcon.IsPause = playing || (!_isPaused && (st is PlaybackState.Opening or PlaybackState.Buffering || _autoReconnectPending));
+        PlayPauseIcon.IsPause = PlaybackStateResolver.ShouldShowPauseIcon(st, _isPaused, _autoReconnectPending);
         PlayPauseIcon.Refresh();
 
         if (st is PlaybackState.Opening or PlaybackState.Buffering)
         {
             if (!_autoReconnectPending)
-                ShowPlaybackState("正在缓冲直播画面…", showRetry: false);
+            {
+                var snap = _engine?.GetBufferingSnapshot() ?? default;
+                var (primary, secondary) = PlaybackStateResolver.FormatBufferingLabels(
+                    st, snap.BufferingPercent, snap.CacheSpeedBytesPerSec, snap.IsSeeking, isLive: true);
+                ShowPlaybackState(primary, showRetry: false, subText: secondary, isMidBuffering: st == PlaybackState.Buffering);
+            }
         }
         else if (playing)
         {
@@ -905,9 +917,14 @@ public sealed partial class LiveRoomWindow : Window
         _smtc?.UpdatePlaybackState(st);
     }
 
-    private void ShowPlaybackState(string text, bool showRetry, bool showSpinner = false)
+    private void ShowPlaybackState(string text, bool showRetry, bool showSpinner = false, string? subText = null, bool isMidBuffering = false)
     {
+        PlaybackStateOverlay.Background = new SolidColorBrush(Color.FromArgb(isMidBuffering ? (byte)0x52 : (byte)0x9C, 0, 0, 0));
+        PlaybackStateOverlay.IsHitTestVisible = showRetry;
         PlaybackStateText.Text = text;
+        var hasSub = !string.IsNullOrWhiteSpace(subText);
+        PlaybackStateSubText.Text = hasSub ? subText! : "";
+        PlaybackStateSubText.Visibility = hasSub ? Visibility.Visible : Visibility.Collapsed;
         var spin = showSpinner || !showRetry;
         LoadingRing.IsActive = spin;
         LoadingRing.Visibility = spin ? Visibility.Visible : Visibility.Collapsed;
@@ -919,6 +936,7 @@ public sealed partial class LiveRoomWindow : Window
     private void HidePlaybackState()
     {
         LoadingRing.IsActive = false;
+        PlaybackStateSubText.Visibility = Visibility.Collapsed;
         PlaybackStateOverlay.Visibility = Visibility.Collapsed;
     }
 
