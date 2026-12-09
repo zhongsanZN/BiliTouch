@@ -29,6 +29,110 @@ internal static class V045FeedbackFixesTests
         TestPlaybackStateResolverAndBufferingUi(check);
         TestHappyEyeballsAndVirtualAdapterDetection(check);
         TestWinUiScrollViewerDirectChildMaxWidthGuard(check);
+        TestDynamicArticleCardVisibility(check);
+    }
+
+    private static void TestDynamicArticleCardVisibility(Action<bool, string> check)
+    {
+        // 1. 现代普通 Opus 图文动态（DYNAMIC_TYPE_DRAW + major.opus 带 /opus/{id}，无 cv 号）：绝不能显示空白专栏卡
+        using var opusDrawDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "id_str": "1140000000000000001",
+          "type": "DYNAMIC_TYPE_DRAW",
+          "basic": { "comment_type": 11, "comment_id_str": "300001" },
+          "modules": {
+            "module_author": { "mid": 1001, "name": "UPTuber", "pub_time": "53分钟前" },
+            "module_dynamic": {
+              "major": {
+                "type": "MAJOR_TYPE_OPUS",
+                "opus": {
+                  "jump_url": "//www.bilibili.com/opus/1140000000000000001",
+                  "title": "",
+                  "summary": { "text": "怎么还小号刷到我自己了" },
+                  "pics": [{ "url": "https://i0.hdslb.com/bfs/new_dyn/demo.jpg", "width": 800, "height": 1200 }]
+                }
+              }
+            }
+          }
+        }
+        """);
+        var opusDraw = DynamicParser.Parse(opusDrawDoc.RootElement);
+        check(opusDraw != null && opusDraw.Kind == BiliTouch.Models.DynamicKind.ImageText
+              && opusDraw.OpusId == "1140000000000000001" && !opusDraw.ShouldShowArticleCard,
+            "Modern MAJOR_TYPE_OPUS image dynamic with OpusId does NOT show blank article card");
+
+        // 2. B 站把部分普通图文标成 DYNAMIC_TYPE_ARTICLE + MAJOR_TYPE_OPUS + comment_type=11（无 cv）：纠偏为 ImageText 且不显示专栏卡
+        using var mislabeledDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "id_str": "1140000000000000002",
+          "type": "DYNAMIC_TYPE_ARTICLE",
+          "basic": { "comment_type": 11, "comment_id_str": "300002" },
+          "modules": {
+            "module_author": { "mid": 1002, "name": "TestUp", "pub_time": "10分钟前" },
+            "module_dynamic": {
+              "major": {
+                "type": "MAJOR_TYPE_OPUS",
+                "opus": {
+                  "jump_url": "//www.bilibili.com/opus/1140000000000000002",
+                  "summary": { "text": "日常配图" },
+                  "pics": [{ "url": "https://i0.hdslb.com/bfs/new_dyn/demo2.jpg", "width": 800, "height": 600 }]
+                }
+              }
+            }
+          }
+        }
+        """);
+        var mislabeled = DynamicParser.Parse(mislabeledDoc.RootElement);
+        check(mislabeled != null && mislabeled.Kind == BiliTouch.Models.DynamicKind.ImageText && !mislabeled.ShouldShowArticleCard,
+            "Mislabeled DYNAMIC_TYPE_ARTICLE Opus image dynamic normalized to ImageText without article card");
+
+        // 3. 真正的专栏文章（major.article + cv 号）：正常展示专栏卡
+        using var realArticleDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "id_str": "1140000000000000003",
+          "type": "DYNAMIC_TYPE_ARTICLE",
+          "basic": { "comment_type": 12, "comment_id_str": "987654" },
+          "modules": {
+            "module_author": { "mid": 1003, "name": "Author", "pub_action": "投稿了文章" },
+            "module_dynamic": {
+              "major": {
+                "type": "MAJOR_TYPE_ARTICLE",
+                "article": { "id": 987654, "title": "深度长文标题", "desc": "摘要", "covers": ["https://i0.hdslb.com/bfs/article/c.jpg"] }
+              }
+            }
+          }
+        }
+        """);
+        var realArticle = DynamicParser.Parse(realArticleDoc.RootElement);
+        check(realArticle != null && realArticle.Kind == BiliTouch.Models.DynamicKind.Article
+              && realArticle.ArticleId == "987654" && realArticle.ShouldShowArticleCard,
+            "Genuine MAJOR_TYPE_ARTICLE dynamic shows article card");
+
+        // 4. 真正的 Opus 专栏（comment_type=12 / /read/cv...）：正常展示专栏卡
+        using var opusArticleDoc = System.Text.Json.JsonDocument.Parse("""
+        {
+          "id_str": "1140000000000000004",
+          "type": "DYNAMIC_TYPE_ARTICLE",
+          "basic": { "comment_type": 12, "comment_id_str": "888888" },
+          "modules": {
+            "module_author": { "mid": 1004, "name": "Author2", "pub_action": "投稿了专栏" },
+            "module_dynamic": {
+              "major": {
+                "type": "MAJOR_TYPE_OPUS",
+                "opus": {
+                  "jump_url": "//www.bilibili.com/opus/1140000000000000004",
+                  "title": "Opus 专栏文章",
+                  "summary": { "text": "专栏正文摘要" },
+                  "pics": [{ "url": "https://i0.hdslb.com/bfs/article/o.jpg", "width": 1200, "height": 675 }]
+                }
+              }
+            }
+          }
+        }
+        """);
+        var opusArticle = DynamicParser.Parse(opusArticleDoc.RootElement);
+        check(opusArticle != null && opusArticle.Kind == BiliTouch.Models.DynamicKind.Article && opusArticle.ShouldShowArticleCard,
+            "Genuine Opus article (comment_type=12) shows article card");
     }
 
     private static void TestWinUiScrollViewerDirectChildMaxWidthGuard(Action<bool, string> check)

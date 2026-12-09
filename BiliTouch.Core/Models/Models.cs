@@ -2555,6 +2555,19 @@ public class DynamicItem : System.ComponentModel.INotifyPropertyChanged
         || Kind is DynamicKind.Video or DynamicKind.Article or DynamicKind.Live;
 
     /// <summary>
+    /// 是否应展示独立的「专栏文章」卡片。
+    /// B 站现代普通图文/纯文字动态（MAJOR_TYPE_OPUS）同样携带 OpusId（/opus/{id}），
+    /// 不能仅凭 OpusId 非空就展示专栏卡，否则所有普通图文动态下方都会多出一块空白「专栏文章」框。
+    /// </summary>
+    public bool ShouldShowArticleCard =>
+        (Kind == DynamicKind.Article || !string.IsNullOrWhiteSpace(ArticleId))
+        && (!string.IsNullOrWhiteSpace(ArticleTitle)
+            || !string.IsNullOrWhiteSpace(ContentTitle)
+            || !string.IsNullOrWhiteSpace(ArticleCover)
+            || !string.IsNullOrWhiteSpace(ArticleId)
+            || !string.IsNullOrWhiteSpace(OpusId));
+
+    /// <summary>
     /// 这条动态带投票。
     /// ★ 判据是**有没有 vote 节点**, 不是"有没有选项":
     ///   实测卡片节点压根不带 options, 选项要额外查 /x/vote/vote_info。

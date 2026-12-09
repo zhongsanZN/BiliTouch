@@ -130,8 +130,13 @@ public sealed partial class DynamicCardControl : UserControl
         WinUiImageCache.SetDecodeWidth(AvatarImg, 120);
         WinUiImageCache.SetUrl(AvatarImg, item.AuthorFace);
 
+        var showArticle = item.ShouldShowArticleCard;
+        var articleTitle = !string.IsNullOrWhiteSpace(item.ArticleTitle) ? item.ArticleTitle : item.ContentTitle;
+        var hideDupContentTitle = showArticle && !string.IsNullOrWhiteSpace(item.ContentTitle) &&
+                                  string.Equals(item.ContentTitle, articleTitle, StringComparison.Ordinal);
+
         ContentTitleText.Text = item.ContentTitle;
-        ContentTitleText.Visibility = item.HasContentTitle ? Visibility.Visible : Visibility.Collapsed;
+        ContentTitleText.Visibility = item.HasContentTitle && !hideDupContentTitle ? Visibility.Visible : Visibility.Collapsed;
 
         var body = string.IsNullOrWhiteSpace(item.Text)
             ? string.Concat(item.RichNodes.Select(n => n.Text))
@@ -157,11 +162,12 @@ public sealed partial class DynamicCardControl : UserControl
             VideoCardPanel.Visibility = Visibility.Collapsed;
         }
 
-        // 九宫格图片（单图按原图纵横比保真，多图整齐九宫格）
+        // 九宫格图片（单图按原图纵横比保真，多图整齐九宫格；纯专栏单封面已由专栏卡展示时不重复渲染）
+        var suppressSingleArticleCoverPic = showArticle && item.Pictures.Count <= 1 && !string.IsNullOrWhiteSpace(item.ArticleCover);
         PicturesPanel.Children.Clear();
         PicturesPanel.RowDefinitions.Clear();
         PicturesPanel.ColumnDefinitions.Clear();
-        if (item.Pictures.Count > 0)
+        if (item.Pictures.Count > 0 && !suppressSingleArticleCoverPic)
         {
             PicturesPanel.Visibility = Visibility.Visible;
             var urls = item.Pictures.Select(p => p.Url).ToList();
@@ -232,12 +238,12 @@ public sealed partial class DynamicCardControl : UserControl
             PicturesPanel.Visibility = Visibility.Collapsed;
         }
 
-        // 专栏
-        if (item.Kind == DynamicKind.Article || !string.IsNullOrWhiteSpace(item.ArticleId) || !string.IsNullOrWhiteSpace(item.OpusId))
+        // 专栏（仅真专栏 / 含 cv 号动态展示；现代普通 Opus 图文动态带 OpusId 但不是专栏，绝不能画空白专栏框）
+        if (showArticle)
         {
             ArticlePanel.Visibility = Visibility.Visible;
-            ArticleTitleText.Text = !string.IsNullOrWhiteSpace(item.ArticleTitle) ? item.ArticleTitle : item.ContentTitle;
-            if (!string.IsNullOrWhiteSpace(item.ArticleCover))
+            ArticleTitleText.Text = !string.IsNullOrWhiteSpace(articleTitle) ? articleTitle : "查看专栏全文";
+            if (!string.IsNullOrWhiteSpace(item.ArticleCover) && PicturesPanel.Visibility != Visibility.Visible)
             {
                 ArticleCoverWrap.Visibility = Visibility.Visible;
                 WinUiImageCache.SetDecodeWidth(ArticleCoverImg, 520);
@@ -291,11 +297,13 @@ public sealed partial class DynamicCardControl : UserControl
                 }
                 else ForwardVideoPanel.Visibility = Visibility.Collapsed;
 
-                // 原动态图片九宫格
+                // 原动态图片九宫格（纯专栏单封面由原动态专栏卡展示时不重复渲染）
+                var showOrigArticle = orig.ShouldShowArticleCard;
+                var suppressOrigSingleCoverPic = showOrigArticle && orig.Pictures.Count <= 1 && !string.IsNullOrWhiteSpace(orig.ArticleCover);
                 ForwardPicturesPanel.Children.Clear();
                 ForwardPicturesPanel.ColumnDefinitions.Clear();
                 ForwardPicturesPanel.RowDefinitions.Clear();
-                if (orig.Pictures.Count > 0)
+                if (orig.Pictures.Count > 0 && !suppressOrigSingleCoverPic)
                 {
                     ForwardPicturesPanel.Visibility = Visibility.Visible;
                     var fUrls = orig.Pictures.Select(p => p.Url).ToList();
@@ -344,12 +352,13 @@ public sealed partial class DynamicCardControl : UserControl
                     ForwardPicturesPanel.Visibility = Visibility.Collapsed;
                 }
 
-                // 原动态专栏卡
-                if (orig.Kind == DynamicKind.Article || !string.IsNullOrWhiteSpace(orig.ArticleId) || !string.IsNullOrWhiteSpace(orig.OpusId))
+                // 原动态专栏卡（同样不因普通 Opus 图文带 OpusId 而误显空白专栏框）
+                if (showOrigArticle)
                 {
                     ForwardArticlePanel.Visibility = Visibility.Visible;
-                    ForwardArticleTitle.Text = !string.IsNullOrWhiteSpace(orig.ArticleTitle) ? orig.ArticleTitle : orig.ContentTitle;
-                    if (!string.IsNullOrWhiteSpace(orig.ArticleCover))
+                    var origArtTitle = !string.IsNullOrWhiteSpace(orig.ArticleTitle) ? orig.ArticleTitle : orig.ContentTitle;
+                    ForwardArticleTitle.Text = !string.IsNullOrWhiteSpace(origArtTitle) ? origArtTitle : "查看专栏全文";
+                    if (!string.IsNullOrWhiteSpace(orig.ArticleCover) && ForwardPicturesPanel.Visibility != Visibility.Visible)
                     {
                         ForwardArticleCoverWrap.Visibility = Visibility.Visible;
                         WinUiImageCache.SetDecodeWidth(ForwardArticleCover, 440);
