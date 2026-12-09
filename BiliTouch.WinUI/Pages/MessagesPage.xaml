@@ -150,13 +150,17 @@
 
                 <!-- 频道 1：回复与@（合并 reply + at 按时间倒序） -->
                 <Grid x:Name="ReplyPane" Visibility="Collapsed" Margin="24,8,24,20">
-                    <ScrollViewer x:Name="ReplyScroll" VerticalScrollBarVisibility="Auto">
-                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
-                            <StackPanel x:Name="ReplyList" Spacing="12" />
-                            <Button x:Name="ReplyMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
-                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
-                                    Click="OnLoadMoreReplyClick" />
-                        </StackPanel>
+                    <ScrollViewer x:Name="ReplyScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                        <!-- 外层无 MaxWidth Grid 规避 WinUI 3 ScrollContentPresenter 用 DesiredWidth 计算居中偏移导致的右移裁切 -->
+                        <Grid>
+                            <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                                <StackPanel x:Name="ReplyList" Spacing="12" />
+                                <Button x:Name="ReplyMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                        HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                        Click="OnLoadMoreReplyClick" />
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                     <ProgressRing x:Name="ReplyLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   IsActive="False" Visibility="Collapsed" />
@@ -166,13 +170,16 @@
 
                 <!-- 频道 2：收到的喜欢 -->
                 <Grid x:Name="LikePane" Visibility="Collapsed" Margin="24,8,24,20">
-                    <ScrollViewer x:Name="LikeScroll" VerticalScrollBarVisibility="Auto">
-                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
-                            <StackPanel x:Name="LikeList" Spacing="12" />
-                            <Button x:Name="LikeMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
-                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
-                                    Click="OnLoadMoreLikeClick" />
-                        </StackPanel>
+                    <ScrollViewer x:Name="LikeScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                        <Grid>
+                            <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                                <StackPanel x:Name="LikeList" Spacing="12" />
+                                <Button x:Name="LikeMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                        HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                        Click="OnLoadMoreLikeClick" />
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                     <ProgressRing x:Name="LikeLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   IsActive="False" Visibility="Collapsed" />
@@ -182,13 +189,16 @@
 
                 <!-- 频道 3：新增粉丝 -->
                 <Grid x:Name="FansPane" Visibility="Collapsed" Margin="24,8,24,20">
-                    <ScrollViewer x:Name="FansScroll" VerticalScrollBarVisibility="Auto">
-                        <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
-                            <StackPanel x:Name="FansList" Spacing="12" />
-                            <Button x:Name="FansMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
-                                    HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
-                                    Click="OnLoadMoreFansClick" />
-                        </StackPanel>
+                    <ScrollViewer x:Name="FansScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                        <Grid>
+                            <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
+                                <StackPanel x:Name="FansList" Spacing="12" />
+                                <Button x:Name="FansMoreBtn" Content="加载更多" Style="{StaticResource BiliSubtleButtonStyle}"
+                                        HorizontalAlignment="Center" Margin="0,12,0,24" Visibility="Collapsed"
+                                        Click="OnLoadMoreFansClick" />
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                     <ProgressRing x:Name="FansLoading" Width="28" Height="28" HorizontalAlignment="Center" VerticalAlignment="Center"
                                   IsActive="False" Visibility="Collapsed" />

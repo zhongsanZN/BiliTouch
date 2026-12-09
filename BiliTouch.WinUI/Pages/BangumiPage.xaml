@@ -6,8 +6,13 @@
     xmlns:controls="using:BiliTouch.WinUI.Controls"
     Background="Transparent">
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Padding="28,8,28,80" Spacing="18" MaxWidth="1040" HorizontalAlignment="Left">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="1040" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Padding="28,8,28,80" Spacing="18">
             <ProgressRing x:Name="LoadingRing" Width="32" Height="32" HorizontalAlignment="Center" IsActive="True" />
 
             <!-- 头部海报与简介 -->
@@ -70,6 +75,7 @@
 
             <!-- 预告 / PV / 花絮分区 -->
             <StackPanel x:Name="ExtraSectionsPanel" Visibility="Collapsed" Spacing="14" />
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

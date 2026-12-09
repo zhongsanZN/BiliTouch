@@ -32,7 +32,8 @@ public static class WinUiImageCache
         var c = new HttpClient(new SocketsHttpHandler
         {
             MaxConnectionsPerServer = 12,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectCallback = NetworkSocketHelper.ConnectAsync
         }) { Timeout = TimeSpan.FromSeconds(15) };
         c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", HttpDefaults.UserAgent);
         c.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.bilibili.com/");

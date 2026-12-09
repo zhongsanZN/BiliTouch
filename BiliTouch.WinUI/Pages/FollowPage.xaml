@@ -156,47 +156,31 @@
             <!-- 右侧双视图宿主：综合动态 (Pane 0) + 仅视频 (Pane 1)，支持 120Hz 触控横滑并排预览与下拉刷新 -->
             <Grid x:Name="FeedHost" Grid.Row="1" Grid.Column="1">
                 <!-- Pane 0: 综合动态 -->
-                <ScrollViewer x:Name="AllDynamicScroller" VerticalScrollBarVisibility="Auto" ViewChanged="OnAllScrollChanged">
-                    <StackPanel MaxWidth="860" HorizontalAlignment="Left" Padding="20,6,28,96" Spacing="10">
-                        <!-- 关注主播实时开播看板（1:1 复刻 v0.3 FollowPage 正在直播栏） -->
-                        <Border x:Name="FollowingLiveCard" Visibility="Collapsed" Padding="14,10" CornerRadius="12"
-                                Background="{StaticResource BiliCardBackgroundBrush}"
-                                BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
-                            <StackPanel Spacing="8">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Border CornerRadius="4" Padding="6,1" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center">
-                                        <TextBlock Text="LIVE" FontSize="10" FontWeight="Bold" Foreground="White" />
-                                    </Border>
-                                    <TextBlock x:Name="FollowingLiveHeader" Text="正在直播" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center" />
+                <ScrollViewer x:Name="AllDynamicScroller" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" ViewChanged="OnAllScrollChanged">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MaxWidth="860" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Padding="20,6,28,96" Spacing="10">
+                            <!-- 关注主播实时开播看板（1:1 复刻 v0.3 FollowPage 正在直播栏） -->
+                            <Border x:Name="FollowingLiveCard" Visibility="Collapsed" Padding="14,10" CornerRadius="12"
+                                    Background="{StaticResource BiliCardBackgroundBrush}"
+                                    BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                                <StackPanel Spacing="8">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Border CornerRadius="4" Padding="6,1" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center">
+                                            <TextBlock Text="LIVE" FontSize="10" FontWeight="Bold" Foreground="White" />
+                                        </Border>
+                                        <TextBlock x:Name="FollowingLiveHeader" Text="正在直播" FontSize="13.5" FontWeight="Bold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                        <StackPanel x:Name="FollowingLiveItems" Orientation="Horizontal" Spacing="10" />
+                                    </ScrollViewer>
                                 </StackPanel>
-                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                                    <StackPanel x:Name="FollowingLiveItems" Orientation="Horizontal" Spacing="10" />
-                                </ScrollViewer>
-                            </StackPanel>
-                        </Border>
+                            </Border>
 
-                        <ItemsRepeater x:Name="AllDynamicRepeater">
-                            <ItemsRepeater.Layout>
-                                <StackLayout Orientation="Vertical" />
-                            </ItemsRepeater.Layout>
-                            <ItemsRepeater.ItemTemplate>
-                                <DataTemplate>
-                                    <controls:DynamicCardControl />
-                                </DataTemplate>
-                            </ItemsRepeater.ItemTemplate>
-                        </ItemsRepeater>
-
-                        <ProgressRing x:Name="AllLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" Margin="0,16" IsActive="False" />
-                        <TextBlock x:Name="AllEmptyText" HorizontalAlignment="Center" Margin="0,24" FontSize="13.5"
-                                   Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
-                    </StackPanel>
-                </ScrollViewer>
-
-                <!-- Pane 1: 仅视频（支持单列动态卡 / 多列视频卡片墙自由切换） -->
-                <Grid x:Name="VideoFeedPane" Visibility="Collapsed">
-                    <ScrollViewer x:Name="VideoDynamicScroller" VerticalScrollBarVisibility="Auto" ViewChanged="OnVideoScrollChanged">
-                        <StackPanel MaxWidth="860" HorizontalAlignment="Left" Padding="20,6,28,96">
-                            <ItemsRepeater x:Name="VideoDynamicRepeater">
+                            <ItemsRepeater x:Name="AllDynamicRepeater">
                                 <ItemsRepeater.Layout>
                                     <StackLayout Orientation="Vertical" />
                                 </ItemsRepeater.Layout>
@@ -207,10 +191,38 @@
                                 </ItemsRepeater.ItemTemplate>
                             </ItemsRepeater>
 
-                            <ProgressRing x:Name="VideoLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" Margin="0,16" IsActive="False" />
-                            <TextBlock x:Name="VideoEmptyText" HorizontalAlignment="Center" Margin="0,24" FontSize="13.5"
+                            <ProgressRing x:Name="AllLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" Margin="0,16" IsActive="False" />
+                            <TextBlock x:Name="AllEmptyText" HorizontalAlignment="Center" Margin="0,24" FontSize="13.5"
                                        Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
                         </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+
+                <!-- Pane 1: 仅视频（支持单列动态卡 / 多列视频卡片墙自由切换） -->
+                <Grid x:Name="VideoFeedPane" Visibility="Collapsed">
+                    <ScrollViewer x:Name="VideoDynamicScroller" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" ViewChanged="OnVideoScrollChanged">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MaxWidth="860" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Padding="20,6,28,96">
+                                <ItemsRepeater x:Name="VideoDynamicRepeater">
+                                    <ItemsRepeater.Layout>
+                                        <StackLayout Orientation="Vertical" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate>
+                                            <controls:DynamicCardControl />
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+
+                                <ProgressRing x:Name="VideoLoadingRing" Width="28" Height="28" HorizontalAlignment="Center" Margin="0,16" IsActive="False" />
+                                <TextBlock x:Name="VideoEmptyText" HorizontalAlignment="Center" Margin="0,24" FontSize="13.5"
+                                           Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
 
                     <controls:VideoWallControl x:Name="FollowVideoWall" Visibility="Collapsed" />

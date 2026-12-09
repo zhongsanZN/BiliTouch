@@ -51,7 +51,8 @@ public sealed class PassportService
         _http = new HttpClient(new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectCallback = NetworkSocketHelper.ConnectAsync
         })
         {
             Timeout = TimeSpan.FromSeconds(10)

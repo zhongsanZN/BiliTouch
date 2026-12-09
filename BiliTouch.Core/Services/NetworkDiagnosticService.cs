@@ -119,7 +119,8 @@ public static class NetworkDiagnosticService
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = true,
             ConnectTimeout = TimeSpan.FromSeconds(6),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(1)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(1),
+            ConnectCallback = (ctx, token) => NetworkSocketHelper.ConnectWithFixedPreferenceAsync(ctx, settings.PreferIpv4, token)
         };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
         http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProbeUa);
@@ -129,8 +130,8 @@ public static class NetworkDiagnosticService
         var (hasProxy, proxyAddr) = ApiErrorFormatter.DescribeSystemProxy(new Uri("https://api.bilibili.com/"));
         Emit(await CheckLocalNetworkAndProxyAsync(hasProxy, proxyAddr, ct).ConfigureAwait(false));
 
-        // 2. DNS 解析（api.bilibili.com）
-        Emit(await CheckDnsAsync("api.bilibili.com", hasProxy, proxyAddr, ct).ConfigureAwait(false));
+        // 2. DNS 解析与双栈 IPv4/IPv6 实测（api.bilibili.com）
+        Emit(await CheckDnsAsync("api.bilibili.com", hasProxy, proxyAddr, settings.PreferIpv4, ct).ConfigureAwait(false));
 
         // 3. 主站 API / TLS / 登录与风控状态（/x/web-interface/nav）
         Emit(await CheckBiliNavApiAsync(http, ct).ConfigureAwait(false));
@@ -176,13 +177,17 @@ public static class NetworkDiagnosticService
 
         if (!hasProxy || string.IsNullOrWhiteSpace(proxyAddr))
         {
+            var tunAdapters = DetectActiveVirtualTunnelAdapters();
+            var detail = tunAdapters.Count > 0
+                ? $"api.bilibili.com 未命中系统 HTTP/PAC 代理；检测到虚拟网卡（{string.Join("、", tunAdapters)}），如开启了 TUN 代理或加速器请确认 B 站直连"
+                : "api.bilibili.com 未命中系统 HTTP/PAC 代理";
             return new DiagnosticCheckItem(
                 "net",
                 "本机网络与系统代理",
                 DiagnosticStatus.Pass,
                 -1,
                 "已联网 · 直连（未启用系统代理）",
-                "api.bilibili.com 未命中系统 HTTP/PAC 代理");
+                detail);
         }
 
         // 若启用了系统代理，尝试做一次轻量 TCP 端口探测确认代理服务本身是否存活
@@ -218,7 +223,66 @@ public static class NetworkDiagnosticService
         }
     }
 
-    private static async Task<DiagnosticCheckItem> CheckDnsAsync(string host, bool hasProxy, string? proxyAddr, CancellationToken ct)
+    private static readonly string[] VirtualTunnelKeywords =
+    [
+        "wintun", "clash", "mihomo", "sing-box", "singbox", "flclash",
+        "nekobox", "nekoray", "wireguard", "tailscale", "tap-windows",
+        "shadowsocks", "v2ray", "utun", "leigod"
+    ];
+
+    public static IReadOnlyList<string> DetectVirtualTunnelAdapters(IEnumerable<(string Name, string Description)> activeAdapters)
+    {
+        var hits = new List<string>();
+        foreach (var (name, desc) in activeAdapters)
+        {
+            var combined = $"{name} {desc}";
+            if (VirtualTunnelKeywords.Any(k => combined.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            {
+                var label = !string.IsNullOrWhiteSpace(name) ? name.Trim() : desc.Trim();
+                if (!string.IsNullOrEmpty(label) && !hits.Contains(label, StringComparer.OrdinalIgnoreCase))
+                    hits.Add(label);
+            }
+        }
+        return hits;
+    }
+
+    private static IReadOnlyList<string> DetectActiveVirtualTunnelAdapters()
+    {
+        try
+        {
+            var up = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up
+                    && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .Select(n => (n.Name ?? "", n.Description ?? ""));
+            return DetectVirtualTunnelAdapters(up);
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static async Task<(bool Ok, long Ms)> ProbeTcp443Async(IPAddress ip, int timeoutMs, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        using var sock = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeoutMs);
+        try
+        {
+            await sock.ConnectAsync(ip, 443, cts.Token).ConfigureAwait(false);
+            sw.Stop();
+            return (true, sw.ElapsedMilliseconds);
+        }
+        catch
+        {
+            sw.Stop();
+            return (false, sw.ElapsedMilliseconds);
+        }
+    }
+
+    private static async Task<DiagnosticCheckItem> CheckDnsAsync(
+        string host, bool hasProxy, string? proxyAddr, bool preferIpv4, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         try
@@ -228,9 +292,12 @@ public static class NetworkDiagnosticService
             var addrs = await Dns.GetHostAddressesAsync(host, cts.Token).ConfigureAwait(false);
             sw.Stop();
 
-            var v4 = addrs.Count(a => a.AddressFamily == AddressFamily.InterNetwork);
-            var v6 = addrs.Count(a => a.AddressFamily == AddressFamily.InterNetworkV6);
+            var v4List = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+            var v6List = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetworkV6).ToList();
+            var v4 = v4List.Count;
+            var v6 = v6List.Count;
             var preview = string.Join(", ", addrs.Take(3).Select(a => a.ToString()));
+            var policyTag = preferIpv4 ? "策略：优先 IPv4" : "策略：双栈自动竞速";
 
             if (addrs.Length == 0)
             {
@@ -247,18 +314,52 @@ public static class NetworkDiagnosticService
                     $"{host} -> {preview}",
                     "若当前网络 IPv6 出口不稳定，可能引起连接超时。");
             }
+
+            // 双栈直连环境下顺带实测 IPv4 与 IPv6 的 443 握手耗时，一眼揪出移动/校园网 IPv6 黑洞或高延迟出口
+            string tcpDetail = "";
+            if (v4 > 0 && v6 > 0 && !hasProxy)
+            {
+                var t4 = ProbeTcp443Async(v4List[0], 1500, ct);
+                var t6 = ProbeTcp443Async(v6List[0], 1500, ct);
+                await Task.WhenAll(t4, t6).ConfigureAwait(false);
+                var r4 = t4.Result;
+                var r6 = t6.Result;
+                var s4 = r4.Ok ? $"{r4.Ms} ms" : "超时/不可达";
+                var s6 = r6.Ok ? $"{r6.Ms} ms" : "超时/不可达";
+                tcpDetail = $" · TCP 443 实测 IPv4 {s4} / IPv6 {s6}（{policyTag}）";
+
+                if (r4.Ok && !r6.Ok)
+                {
+                    return new DiagnosticCheckItem(
+                        "dns", "DNS 域名解析", preferIpv4 ? DiagnosticStatus.Pass : DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                        preferIpv4
+                            ? $"解析正常（IPv4: {v4} / IPv6: {v6}，已避开异常 IPv6）"
+                            : $"解析正常，但 IPv6 出口不可达（IPv4 {r4.Ms} ms 正常）",
+                        $"{host} -> {preview}{tcpDetail}",
+                        preferIpv4 ? null : "建议在「设置 → 播放」开启「优先使用 IPv4」，避免移动/校园网 IPv6 出口引发超时或黑屏。");
+                }
+                if (r4.Ok && r6.Ok && r6.Ms >= 400 && r6.Ms > r4.Ms * 3 && !preferIpv4)
+                {
+                    return new DiagnosticCheckItem(
+                        "dns", "DNS 域名解析", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                        $"解析正常，但 IPv6 延迟明显偏高（IPv4 {r4.Ms} ms / IPv6 {r6.Ms} ms）",
+                        $"{host} -> {preview}{tcpDetail}",
+                        "建议在「设置 → 播放」开启「优先使用 IPv4」，可显著减少请求超时与缓冲卡顿。");
+                }
+            }
+
             if (sw.ElapsedMilliseconds > 1500)
             {
                 return new DiagnosticCheckItem(
                     "dns", "DNS 域名解析", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
                     $"解析较慢（IPv4: {v4} / IPv6: {v6}）",
-                    $"{host} -> {preview}",
+                    $"{host} -> {preview}{tcpDetail}",
                     "DNS 响应超过 1.5 秒，建议切换更快的本地/公共 DNS。");
             }
             return new DiagnosticCheckItem(
                 "dns", "DNS 域名解析", DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
                 $"解析正常（IPv4: {v4} / IPv6: {v6}）",
-                $"{host} -> {preview}");
+                $"{host} -> {preview}{(string.IsNullOrEmpty(tcpDetail) ? $"（{policyTag}）" : tcpDetail)}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -401,18 +502,30 @@ public static class NetworkDiagnosticService
         var sw = Stopwatch.StartNew();
         try
         {
-            var samples = await api.GetCdnSampleUrlsAsync("BV1xx411c7mD", 0).ConfigureAwait(false);
+            var (samples, sampleErr, sampleBvid, sampleCid) = await api.ResolveCdnSampleUrlsAsync().ConfigureAwait(false);
             if (samples.Count == 0)
             {
                 sw.Stop();
+                var isRiskOrHardFail = !string.IsNullOrWhiteSpace(sampleErr)
+                    && (sampleErr.Contains("-352", StringComparison.Ordinal)
+                        || sampleErr.Contains("-412", StringComparison.Ordinal)
+                        || sampleErr.Contains("风控", StringComparison.Ordinal)
+                        || sampleErr.Contains("限流", StringComparison.Ordinal)
+                        || sampleErr.Contains("超时", StringComparison.Ordinal));
+                var sampleTag = !string.IsNullOrWhiteSpace(sampleBvid)
+                    ? $"（样本 {sampleBvid} / cid={sampleCid}）"
+                    : "";
                 return new DiagnosticCheckItem(
-                    "cdn", "视频 CDN 拉流节点", DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
+                    "cdn", "视频 CDN 拉流节点", isRiskOrHardFail ? DiagnosticStatus.Fail : DiagnosticStatus.Warn, sw.ElapsedMilliseconds,
                     $"未能获取样本流地址（策略：{modeLabel} · {pcdnLabel}）",
-                    "可能是主站取流接口超时或受限",
-                    "请先确认「主站 API」正常，或在设置中尝试切换线路策略。");
+                    $"{sampleErr ?? "取流接口未返回可用流"}{sampleTag}",
+                    isRiskOrHardFail
+                        ? "当前账号或出口 IP 可能触发了 B 站 Web 取流接口风控/超时，建议开启「优先使用 IPv4」、在浏览器打开 bilibili.com 过一次验证，或切换网络对比。"
+                        : "请先确认「主站 API」正常，或在设置中尝试切换线路策略 / 开启「优先使用 IPv4」。");
             }
 
-            var probeUrl = samples[0];
+            var probeUrl = await CdnService.Instance.SelectUrlAsync(samples[0], samples).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(probeUrl)) probeUrl = samples[0];
             var host = Uri.TryCreate(probeUrl, UriKind.Absolute, out var pu) ? pu.Host : "unknown";
             var dlSw = Stopwatch.StartNew();
             using var req = new HttpRequestMessage(HttpMethod.Get, probeUrl);
@@ -427,19 +540,20 @@ public static class NetworkDiagnosticService
                 return new DiagnosticCheckItem(
                     "cdn", "视频 CDN 拉流节点", DiagnosticStatus.Fail, dlSw.ElapsedMilliseconds,
                     $"节点 {host} 返回 HTTP {(int)resp.StatusCode}",
-                    $"策略：{modeLabel} · {pcdnLabel}",
+                    $"策略：{modeLabel} · {pcdnLabel} · 样本 {sampleBvid}",
                     "建议在「设置 → 播放 → 线路选择」点击「重新测速」或切换手动 CDN 节点。");
             }
 
             var kbps = dlSw.ElapsedMilliseconds > 0
                 ? (long)(bytes.Length / 1024.0 / (dlSw.ElapsedMilliseconds / 1000.0))
                 : 0;
+            var speedLabel = kbps >= 1024 ? $"{kbps / 1024.0:F1} MB/s" : $"{kbps} KB/s";
             var slow = dlSw.ElapsedMilliseconds > 2500;
             return new DiagnosticCheckItem(
                 "cdn", "视频 CDN 拉流节点", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, dlSw.ElapsedMilliseconds,
-                slow ? $"可达但首包偏慢 · {host} ({kbps} KB/s)" : $"拉流正常 · {host} ({kbps} KB/s)",
-                $"策略：{modeLabel} · {pcdnLabel} · 探测 {bytes.Length / 1024.0:F0} KB",
-                slow ? "建议在设置页重新测速挑选更快的 CDN 节点，并确保开启「屏蔽 PCDN」。" : null);
+                slow ? $"可达但首包偏慢 · {host} ({speedLabel})" : $"拉流正常 · {host} ({speedLabel})",
+                $"策略：{modeLabel} · {pcdnLabel} · 探测 {bytes.Length / 1024.0:F0} KB（样本 {sampleBvid}）",
+                slow ? "建议在设置页重新测速挑选更快的 CDN 节点，并确保开启「屏蔽 PCDN」或「优先使用 IPv4」。" : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

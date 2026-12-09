@@ -1882,6 +1882,12 @@ public class AppSettings
     public bool BlockPcdn { get; set; } = true;
 
     /// <summary>
+    /// 优先使用 IPv4 连接 B 站接口与 CDN（解决部分移动宽带/校园网 IPv6 MTU 黑洞或丢包引起的超时与卡顿）。
+    /// 关闭时默认启用 RFC 8305 Happy Eyeballs 250ms 双栈自动竞速回退。
+    /// </summary>
+    public bool PreferIpv4 { get; set; }
+
+    /// <summary>
     /// 是否已同意首次启动的免责声明。
     /// 默认 false —— 老版本升级上来的用户也会被问一次, 这是有意的:
     /// 声明里有"账号风控/数据丢失风险自担"这类实质内容, 让所有人在同一份文本上确认一次更稳妥。

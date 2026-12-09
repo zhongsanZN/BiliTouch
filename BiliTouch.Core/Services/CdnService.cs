@@ -100,7 +100,8 @@ public sealed class CdnService
             AllowAutoRedirect = true,
             // 连不上就快点失败, 别让一条坏线路拖垮整轮测速
             ConnectTimeout = TimeSpan.FromSeconds(3),
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            ConnectCallback = Helpers.NetworkSocketHelper.ConnectAsync
         })
         { Timeout = TimeSpan.FromSeconds(8) };
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Helpers.HttpDefaults.UserAgent);

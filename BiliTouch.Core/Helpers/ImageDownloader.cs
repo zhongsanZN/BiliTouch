@@ -21,7 +21,8 @@ public static class ImageDownloader
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         AutomaticDecompression = DecompressionMethods.All,
-        AllowAutoRedirect = true
+        AllowAutoRedirect = true,
+        ConnectCallback = NetworkSocketHelper.ConnectAsync
     })
     {
         Timeout = TimeSpan.FromSeconds(30)

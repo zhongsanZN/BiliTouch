@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using BiliTouch.Helpers;
 using BiliTouch.Playback;
 using BiliTouch.Services;
@@ -24,6 +27,110 @@ internal static class V045FeedbackFixesTests
         TestNetworkDiagnosticConclusion(check);
         TestHotfixSemVerOrdering(check);
         TestPlaybackStateResolverAndBufferingUi(check);
+        TestHappyEyeballsAndVirtualAdapterDetection(check);
+        TestWinUiScrollViewerDirectChildMaxWidthGuard(check);
+    }
+
+    private static void TestWinUiScrollViewerDirectChildMaxWidthGuard(Action<bool, string> check)
+    {
+        // 向上查找 BiliTouch.WinUI 目录，静态守卫所有 XAML：
+        // 禁止 <ScrollViewer> 的直接子元素直接设置 MaxWidth（WinUI 3 ScrollContentPresenter 会按 DesiredWidth 计算居中偏移导致短内容右移裁切）
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? winUiRoot = null;
+        while (dir != null)
+        {
+            var candidate = Path.Combine(dir.FullName, "BiliTouch.WinUI");
+            if (Directory.Exists(candidate) && File.Exists(Path.Combine(candidate, "BiliTouch.WinUI.csproj")))
+            {
+                winUiRoot = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        check(winUiRoot != null, $"Located BiliTouch.WinUI source dir for XAML layout guard ({winUiRoot ?? "null"})");
+        if (winUiRoot == null) return;
+
+        var violations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(winUiRoot, "*.xaml", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var doc = XDocument.Load(file, LoadOptions.SetLineInfo);
+            foreach (var sv in doc.Descendants().Where(e => e.Name.LocalName == "ScrollViewer"))
+            {
+                foreach (var child in sv.Elements())
+                {
+                    if (child.Name.LocalName.StartsWith("ScrollViewer.", StringComparison.Ordinal))
+                        continue;
+                    if (child.Attribute("MaxWidth") != null)
+                    {
+                        var rel = Path.GetRelativePath(winUiRoot, file);
+                        var line = (child as System.Xml.IXmlLineInfo)?.LineNumber ?? 0;
+                        violations.Add($"{rel}:{line} <{child.Name.LocalName} MaxWidth=…>");
+                    }
+                }
+            }
+        }
+        check(violations.Count == 0,
+            violations.Count == 0
+                ? "Zero WinUI ScrollViewer direct children set MaxWidth (immune to right-shift clipping)"
+                : "ScrollViewer direct child MaxWidth violations: " + string.Join(", ", violations));
+    }
+
+    private static void TestHappyEyeballsAndVirtualAdapterDetection(Action<bool, string> check)
+    {
+        var v6a = IPAddress.Parse("2409:8c28:202:8::202");
+        var v6b = IPAddress.Parse("2409:8c28:202:8::203");
+        var v6c = IPAddress.Parse("2409:8c28:202:8::199");
+        var v4a = IPAddress.Parse("112.13.99.1");
+        var v4b = IPAddress.Parse("112.13.99.2");
+        var v4c = IPAddress.Parse("112.13.99.3");
+        var dual = new[] { v6a, v6b, v6c, v4a, v4b, v4c, v4a };
+
+        // 1. 默认模式（Happy Eyeballs）：保留首地址族并严格交错 IPv6 / IPv4，确保第二候选就是 IPv4
+        var he = NetworkSocketHelper.OrderCandidates(dual, preferIpv4: false, maxCandidates: 6);
+        check(he.Count == 6
+              && he[0].Equals(v6a) && he[1].Equals(v4a)
+              && he[2].Equals(v6b) && he[3].Equals(v4b)
+              && he[4].Equals(v6c) && he[5].Equals(v4c),
+            "Happy Eyeballs interleaves IPv6 and IPv4 candidates starting from primary family");
+
+        // 2. 优先 IPv4 模式：全部 IPv4 置前，末尾仅保留 IPv6 兜底
+        var pref4 = NetworkSocketHelper.OrderCandidates(dual, preferIpv4: true, maxCandidates: 4);
+        check(pref4.Count == 4
+              && pref4[0].Equals(v4a) && pref4[1].Equals(v4b)
+              && pref4[2].Equals(v4c) && pref4[3].Equals(v6a),
+            "PreferIpv4 orders all IPv4 addresses ahead of IPv6 fallback");
+
+        // 3. 纯 IPv6 域名在 PreferIpv4=true 下依然保留 IPv6，不会返回空列表
+        var v6Only = NetworkSocketHelper.OrderCandidates(new[] { v6a, v6b }, preferIpv4: true);
+        check(v6Only.Count == 2 && v6Only[0].Equals(v6a),
+            "PreferIpv4 retains IPv6 addresses when host has no A record");
+
+        // 4. 实机环回 TCP 建连与并发释放测试
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var acceptTask = listener.AcceptTcpClientAsync();
+        using var stream = NetworkSocketHelper.ConnectWithHappyEyeballsAsync(
+            "localhost", port, () => true, System.Threading.CancellationToken.None, staggerDelayMs: 80)
+            .AsTask().GetAwaiter().GetResult();
+        using var server = acceptTask.GetAwaiter().GetResult();
+        check(stream.CanRead && stream.CanWrite && server.Connected,
+            "NetworkSocketHelper connects cleanly over IPv4 loopback");
+
+        // 5. 虚拟 TUN 代理网卡识别（排除普通 Wi-Fi / 以太网）
+        var detected = NetworkDiagnosticService.DetectVirtualTunnelAdapters(new[]
+        {
+            ("WLAN", "Marvell AVASTAR Wireless-AC Network Controller"),
+            ("Ethernet", "Intel(R) Ethernet Connection"),
+            ("Meta", "Mihomo Wintun Userspace Tunnel"),
+            ("Clash", "Clash Meta TUN Adapter")
+        });
+        check(detected.Count == 2 && detected.Contains("Meta") && detected.Contains("Clash"),
+            $"DetectVirtualTunnelAdapters identifies TUN adapters without false positives (count={detected.Count})");
     }
 
     private static void TestPlaybackStateResolverAndBufferingUi(Action<bool, string> check)

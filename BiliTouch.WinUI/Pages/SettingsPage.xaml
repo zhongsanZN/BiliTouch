@@ -786,6 +786,21 @@
 
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
+                            <!-- 优先使用 IPv4（解决移动宽带/校园网 IPv6 MTU 黑洞或丢包引起的超时与卡顿） -->
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="优先使用 IPv4（移动 / 校园网防超时）" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="默认启用双栈 250ms 自动竞速；若移动宽带/校园网 IPv6 存在 MTU 黑洞导致视频信息超时或加载慢，可开启此项强制优先走 IPv4" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ToggleSwitch x:Name="PreferIpv4Toggle" Grid.Column="1" OffContent="" OnContent="" MinWidth="0" Toggled="OnPreferIpv4Toggled" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+
                             <!-- 内置网络环境检测 -->
                             <Grid ColumnSpacing="16">
                                 <Grid.ColumnDefinitions>
@@ -1103,7 +1118,7 @@
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="BiliTouch" FontSize="28" FontWeight="Bold" />
-                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.4.6 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
+                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.4.6-fix1 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
                                 <TextBlock Text="为触控而优化，让操作更顺手。" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
                                 <TextBlock Text="围绕触摸屏、精密触控板手势与原生 GPU 合成持续打磨的哔哩哔哩第三方客户端。"
                                            FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
@@ -1260,7 +1275,7 @@
                                     </StackPanel>
                                 </Button>
 
-                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.6"
+                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.4.6-fix1"
                                            FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                             </StackPanel>
                         </Border>

@@ -77,34 +77,41 @@
         <!-- 三视图触控跟手横滑宿主 -->
         <Grid x:Name="PanesHost" Grid.Row="2">
             <controls:VideoWallControl x:Name="VideosWall" />
-            <ScrollViewer x:Name="DynamicsScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" ViewChanged="OnDynamicsScrollChanged">
-                <StackPanel MaxWidth="780" Padding="24,8,24,96" Spacing="8">
-                    <ItemsRepeater x:Name="DynamicsRepeater">
-                        <ItemsRepeater.Layout>
-                            <StackLayout Orientation="Vertical" />
-                        </ItemsRepeater.Layout>
-                        <ItemsRepeater.ItemTemplate>
-                            <DataTemplate>
-                                <controls:DynamicCardControl />
-                            </DataTemplate>
-                        </ItemsRepeater.ItemTemplate>
-                    </ItemsRepeater>
-                    <ProgressRing x:Name="DynamicsLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
-                    <TextBlock x:Name="DynamicsEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
-                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
-                    <Button x:Name="BtnMoreDynamics" Content="加载更多动态" Style="{StaticResource BiliSubtleButtonStyle}"
-                            HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreDynamicsClick" />
-                </StackPanel>
+            <ScrollViewer x:Name="DynamicsScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" ViewChanged="OnDynamicsScrollChanged">
+                <!-- 外层无 MaxWidth Grid 规避 WinUI 3 ScrollContentPresenter 在短内容时右移裁切 -->
+                <Grid>
+                    <StackPanel MaxWidth="780" HorizontalAlignment="Stretch" Padding="24,8,24,96" Spacing="8">
+                        <ItemsRepeater x:Name="DynamicsRepeater">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Vertical" />
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate>
+                                    <controls:DynamicCardControl />
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                        <ProgressRing x:Name="DynamicsLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
+                        <TextBlock x:Name="DynamicsEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                        <Button x:Name="BtnMoreDynamics" Content="加载更多动态" Style="{StaticResource BiliSubtleButtonStyle}"
+                                HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreDynamicsClick" />
+                    </StackPanel>
+                </Grid>
             </ScrollViewer>
-            <ScrollViewer x:Name="ArticlesScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" ViewChanged="OnArticlesScrollChanged">
-                <StackPanel MaxWidth="820" Padding="24,8,24,96" Spacing="10">
-                    <StackPanel x:Name="ArticlesStack" Spacing="10" />
-                    <ProgressRing x:Name="ArticlesLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
-                    <TextBlock x:Name="ArticlesEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
-                               Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
-                    <Button x:Name="BtnMoreArticles" Content="加载更多专栏" Style="{StaticResource BiliSubtleButtonStyle}"
-                            HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreArticlesClick" />
-                </StackPanel>
+            <ScrollViewer x:Name="ArticlesScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" ViewChanged="OnArticlesScrollChanged">
+                <Grid>
+                    <StackPanel MaxWidth="820" HorizontalAlignment="Stretch" Padding="24,8,24,96" Spacing="10">
+                        <StackPanel x:Name="ArticlesStack" Spacing="10" />
+                        <ProgressRing x:Name="ArticlesLoadingRing" Width="26" Height="26" HorizontalAlignment="Center" Margin="0,12" IsActive="False" />
+                        <TextBlock x:Name="ArticlesEmptyText" FontSize="13.5" HorizontalAlignment="Center" Margin="0,24"
+                                   Foreground="{StaticResource BiliTextSecondaryBrush}" Visibility="Collapsed" />
+                        <Button x:Name="BtnMoreArticles" Content="加载更多专栏" Style="{StaticResource BiliSubtleButtonStyle}"
+                                HorizontalAlignment="Center" Visibility="Collapsed" Click="OnLoadMoreArticlesClick" />
+                    </StackPanel>
+                </Grid>
             </ScrollViewer>
         </Grid>
     </Grid>

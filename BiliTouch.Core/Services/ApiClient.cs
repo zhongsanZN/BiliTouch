@@ -98,6 +98,7 @@ public partial class ApiClient
 
     /// <summary>上一次 GetJsonAsync 解析 JSON 失败时的原始响应体(AsyncLocal 按异步调用链隔离，防并发覆盖)。</summary>
     private readonly AsyncLocal<string?> _lastNonJsonBodyLocal = new();
+    private int _lastNetworkPrefVersion = NetworkSocketHelper.PreferenceVersion;
     private string? _lastNonJsonBody
     {
         get => _lastNonJsonBodyLocal.Value;
@@ -112,7 +113,8 @@ public partial class ApiClient
             AllowAutoRedirect = true,
             ConnectTimeout = TimeSpan.FromSeconds(6),
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45)
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+            ConnectCallback = NetworkSocketHelper.ConnectAsync
         })
         {
             Timeout = TimeSpan.FromSeconds(12)
@@ -155,8 +157,10 @@ public partial class ApiClient
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, fullUrl);
-            // 瞬时网络故障后的首次重试强制走新 TCP 连接，避免复用平板休眠唤醒后的半开死连接
-            if (networkRetries == 0)
+            // 瞬时网络故障后的首次重试或切换 IPv4 偏好后强制走新 TCP 连接，避免复用旧/半开连接
+            var curNetVer = NetworkSocketHelper.PreferenceVersion;
+            var netPrefChanged = Interlocked.Exchange(ref _lastNetworkPrefVersion, curNetVer) != curNetVer;
+            if (networkRetries == 0 || netPrefChanged)
                 req.Headers.ConnectionClose = true;
             // fingerprint=false 时**故意不带**设备指纹 Cookie(见 GetCommentsAsync 的说明)
             if (fingerprint)

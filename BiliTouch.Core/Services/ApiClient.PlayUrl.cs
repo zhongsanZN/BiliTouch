@@ -661,58 +661,124 @@ public partial class ApiClient
     /// </summary>
     public async Task<List<string>> GetCdnSampleUrlsAsync(string bvid, long cid, int qn = 80)
     {
+        var (urls, _, _, _) = await ResolveCdnSampleUrlsAsync(bvid, cid, qn).ConfigureAwait(false);
+        return urls;
+    }
+
+    /// <summary>
+    /// 拉取一组用于 CDN 测速与网络诊断的真实样本流地址（返回详细错误原因，不再把失败静默吞成空列表）。
+    /// 当未传入 bvid 或 cid &lt;= 0 时，自动从热门榜或兜底稿件解析真实非零 cid，彻底杜绝传 cid=0 触发 B 站 -400。
+    /// </summary>
+    public async Task<(List<string> Urls, string? Error, string? SampleBvid, long SampleCid)> ResolveCdnSampleUrlsAsync(
+        string? bvid = null, long cid = 0, int qn = 80)
+    {
         var urls = new List<string>();
+        string? resolvedBvid = string.IsNullOrWhiteSpace(bvid) ? null : bvid.Trim();
+        long resolvedCid = cid;
         try
         {
             await EnsureBuvidAsync();
+
+            if (string.IsNullOrWhiteSpace(resolvedBvid))
+            {
+                var (popOk, _, popItems) = await GetPopularAsync(1);
+                var first = popOk ? popItems?.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v.Bvid)) : null;
+                resolvedBvid = first?.Bvid ?? "BV1xx411c7mD";
+            }
+
+            if (resolvedCid <= 0)
+            {
+                var (vOk, vErr, detail) = await GetVideoAsync(resolvedBvid);
+                if ((!vOk || detail == null || detail.Cid <= 0)
+                    && !string.Equals(resolvedBvid, "BV1xx411c7mD", StringComparison.OrdinalIgnoreCase))
+                {
+                    resolvedBvid = "BV1xx411c7mD";
+                    (vOk, vErr, detail) = await GetVideoAsync(resolvedBvid);
+                }
+                if (!vOk || detail == null || detail.Cid <= 0)
+                    return (urls, vErr ?? "无法获取样本视频信息与 cid", resolvedBvid, 0);
+                resolvedCid = detail.Cid;
+            }
+
             var ps = new Dictionary<string, string>
             {
-                ["bvid"] = bvid,
-                ["cid"] = cid.ToString(),
+                ["bvid"] = resolvedBvid,
+                ["cid"] = resolvedCid.ToString(),
                 ["qn"] = qn.ToString(),
                 ["fnval"] = "16",
                 ["fnver"] = "0",
                 ["fourk"] = "1"
             };
             ApplyTryLook(ps);
-            var (code, _, data) = await GetJsonAsync(
+            var (code, msg, data) = await GetJsonAsync(
                 "https://api.bilibili.com/x/player/wbi/playurl", ps, sign: true);
-            if (code != 0 || data == null) return urls;
-
-            if (!data.Value.TryGetProperty("dash", out var dash) ||
-                dash.ValueKind != JsonValueKind.Object ||
-                !dash.TryGetProperty("video", out var videos) ||
-                videos.ValueKind != JsonValueKind.Array ||
-                videos.GetArrayLength() == 0)
-                return urls;
-
-            // 用最高那段视频当样本(它最吃带宽, 测出来的差距最有代表性)
-            JsonElement best = default;
-            var bestId = 0;
-            foreach (var v in videos.EnumerateArray())
+            if (code != 0 || data == null)
             {
-                var id = GetInt(v, "id");
-                if (id > bestId) { bestId = id; best = v; }
+                var errDesc = !string.IsNullOrWhiteSpace(msg)
+                    ? $"{msg} (code={code})"
+                    : ApiErrorFormatter.DescribeBiliCode(code);
+                return (urls, errDesc, resolvedBvid, resolvedCid);
             }
-            if (bestId <= 0) return urls;
 
-            var baseUrl = GetStr(best, "baseUrl");
-            if (baseUrl.Length > 0) urls.Add(baseUrl);
-            if (best.TryGetProperty("backupUrl", out var bu) && bu.ValueKind == JsonValueKind.Array)
+            if (data.Value.TryGetProperty("dash", out var dash) &&
+                dash.ValueKind == JsonValueKind.Object &&
+                dash.TryGetProperty("video", out var videos) &&
+                videos.ValueKind == JsonValueKind.Array &&
+                videos.GetArrayLength() > 0)
             {
-                foreach (var u in bu.EnumerateArray())
+                // 用最高那段视频当样本(它最吃带宽, 测出来的差距最有代表性)
+                JsonElement best = default;
+                var bestId = 0;
+                foreach (var v in videos.EnumerateArray())
                 {
-                    var s = u.GetString();
-                    if (!string.IsNullOrEmpty(s) && !urls.Contains(s)) urls.Add(s);
+                    var id = GetInt(v, "id");
+                    if (id > bestId) { bestId = id; best = v; }
+                }
+                if (bestId > 0)
+                {
+                    var baseUrl = GetStr(best, "baseUrl");
+                    if (baseUrl.Length > 0) urls.Add(baseUrl);
+                    if (best.TryGetProperty("backupUrl", out var bu) && bu.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var u in bu.EnumerateArray())
+                        {
+                            var s = u.GetString();
+                            if (!string.IsNullOrEmpty(s) && !urls.Contains(s)) urls.Add(s);
+                        }
+                    }
                 }
             }
+
+            // 兜底：若目标视频仅返回 durl（非 DASH），同样提取主/备流地址用于探测
+            if (urls.Count == 0 &&
+                data.Value.TryGetProperty("durl", out var durl) &&
+                durl.ValueKind == JsonValueKind.Array &&
+                durl.GetArrayLength() > 0)
+            {
+                var firstDurl = durl[0];
+                var u0 = GetStr(firstDurl, "url");
+                if (u0.Length > 0) urls.Add(u0);
+                if (firstDurl.TryGetProperty("backup_url", out var dbu) && dbu.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var u in dbu.EnumerateArray())
+                    {
+                        var s = u.GetString();
+                        if (!string.IsNullOrEmpty(s) && !urls.Contains(s)) urls.Add(s);
+                    }
+                }
+            }
+
+            if (urls.Count == 0)
+                return (urls, "取流接口返回成功，但未包含可用 DASH/durl 视频流地址", resolvedBvid, resolvedCid);
+
+            return (urls, null, resolvedBvid, resolvedCid);
         }
         catch (Exception ex)
         {
-            // 测速样本拿不到不该弹错(那是设置页的一个辅助功能), 但要在日志里留痕
+            // 测速样本拿不到不该弹错(那是设置页的一个辅助功能), 但要在日志里留痕并返回原因给诊断界面
             CoreHost.ReportError(ex);
+            return (urls, ApiErrorFormatter.DescribeException(ex), resolvedBvid, resolvedCid);
         }
-        return urls;
     }
 
     /// <summary>清晰度 id 转显示名</summary>

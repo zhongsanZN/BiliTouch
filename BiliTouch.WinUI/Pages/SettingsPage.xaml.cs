@@ -338,6 +338,7 @@ public sealed partial class SettingsPage : Page
         CdnManualRow.Visibility = s.CdnMode == CdnSelectMode.Manual ? Visibility.Visible : Visibility.Collapsed;
         SelectByTag(CdnManualBox, string.IsNullOrEmpty(s.CdnManualId) ? CdnOption.Fallback.Id : s.CdnManualId);
         BlockPcdnToggle.IsOn = s.BlockPcdn;
+        PreferIpv4Toggle.IsOn = s.PreferIpv4;
 
         DmEnabledToggle.IsOn = s.DanmakuEnabled;
         DmColorfulToggle.IsOn = s.DanmakuColorful;
@@ -1157,18 +1158,30 @@ public sealed partial class SettingsPage : Page
         CoreSvc.Settings.SetCdn(CoreSvc.Settings.CdnMode, CoreSvc.Settings.CdnManualId, BlockPcdnToggle.IsOn);
     }
 
+    private void OnPreferIpv4Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.SetPreferIpv4(PreferIpv4Toggle.IsOn);
+        AppShell.ShowToast(PreferIpv4Toggle.IsOn
+            ? "已开启「优先使用 IPv4」，新连接将立即走 IPv4"
+            : "已切换为双栈自动竞速 (Happy Eyeballs)");
+    }
+
     private async void OnTestCdnClick(object sender, RoutedEventArgs e)
     {
         BtnCdnTest.IsEnabled = false;
-        CdnStatusText.Text = "正在并发测速 B 站视频 CDN 节点…";
+        CdnStatusText.Text = "正在获取样本流并并发测速 B 站视频 CDN 节点…";
         try
         {
-            var sample = await CoreSvc.Api.GetCdnSampleUrlsAsync("BV1xx411c7mD", 0);
+            var (sample, sampleErr, _, _) = await CoreSvc.Api.ResolveCdnSampleUrlsAsync();
             if (sample.Count == 0)
             {
-                CdnStatusText.Text = "未获取到测速样本流，将沿用默认 CDN";
+                CdnStatusText.Text = string.IsNullOrWhiteSpace(sampleErr)
+                    ? "未获取到测速样本流，将沿用默认 CDN"
+                    : $"未能获取测速样本流：{sampleErr}";
                 return;
             }
+            CoreSvc.Cdn.InvalidateCache();
             var ranked = await CoreSvc.Cdn.RankAsync(sample);
             var report = CoreSvc.Cdn.LastReport;
             CdnStatusText.Text = !string.IsNullOrWhiteSpace(report)

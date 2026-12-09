@@ -5,8 +5,11 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <ScrollViewer x:Name="ArticleScroller" VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="840" HorizontalAlignment="Stretch" Padding="32,8,32,96" Spacing="14">
+    <ScrollViewer x:Name="ArticleScroller" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+        <!-- 外层无 MaxWidth Grid 规避 WinUI 3 ScrollContentPresenter 在短内容时右移裁切 -->
+        <Grid>
+            <StackPanel MaxWidth="840" HorizontalAlignment="Stretch" Padding="32,8,32,96" Spacing="14">
             <ProgressRing x:Name="LoadingRing" Width="30" Height="30" HorizontalAlignment="Center" IsActive="True" />
 
             <TextBlock x:Name="TitleText" FontSize="24" FontWeight="Bold" TextWrapping="Wrap" />
@@ -73,6 +76,7 @@
                 <Button x:Name="BtnLoadMoreComments" Content="加载更多评论" Style="{StaticResource BiliSubtleButtonStyle}"
                         HorizontalAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed" Click="OnLoadMoreCommentsClick" />
             </StackPanel>
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

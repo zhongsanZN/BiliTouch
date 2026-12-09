@@ -539,6 +539,9 @@ public class SettingsStore
     /// </summary>
     public bool BlockPcdn { get; set; } = true;
 
+    /// <summary>优先使用 IPv4（解决部分移动/校园网 IPv6 MTU 黑洞导致的请求超时或视频加载失败）</summary>
+    public bool PreferIpv4 { get; set; }
+
     /// <summary>用户同意过的是第几版声明(见 DisclaimerText.Version)</summary>
     public int AcceptedDisclaimerVersion { get; set; }
 
@@ -924,6 +927,7 @@ public class SettingsStore
         if (CdnMode == CdnSelectMode.Manual && string.IsNullOrEmpty(CdnManualId))
             CdnMode = CdnSelectMode.Auto;
         BlockPcdn = s.BlockPcdn;
+        PreferIpv4 = s.PreferIpv4;
 
         // 老配置里只有 DisclaimerAccepted(bool)、没有版本号。
         // 那时用户同意的是第 1 版声明, 所以按 1 记 —— 这一版改动后仍会正常再问一次。
@@ -1150,6 +1154,7 @@ public class SettingsStore
         CdnMode = CdnMode,
         CdnManualId = CdnManualId,
         BlockPcdn = BlockPcdn,
+        PreferIpv4 = PreferIpv4,
         DisclaimerAccepted = DisclaimerAccepted,
         DisclaimerVersion = AcceptedDisclaimerVersion,
         PlayerVolume = PlayerVolume,
@@ -1497,6 +1502,15 @@ public class SettingsStore
         CdnManualId = nextId;
         BlockPcdn = blockPcdn;
         Save();
+        CdnService.Instance.InvalidateCache();
+    }
+
+    public void SetPreferIpv4(bool preferIpv4)
+    {
+        if (PreferIpv4 == preferIpv4) return;
+        PreferIpv4 = preferIpv4;
+        Save();
+        Helpers.NetworkSocketHelper.NotifyPreferenceChanged();
         CdnService.Instance.InvalidateCache();
     }
 
