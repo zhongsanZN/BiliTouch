@@ -2654,20 +2654,20 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (hostPanel == null) return false;
 
         var srcWin = _hostWindow ?? mainWin;
-        if (!WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, VideoStageHost, out var stageScreenRect))
+        if (!WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, _pullHandoff ? VideoStage : VideoStageHost, out var stageScreenRect))
             return false;
 
         Windows.Foundation.Rect? playerWinScreenRect = null;
         if (WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, LayoutRoot, out var winRect))
             playerWinScreenRect = winRect;
 
-        var startRadius = _pullFrame!=null ? 15.0 : _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
+        var startRadius = _pullHandoff ? VideoStage.CornerRadius.TopLeft*_pullTransform.ScaleX : _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
         var anchor = WinUiSeamlessTransition.CurrentAnchor;
         var img = _currentCoverImage ?? LoadingPosterImg.Source ?? anchor?.CoverImage;
         var url = _currentCoverUrl ?? anchor?.CoverUrl;
         return WinUiSeamlessTransition.PlayReturnMorph(
             mainWin, hostPanel, stageScreenRect, startRadius, img, url, anchor, playerWinScreenRect,
-            onReadyToHideSource, onComplete);
+            onReadyToHideSource, onComplete, fromPull:_pullHandoff);
     }
 
     private void ShowLoadingPoster(ImageSource? coverImage, string? coverUrl)
@@ -3117,7 +3117,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         // 关键修复：网页布局大小窗 GPU 缩放会连续触发 CompositionScaleChanged！
         // 若此时调用 ResizeViewport 会每帧触发 DXGI SwapChain.ResizeBuffers，正是严重卡顿与闪黑的直接元凶！
-        if (_mountedLayout == PlayerLayoutMode.Web) return;
+        if (_mountedLayout == PlayerLayoutMode.Web || HasHomePull) return;
         var dpi = CurrentMonitorDpiScale();
         _engine?.ResizeViewport(sender.ActualWidth, sender.ActualHeight, dpi, dpi);
     }

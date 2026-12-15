@@ -104,7 +104,7 @@ public sealed partial class MainWindow
     internal void RenderIslands()
     {
         if (_drag != null) return;
-        if (_peek?.Tag is IslandTask showing && _previewPlayer!=null && _islands.Contains(showing)
+        if (_peek?.Tag is IslandTask showing && (_previewPlayer!=null || _touchPeek) && _islands.Contains(showing)
             && _peekTheme==_themeRevision && _peek.Parent==(_peekTop ? ForegroundPlayer?.Ghost : _ghostLayer))
             _refreshPeek?.Invoke();
         else HidePeek();
@@ -185,9 +185,30 @@ public sealed partial class MainWindow
     }
     private PlayerView? _previewPlayer;
     private int _peekGen;
+    private bool _touchPeek;
+    private FrameworkElement? _dismissRoot;
+    private PointerEventHandler? _dismissHandler;
+    private void DismissOutsidePeek(object sender,PointerRoutedEventArgs e)
+    {
+        if (!_touchPeek || _peek==null) return;
+        for (var node=e.OriginalSource as DependencyObject;node!=null;node=VisualTreeHelper.GetParent(node))
+            if (node==_peek || node is Border tile && tile.Tag==_peek.Tag) return;
+        HidePeek();
+    }
+    private void HoldTouchPeek()
+    {
+        if (_peek==null || _touchPeek) return;
+        ++_peekGen;
+        _touchPeek=true;
+        _dismissRoot=_peekTop ? ForegroundPlayer?.IslandRoot : RootGrid;
+        _dismissRoot?.AddHandler(UIElement.PointerPressedEvent,_dismissHandler??=new PointerEventHandler(DismissOutsidePeek),true);
+    }
     private void HidePeek()
     {
         ++_peekGen;
+        _dismissRoot?.RemoveHandler(UIElement.PointerPressedEvent,_dismissHandler!);
+        _dismissRoot=null;
+        _touchPeek=false;
         if (_pageAnchor!=null) _pageAnchor.Opacity=1;
         _pageAnchor=null;
         _closingInline=false;
@@ -199,6 +220,7 @@ public sealed partial class MainWindow
     }
     private async void LeavePeek()
     {
+        if (_touchPeek) return;
         int gen = ++_peekGen;
         await Task.Delay(165);
         if (gen!=_peekGen) return;
@@ -228,7 +250,8 @@ public sealed partial class MainWindow
         var origin = b.TransformToVisual(layer).TransformPoint(default);
         var peek=CreateIslandPeek(task,b,top);
         bool inline=task.Page!=IslandPage.None && !top;
-        peek.PointerEntered += (_,_)=>{
+        peek.PointerEntered += (_,e)=>{
+            if (e.Pointer.PointerDeviceType!=Microsoft.UI.Input.PointerDeviceType.Mouse) HoldTouchPeek();
             ++_peekGen;
             if (inline && _closingInline)
             {
@@ -236,7 +259,7 @@ public sealed partial class MainWindow
                 Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(peek).Clip=null;
             }
         };
-        peek.PointerExited += (_,_)=> { if (_peek==peek) LeavePeek(); };
+        peek.PointerExited += (_,e)=> { if (_peek==peek && e.Pointer.PointerDeviceType==Microsoft.UI.Input.PointerDeviceType.Mouse) LeavePeek(); };
         var left=top ? origin.X+(b.ActualWidth-peek.Width)/2 : origin.X+b.ActualWidth+5;
         var y=top ? origin.Y+b.Height+4 : origin.Y-22;
         if (inline)
@@ -263,14 +286,29 @@ public sealed partial class MainWindow
         b.Tag = task;
         ((Grid)b.Child).Tag = new TileState(_themeRevision,task.Locked,task.Playing,
             task.Window?.IslandPlayer.IslandMuted==true,task.Window!=null);
-        b.PointerEntered += (_,_) => { if (_drag == null) { Spring(b,1.06f); if (top || task.Page==IslandPage.None) ShowPeek(b,task,top); } };
-        b.PointerExited += (_,_) => { Spring(b,1); if (_pageAnchor!=b) LeavePeek(); };
+        b.PointerEntered += (_,e) =>
+        {
+            if (_drag!=null || _touchPeek || e.Pointer.PointerDeviceType!=Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            Spring(b,1.06f);
+            if (top || task.Page==IslandPage.None) ShowPeek(b,task,top);
+        };
+        b.PointerExited += (_,e) =>
+        {
+            if (e.Pointer.PointerDeviceType!=Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            Spring(b,1);
+            if (_pageAnchor!=b && (_peek==null || _peek.Tag==task)) LeavePeek();
+        };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b,task.Title);
         b.PointerPressed += (_,e) =>
         {
             if (e.GetCurrentPoint(b).Properties.IsLeftButtonPressed) ++_peekGen;
         };
-        b.Tapped += (_,e) => { e.Handled=true; ToggleTile(task,b,top); };
+        b.Tapped += (_,e) =>
+        {
+            e.Handled=true;
+            ToggleTile(task,b,top);
+            if (e.PointerDeviceType!=Microsoft.UI.Input.PointerDeviceType.Mouse && _peek?.Tag==task) HoldTouchPeek();
+        };
         if (task.Page==IslandPage.None)
             b.DoubleTapped += (_,e) =>
             {
@@ -571,7 +609,8 @@ public sealed partial class MainWindow
         if (replace==null) _islands.Insert(index,item);
         else _islands[index]=item;
         replace?.Window?.ForceCloseImmediately();
-        p.SetIslandParked(true);
+        var pulling=p.HasHomePull;
+        if (!pulling) p.SetIslandParked(true);
         win.SetIslandPip(false);
         RenderIslands();
         IslandRail.UpdateLayout();
@@ -586,6 +625,7 @@ public sealed partial class MainWindow
             WindowChromeHelper.PlaceAtTopNoActivate(this);
             Activate();
             win.HidePlayer();
+            if (pulling) p.SetIslandParked(true);
             // Hidden windows must not keep other media tasks or running meter visuals alive.
             p.LeftSlot.Children.Clear();
             p.RightSlot.Children.Clear();

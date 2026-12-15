@@ -6,6 +6,7 @@
 
 | 版本 | 归档状态 |
 | --- | --- |
+| 0.5.0-fix1 | 修复更新后重复显示旧架构迁移提示、触屏点开胶囊后立即收起，以及触控板下拉收岛停顿等问题。[更新说明](release-notes/v0.5.0-fix1.md) |
 | 0.5.0 | 新增桌面「超级岛」：暂存视频和常用页面、支持独立窗口下拉收岛，以及后台音频锁和小窗播放。[更新说明](release-notes/v0.5.0.md) |
 | 0.4.6-fix2 | 热修版：彻底修复动态页、UP 主空间、动态详情页及转发引用框中，B 站现代 `MAJOR_TYPE_OPUS` 普通图文/纯文字动态因携带 `OpusId` 被误判为专栏而渲染空白「专栏文章」卡片的问题（新增 `DynamicItem.ShouldShowArticleCard` 统一判据，同步去重真实 Opus 专栏的标题与单封面）；同步包含 `v0.4.6-fix1` 的双栈网络与布局修复。[更新说明](release-notes/v0.4.6-fix2.md) |
 | 0.4.6-fix1 | 热修版：修复「网络环境检测」与「线路测速」用占位 `cid=0` 调 `playurl` 被 B 站拒绝的 Bug（改为自动解析真实 `cid` 并保留 `durl` 兜底与真实错误码）；全站底层 `SocketsHttpHandler` 接入 RFC 8305 Happy Eyeballs 250ms 双栈竞速并在设置页新增「优先使用 IPv4 连接」开关，同时为网络诊断补齐 IPv4/IPv6 并行 443 延迟对比与 TUN 虚拟网卡识别；根治 WinUI 3 `ScrollViewer` 直接嵌套 `MaxWidth` `StackPanel` 导致消息页（收到的喜欢/回复与@/新增粉丝）、专栏页与 UP 主空间页在短文案宽屏下整体右偏与右侧「查看」按钮裁切的问题，同步加固动态页/番剧页左对齐容器并新增全项目 XAML 静态守卫。[更新说明](release-notes/v0.4.6-fix1.md) |

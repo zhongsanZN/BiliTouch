@@ -103,6 +103,17 @@ public sealed partial class MainWindow
         if (vertical==null) await Drop("山间漫步");
         var first=_islands[0];
         var chip=(Border)IslandRail.Children[0];
+        if (Environment.GetEnvironmentVariable("BILITOUCH_PULL_PROBE")=="1")
+        {
+            IslandRail.UpdateLayout();
+            if (!WinUiSeamlessTransition.TryGetScreenPixelRect(this,chip,out var rect)) throw new InvalidOperationException("missing chip");
+            File.WriteAllText(Path.Combine(dir,"input0.txt"),$"{Math.Round(rect.X+rect.Width*.5)} {Math.Round(rect.Y+rect.Height*.5)} 0");
+            for (int i=0;i<300 && !_touchPeek;i++) await Task.Delay(10);
+            await Task.Delay(420);
+            RenderIslands();
+            check(_touchPeek && _peek?.Tag==first,"touch panel survives lift and redraw");
+            HidePeek();
+        }
         ShowPeek(chip,first,false);
         await Task.Delay(380);
         check(_peek==null,"no premature hover");
@@ -177,23 +188,61 @@ public sealed partial class MainWindow
             Invoke(_peek!,"解除音频锁定");
             check(!first.AudioLocked && tall.IslandMuted,"unlock respects manual mute");
             HidePeek();
-            tall.DrawPull(.4);
-            tall.FinishPull(false);
+            tall.WheelHomePull(-240);
+            check(!tall.HasHomePull,"reverse wheel ignored");
+            tall.WheelHomePull(135);
+            await Task.Delay(48);
+            check(tall.HasHomePull && tall.HomePullScale<1,"down scroll moves live picture");
+            tall.WheelHomePull(-160);
+            await Task.Delay(415);
+            check(!tall.HasHomePull && tall.HomePullScale==1,"wheel reversal settles");
+            tall.TrackHomeDistance(85);
+            tall.CancelHomePull();
+            check(!tall.HasHomePull && tall.HomePullScale==1,"lost focus resets");
+            bool externalTouch=Environment.GetEnvironmentVariable("BILITOUCH_PULL_PROBE")=="1";
+            async Task Pull(int number,int distance)
+            {
+                if (!externalTouch)
+                {
+                    tall.TrackHomeDistance(distance);
+                    await Task.Delay(65);
+                    check(tall.HasHomePull && tall.HomePullScale<1,"live pull "+number);
+                    tall.EndHomePointer();
+                    return;
+                }
+                if (_playerWindow==null || !WinUiSeamlessTransition.TryGetScreenPixelRect(_playerWindow,tall.IslandBar,out var bar))
+                    throw new InvalidOperationException("No visible island bar");
+                File.WriteAllText(Path.Combine(dir,$"input{number}.txt"),
+                    $"{Math.Round(bar.X+bar.Width*.5)} {Math.Round(bar.Y+bar.Height*.5)} {Math.Round(distance*bar.Height/30)}");
+                for (int i=0;i<300 && !tall.HasHomePull;i++) await Task.Delay(10);
+                check(tall.HasHomePull,"touch entered "+number);
+                for (int i=0;i<300 && !tall.HomePullReleased;i++) await Task.Delay(10);
+                check(tall.HomePullReleased,"touch released "+number);
+            }
+            await Pull(1,48);
             await Task.Delay(320);
-            check(ForegroundPlayer==tall && _islands.Count==2,"pull cancellation");
-            tall.DrawPull(.68);
-            await Task.Delay(65);
-            check(tall.Ghost.Children.Count>0,"visible pull frame");
-            tall.FinishPull(true);
+            check(ForegroundPlayer==tall && _islands.Count==2 && !tall.HasHomePull,"pull cancellation");
+            await Pull(2,92);
             await Task.Delay(205);
             check(WinUiSeamlessTransition.IsReturnMorphRunning,"pull hands off to return morph");
             await Task.Delay(695);
-            check(_islands.Count==3 && ForegroundPlayer==null,"portrait return");
+            check(_islands.Count==3 && ForegroundPlayer==null && !tall.HasHomePull && tall.HomePullScale==1,"portrait return");
             var returned=_islands.Single(t=>t.Window?.IslandPlayer==tall);
             OpenVideoTile(returned,(Border)IslandRail.Children[_islands.IndexOf(returned)],false);
             check(WinUiSeamlessTransition.IsEntryMorphRunning,"portrait reopen morph");
             await Task.Delay(650);
             check(ForegroundPlayer==tall && tall.IslandLayout=="Portrait","portrait restored");
+            var wheelStart=Environment.TickCount64;
+            for (int i=0;i<60 && ForegroundPlayer==tall;i++)
+            {
+                tall.WheelHomePull(i==0?240:12);
+                await Task.Delay(10);
+            }
+            var elapsed=Environment.TickCount64-wheelStart;
+            File.WriteAllText(Path.Combine(dir,"wheel-ms.txt"),elapsed.ToString());
+            check(elapsed<500 && ForegroundPlayer==null && WinUiSeamlessTransition.IsReturnMorphRunning,"wheel momentum commits without waiting for idle");
+            await Task.Delay(600);
+            check(!tall.HasHomePull && !WinUiSeamlessTransition.IsReturnMorphRunning,"wheel settles");
             return;
         }
         Invoke(_peek!,"暂停");

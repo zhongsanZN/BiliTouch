@@ -50,6 +50,7 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
     private long _suppressVerticalUntil;
     private bool _disposed;
 
+    internal event Action<uint>? PointerUp;
     public bool Registered => _hookedHwnds.Count > 0;
     public int HookedWindowCount => _hookedHwnds.Count;
 
@@ -113,6 +114,7 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
     {
         if (_disposed) return DefSubclassProc(hwnd, msg, wParam, lParam);
 
+        if (msg == 0x0247 /* WM_POINTERUP */) PointerUp?.Invoke((uint)(wParam & 0xffff));
         if (msg == WmDestroy)
         {
             UnhookSingleHwnd(hwnd);

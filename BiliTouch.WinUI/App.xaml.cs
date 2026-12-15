@@ -42,7 +42,7 @@ public partial class App : Application
             return (plus > 0 ? info[..plus] : info).Trim();
         }
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0-fix1";
     }
 
     private WinUiDispatcher? _uiDispatcher;

@@ -761,7 +761,7 @@ public static class WinUiSeamlessTransition
         SeamlessAnchor? anchor,
         Rect? playerWindowScreenRect = null,
         Action? onReadyToHideSource = null,
-        Action? onComplete = null)
+        Action? onComplete = null, bool fromPull = false)
     {
         if (rootPanel.ActualWidth < 64 || rootPanel.ActualHeight < 64) return false;
         StopEntryMorph();
@@ -821,7 +821,11 @@ public static class WinUiSeamlessTransition
                 Math.Max(0, startRect.Y - shellStartRect.Y),
                 startRect.Width,
                 startRect.Height);
-            var (shell, chromeLayer, _) = BuildContinuousPlayerShell(shellW, shellH, stageInShell, null, isTabletPortrait: shellW < 720);
+            // The live pull already peeled the viewport out of the player. A second
+            // full-window shell here would grow the picture back to window size.
+            var (shell, chromeLayer, _) = fromPull
+                ? (new Border(), (Grid?)null, (Border?)null)
+                : BuildContinuousPlayerShell(shellW, shellH, stageInShell, null, isTabletPortrait: shellW < 720);
 
             var heroImg = new Image
             {
@@ -908,7 +912,7 @@ public static class WinUiSeamlessTransition
             {
                 if (_returnGen != gen || !ReferenceEquals(_returnOverlay, overlay)) return;
 
-                const double returnDurSec = 0.25;
+                var returnDurSec = fromPull ? .32 : .25;
                 var duration = TimeSpan.FromSeconds(returnDurSec);
                 var linear = compositor.CreateLinearEasingFunction();
                 var samples = ReturnCurve;
@@ -927,9 +931,11 @@ public static class WinUiSeamlessTransition
                     shellPosAnim.Duration = shellScaleAnim.Duration = shellOpacityAnim.Duration =
                     chromeOpacityAnim.Duration = backdropOpacityAnim.Duration = duration;
 
-                foreach (var (t, p) in samples)
+                foreach (var (t, spring) in samples)
                 {
+                    var p=fromPull ? 1-Math.Pow(1-t,2.4) : spring;
                     var rect = SpringMotion.InterpolateRect(startRect, endRect, p);
+                    if (fromPull) rect.Y+=Math.Min(58,rootH*.07)*4*p*(1-p);
                     var sx = Math.Max(0.02, rect.Width / baseW);
                     var sy = Math.Max(0.02, rect.Height / baseH);
                     var (artSx, artSy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
@@ -1004,7 +1010,7 @@ public static class WinUiSeamlessTransition
                 renderTicks++;
                 // WinUI forbids HWND activation/visibility changes inside the protected draw tick.
                 // LaunchOnce checks the generation again after the dispatch boundary.
-                if (renderTicks == 2) rootPanel.DispatcherQueue.TryEnqueue(LaunchOnce);
+                if (renderTicks == (fromPull ? 1 : 2)) rootPanel.DispatcherQueue.TryEnqueue(LaunchOnce);
             };
             CompositionTarget.Rendering += onRendered;
             safetyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(48) };

@@ -23,6 +23,7 @@ internal static class V041StabilizationTests
     public static void Run(Action<bool, string> check)
     {
         TestSemVerComparison(check);
+        TestMigrationBoundary(check);
         TestBackupRestoreAndFreeze(check);
         TestUserStateBusWeakGc(check);
         TestDanmakuClockDomainAndFilter(check);
@@ -59,6 +60,50 @@ internal static class V041StabilizationTests
         check(!string.Equals(preInfo.SetupFileName, stableInfo.SetupFileName, StringComparison.OrdinalIgnoreCase)
             && preInfo.SetupFileName.Contains("beta.2", StringComparison.OrdinalIgnoreCase),
             $"SemVer: prerelease SetupFileName isolated ({preInfo.SetupFileName} vs {stableInfo.SetupFileName})");
+    }
+
+    private static void TestMigrationBoundary(Action<bool, string> check)
+    {
+        var dataDir = typeof(AppPaths).GetProperty(nameof(AppPaths.DataDir))!;
+        var original = AppPaths.DataDir;
+        var root = Directory.CreateTempSubdirectory("BiliTouch-migration-");
+        const string current = "0.5.0-fix1";
+        try
+        {
+            void Profile(string name, string? previous = null)
+            {
+                var dir = root.CreateSubdirectory(name).FullName;
+                dataDir.SetValue(null, dir);
+                if (name != "clean") File.WriteAllText(Path.Combine(dir, "settings.json"), "{}");
+                if (previous != null)
+                    File.WriteAllText(Path.Combine(dir, "migration-state.json"),
+                        JsonSerializer.Serialize(new MigrationStateRecord { LastLaunchedVersion = previous }));
+            }
+            Profile("clean");
+            check(!MigrationBackupService.RunStartupMigrationCheck(current).ShouldShowMigrationPrompt, "Fresh install skips legacy warning");
+            foreach (var version in new[] { "0.4.0", "0.4.6-fix2", "0.5.0", "malformed" })
+            {
+                Profile(version, version);
+                var update = MigrationBackupService.RunStartupMigrationCheck(current);
+                check(!update.ShouldShowMigrationPrompt && !update.UpgradedTo040, $"No migration warning from {version}");
+            }
+            Profile("legacy");
+            var first = MigrationBackupService.RunStartupMigrationCheck("0.4.0");
+            check(first.ShouldShowMigrationPrompt && first.CreatedBackup != null, "WPF profile backed up before migration");
+            MigrationBackupService.MarkMigrationPromptDismissed("0.4.0");
+            foreach (var version in new[] { "0.4.6-fix2", "0.5.0", current })
+                check(!MigrationBackupService.RunStartupMigrationCheck(version).ShouldShowMigrationPrompt,
+                    $"Prior WPF backup does not re-arm warning on {version}");
+            check(MigrationBackupService.ListBackups().Single().BackupId == first.CreatedBackup?.BackupId, "Original migration backup retained");
+            Profile("direct", "0.3.16");
+            check(MigrationBackupService.RunStartupMigrationCheck(current).ShouldShowMigrationPrompt, "Direct WPF upgrade prompts once");
+            check(!MigrationBackupService.RunStartupMigrationCheck(current).ShouldShowMigrationPrompt, "Relaunch skips warning even without dismissal");
+        }
+        finally
+        {
+            dataDir.SetValue(null, original);
+            root.Delete(recursive: true);
+        }
     }
 
     private static void TestBackupRestoreAndFreeze(Action<bool, string> check)

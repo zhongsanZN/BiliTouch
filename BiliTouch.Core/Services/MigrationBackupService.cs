@@ -71,7 +71,7 @@ public static class MigrationBackupService
             Directory.CreateDirectory(AppPaths.DataDir);
             var state = LoadState();
             var currentVer = ParseVersionOrDefault(currentVersionText);
-            var lastVer = ParseVersionOrDefault(state.LastLaunchedVersion);
+            var knownVersion = CoreUpdateService.TryParseSemVer(state.LastLaunchedVersion, out var lastVer, out _);
             var existingUserFiles = EnumerateUserDataFiles().ToList();
             var hasExistingUserConfig = existingUserFiles.Any(f =>
             {
@@ -80,28 +80,29 @@ public static class MigrationBackupService
                     || name.Equals("session.json", StringComparison.OrdinalIgnoreCase);
             });
 
-            var isCrossingInto040 = currentVer >= new Version(0, 4, 0)
-                && hasExistingUserConfig
-                && (string.IsNullOrWhiteSpace(state.LastLaunchedVersion) || lastVer < new Version(0, 4, 0));
+            // WPF builds predate migration-state.json. An existing snapshot or
+            // a recorded migration must never re-arm the warning on a later update.
+            var boundary = new Version(0, 4, 0);
+            var legacyProfile = knownVersion ? lastVer < boundary :
+                !File.Exists(StateFilePath) && hasExistingUserConfig && GetLatestPreMigrationBackup() == null;
+            var isCrossingInto040 = currentVer >= boundary && hasExistingUserConfig && legacyProfile
+                && state.MigratedTo040At == null && string.IsNullOrWhiteSpace(state.Pre040BackupId)
+                && string.IsNullOrWhiteSpace(state.MigrationPromptDismissedForVersion);
 
             MigrationBackupInfo? createdBackup = null;
             var prevHint = string.IsNullOrWhiteSpace(state.LastLaunchedVersion) ? "0.3.x" : state.LastLaunchedVersion;
 
             if (isCrossingInto040)
             {
-                // 仅当尚未创建过 pre-0.4.0 备份时自动快照
-                if (string.IsNullOrWhiteSpace(state.Pre040BackupId) || !BackupExists(state.Pre040BackupId))
-                {
-                    createdBackup = CreateBackup(
-                        reason: $"升级至 v{currentVersionText} 前自动备份",
-                        sourceVersion: prevHint,
-                        targetVersion: currentVersionText,
-                        isPreMigration: true,
-                        customPrefix: "pre-0.4.0",
-                        flushCurrentSettings: false);
-                    if (createdBackup != null)
-                        state.Pre040BackupId = createdBackup.BackupId;
-                }
+                createdBackup = CreateBackup(
+                    reason: $"升级至 v{currentVersionText} 前自动备份",
+                    sourceVersion: prevHint,
+                    targetVersion: currentVersionText,
+                    isPreMigration: true,
+                    customPrefix: "pre-0.4.0",
+                    flushCurrentSettings: false);
+                if (createdBackup != null)
+                    state.Pre040BackupId = createdBackup.BackupId;
                 state.MigratedFromVersion = prevHint;
                 state.MigratedTo040At = DateTimeOffset.Now;
             }
@@ -109,11 +110,7 @@ public static class MigrationBackupService
             state.LastLaunchedVersion = currentVersionText;
             SaveState(state);
 
-            var shouldShowPrompt = (isCrossingInto040 || (!string.IsNullOrWhiteSpace(state.Pre040BackupId) && state.MigratedTo040At != null))
-                && !string.Equals(state.MigrationPromptDismissedForVersion, currentVersionText, StringComparison.OrdinalIgnoreCase);
-
-            var backupToReport = createdBackup ?? FindBackupById(state.Pre040BackupId);
-            LastStartupResult = new StartupMigrationResult(isCrossingInto040, shouldShowPrompt, backupToReport, prevHint);
+            LastStartupResult = new StartupMigrationResult(isCrossingInto040, isCrossingInto040, createdBackup, prevHint);
             return LastStartupResult;
         }
         catch (Exception ex)
@@ -308,9 +305,6 @@ public static class MigrationBackupService
         if (string.IsNullOrWhiteSpace(backupId)) return null;
         return ListBackups().FirstOrDefault(b => string.Equals(b.BackupId, backupId, StringComparison.OrdinalIgnoreCase));
     }
-
-    private static bool BackupExists(string backupId) =>
-        !string.IsNullOrWhiteSpace(backupId) && Directory.Exists(Path.Combine(BackupsRootDir, backupId));
 
     private static IEnumerable<string> EnumerateUserDataFiles()
     {

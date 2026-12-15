@@ -90,6 +90,7 @@ public sealed partial class PlayerWindow : Window
             pt => Player.ResolvePrecisionTouchpadTarget(this, pt),
             (delta, pt) => Player.HandleLegacyHorizontalWheel(this, delta, pt),
             OnXButtonDown);
+        _precisionTouchpad.PointerUp+=Player.QueueHomeRelease;
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootHost);
 
         RootHost.PreviewKeyDown += (_, e) =>
@@ -112,6 +113,7 @@ public sealed partial class PlayerWindow : Window
             _precisionTouchpad?.RefreshChildHooks();
             if (args.WindowActivationState != WindowActivationState.Deactivated)
                 Player.Focus(FocusState.Programmatic);
+            else Player.CancelHomePull();
         };
 
         Player.WindowCloseRequested += () => RequestSeamlessClose();
