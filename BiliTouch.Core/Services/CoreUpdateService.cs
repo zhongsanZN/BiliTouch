@@ -74,15 +74,91 @@ public static class CoreUpdateService
     private static readonly Regex X64Pattern = new(@"^BiliTouch-\d+\.\d+\.\d+(?:[-.][A-Za-z0-9.]+)?-setup(?:-x64)?\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Arm64Pattern = new(@"^BiliTouch-\d+\.\d+\.\d+(?:[-.][A-Za-z0-9.]+)?-setup-arm64\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static readonly HttpClient ApiHttp = CreateClient(TimeSpan.FromSeconds(12));
-    private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(15));
-
-    private static HttpClient CreateClient(TimeSpan timeout)
+    public static readonly string[] BuiltInMirrorPrefixes =
     {
-        var c = new HttpClient { Timeout = timeout };
+        "https://ghfast.top/",
+        "https://gh-proxy.com/"
+    };
+
+    private static readonly HttpClient ApiHttp = CreateClient(TimeSpan.FromSeconds(12), connectTimeoutSec: 8);
+    private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(15), connectTimeoutSec: 12);
+
+    private static HttpClient CreateClient(TimeSpan timeout, int connectTimeoutSec)
+    {
+        var c = new HttpClient(new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            ConnectTimeout = TimeSpan.FromSeconds(connectTimeoutSec),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        }) { Timeout = timeout };
         c.DefaultRequestHeaders.UserAgent.ParseAdd(HttpDefaults.UserAgent);
         c.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return c;
+    }
+
+    /// <summary>规范化镜像前缀：仅接受 https:// 绝对地址并补齐末尾斜杠，非法输入返回 null。</summary>
+    public static string? NormalizeMirrorPrefix(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return null;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return null;
+        if (string.IsNullOrWhiteSpace(uri.Host)) return null;
+        return trimmed.EndsWith("/", StringComparison.Ordinal) ? trimmed : trimmed + "/";
+    }
+
+    /// <summary>
+    /// 根据偏好与安全不变量构造有序下载端点列表：
+    /// - 仅当 Release 附带官方 64 位 SHA-256 摘要时才允许使用公共加速镜像，杜绝无校验投毒风险；
+    /// - preferMirror=true 时优先走镜像（自定义镜像 -> 内置镜像 -> GitHub 直连兜底）；
+    /// - preferMirror=false 时优先 GitHub 直连，失败时仍自动回退到镜像兜底；
+    /// - 历史无 SHA-256 版本（如旧 v0.3.x）强制只走 GitHub 官方端点。
+    /// </summary>
+    public static IReadOnlyList<(string Url, bool UseApiOctet, string Label)> BuildDownloadEndpoints(
+        CoreUpdateInfo info,
+        bool preferMirror,
+        string? customMirrorPrefix = null)
+    {
+        var direct = new List<(string Url, bool UseApiOctet, string Label)>
+        {
+            (info.SetupUrl, false, "GitHub 直连")
+        };
+        if (info.SetupAssetId > 0)
+            direct.Add(($"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/assets/{info.SetupAssetId}", true, "GitHub API 节点"));
+
+        var hasValidSha = !string.IsNullOrWhiteSpace(info.SetupSha256) && info.SetupSha256.Trim().Length == 64;
+        var isGithubReleaseUrl = info.SetupUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase);
+        if (!hasValidSha || !isGithubReleaseUrl)
+            return direct;
+
+        var mirrors = new List<(string Url, bool UseApiOctet, string Label)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddMirror(string? rawPrefix)
+        {
+            var prefix = NormalizeMirrorPrefix(rawPrefix);
+            if (prefix == null || !seen.Add(prefix)) return;
+            var host = Uri.TryCreate(prefix, UriKind.Absolute, out var u) ? u.Host : prefix;
+            mirrors.Add((prefix + info.SetupUrl, false, $"镜像 {host}"));
+        }
+
+        AddMirror(customMirrorPrefix);
+        foreach (var builtIn in BuiltInMirrorPrefixes)
+            AddMirror(builtIn);
+
+        var ordered = new List<(string Url, bool UseApiOctet, string Label)>(direct.Count + mirrors.Count);
+        if (preferMirror)
+        {
+            ordered.AddRange(mirrors);
+            ordered.AddRange(direct);
+        }
+        else
+        {
+            ordered.AddRange(direct);
+            ordered.AddRange(mirrors);
+        }
+        return ordered;
     }
 
     public static async Task<CoreUpdateInfo?> CheckLatestAsync(string currentVersionText, CancellationToken ct = default)
@@ -168,7 +244,13 @@ public static class CoreUpdateService
         return new CoreUpdateInfo(ver, tag, title, notes, htmlUrl, setupUrl, setupSize, sha, assetId, pubAt, isPre);
     }
 
-    public static async Task<string> DownloadInstallerAsync(CoreUpdateInfo info, IProgress<double>? progress, CancellationToken ct)
+    public static async Task<string> DownloadInstallerAsync(
+        CoreUpdateInfo info,
+        IProgress<double>? progress,
+        CancellationToken ct,
+        bool? preferMirror = null,
+        string? customMirrorPrefix = null,
+        Action<string>? onEndpointChanged = null)
     {
         if (!info.HasSetup) throw new InvalidOperationException("当前 Release 未附带对应架构的自动安装包");
         var dir = Path.Combine(string.IsNullOrEmpty(AppPaths.DataDir) ? Path.Combine(Path.GetTempPath(), "BiliTouch") : AppPaths.DataDir, "updates");
@@ -186,20 +268,21 @@ public static class CoreUpdateService
             }
         }
 
-        // 1:1 复刻 WPF UpdateInstaller 的 504 容灾备选端点与指数重试策略
-        var endpoints = new List<(string Url, bool UseApiOctet)> { (info.SetupUrl, false) };
-        if (info.SetupAssetId > 0)
-            endpoints.Add(($"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/assets/{info.SetupAssetId}", true));
+        var useMirror = preferMirror ?? SettingsStore.Instance.PreferUpdateMirror;
+        var mirrorPrefix = customMirrorPrefix ?? SettingsStore.Instance.CustomUpdateMirrorPrefix;
+        var endpoints = BuildDownloadEndpoints(info, useMirror, mirrorPrefix);
+        var totalAttempts = Math.Max(3, endpoints.Count);
 
         Exception? lastErr = null;
         var committed = false;
         try
         {
-            for (var attempt = 0; attempt < 3; attempt++)
+            for (var attempt = 0; attempt < totalAttempts; attempt++)
             {
-                var (url, useOctet) = endpoints[attempt % endpoints.Count];
+                var (url, useOctet, label) = endpoints[attempt % endpoints.Count];
                 try
                 {
+                    onEndpointChanged?.Invoke(label);
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
                     if (useOctet)
                     {
@@ -209,7 +292,7 @@ public static class CoreUpdateService
 
                     using var resp = await DownloadHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                     if (resp.StatusCode is HttpStatusCode.GatewayTimeout or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable)
-                        throw new HttpRequestException($"GitHub 下载节点临时超时 ({(int)resp.StatusCode})");
+                        throw new HttpRequestException($"{label} 临时超时 ({(int)resp.StatusCode})");
                     resp.EnsureSuccessStatusCode();
 
                     var total = resp.Content.Headers.ContentLength ?? info.SetupSize;
@@ -231,7 +314,7 @@ public static class CoreUpdateService
                     if (!string.IsNullOrEmpty(info.SetupSha256) && !await VerifySha256Async(tmpPath, info.SetupSha256, ct))
                     {
                         AtomicFile.TryDelete(tmpPath);
-                        throw new InvalidOperationException("安装包 SHA-256 校验失败，文件可能已损坏");
+                        throw new InvalidOperationException($"{label} 安装包 SHA-256 校验失败，已拒绝并自动切换下一节点");
                     }
 
                     File.Move(tmpPath, finalPath, overwrite: true);
@@ -239,11 +322,11 @@ public static class CoreUpdateService
                     progress?.Report(1.0);
                     return finalPath;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException && attempt < 2)
+                catch (Exception ex) when (ex is not OperationCanceledException && attempt + 1 < totalAttempts)
                 {
                     lastErr = ex;
                     AtomicFile.TryDelete(tmpPath);
-                    await Task.Delay(1000 * (attempt + 1), ct);
+                    await Task.Delay(Math.Min(1500, 400 * (attempt + 1)), ct);
                 }
             }
 

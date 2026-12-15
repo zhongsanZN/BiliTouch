@@ -1583,6 +1583,21 @@ public sealed partial class MainWindow : Window
                 LineHeight = 20
             }
         });
+        var hasSha = !string.IsNullOrWhiteSpace(info.SetupSha256);
+        CheckBox? mirrorCheck = null;
+        if (info.HasSetup && hasSha)
+        {
+            mirrorCheck = new CheckBox
+            {
+                Content = "优先使用国内镜像加速下载（强制校验官方 SHA-256）",
+                IsChecked = CoreSvc.Settings.PreferUpdateMirror,
+                FontSize = 12.5
+            };
+            mirrorCheck.Checked += (_, _) => CoreSvc.Settings.SetPreferUpdateMirror(true);
+            mirrorCheck.Unchecked += (_, _) => CoreSvc.Settings.SetPreferUpdateMirror(false);
+            body.Children.Add(mirrorCheck);
+        }
+
         var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Value = 0, Height = 5, Visibility = Visibility.Collapsed };
         var statusText = new TextBlock
         {
@@ -1619,12 +1634,15 @@ public sealed partial class MainWindow : Window
             args.Cancel = true;
             if (downloading) return;
             downloading = true;
+            var useMirrorNow = mirrorCheck?.IsChecked == true;
+            if (mirrorCheck != null) mirrorCheck.IsEnabled = false;
             dlg.IsPrimaryButtonEnabled = false;
             dlg.IsSecondaryButtonEnabled = false;
             dlg.CloseButtonText = "取消下载";
             progressBar.Visibility = Visibility.Visible;
             statusText.Visibility = Visibility.Visible;
-            statusText.Text = "正在下载安装包并校验 SHA-256…";
+            var currentSource = useMirrorNow ? "国内镜像" : "GitHub 直连";
+            statusText.Text = $"正在通过{currentSource}下载安装包并校验 SHA-256…";
 
             _ = Task.Run(async () =>
             {
@@ -1635,13 +1653,19 @@ public sealed partial class MainWindow : Window
                         new Progress<double>(p => DispatcherQueue.TryEnqueue(() =>
                         {
                             progressBar.Value = p * 100.0;
-                            statusText.Text = $"正在下载安装包：{p * 100:0}%";
+                            statusText.Text = $"正在通过 {currentSource} 下载安装包：{p * 100:0}%";
                         })),
-                        cts.Token);
+                        cts.Token,
+                        preferMirror: useMirrorNow,
+                        onEndpointChanged: label =>
+                        {
+                            currentSource = label;
+                            DispatcherQueue.TryEnqueue(() => statusText.Text = $"正在连接 {label} 下载安装包…");
+                        });
                     if (cts.IsCancellationRequested) return;
                     DispatcherQueue.TryEnqueue(() =>
                     {
-                        statusText.Text = "校验通过，正在启动静默安装…";
+                        statusText.Text = "SHA-256 校验通过，正在启动静默安装…";
                         CoreUpdateService.LaunchSilentUpgradeAndExit(path, () => WinUiTrayService.Instance.RequestExit());
                     });
                 }
@@ -1654,7 +1678,8 @@ public sealed partial class MainWindow : Window
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         downloading = false;
-                        statusText.Text = $"下载失败：{ex.Message}（可点击重试或前往 GitHub 下载）";
+                        if (mirrorCheck != null) mirrorCheck.IsEnabled = true;
+                        statusText.Text = $"下载失败：{ex.Message}（可切换镜像选项后重试或前往 GitHub 下载）";
                         dlg.IsPrimaryButtonEnabled = true;
                         dlg.IsSecondaryButtonEnabled = allowSkip;
                         dlg.CloseButtonText = "以后再说";

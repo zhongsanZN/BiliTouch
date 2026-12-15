@@ -5,10 +5,9 @@ namespace BiliTouch.Helpers;
 /// <summary>
 /// 竖向滚轮 / 老式非精密触控板（Synaptics / ELAN / Alps）平滑滚动物理模型（纯函数，供 WinUI 3 与单元测试共享）：
 /// - 现代精密触控板（PTP）在 WinUI 3 中直走原生 120Hz DirectManipulation，不经过 WM_MOUSEWHEEL；
-/// - 老式非精密触控板与高分辨率滚轮通过 WM_MOUSEWHEEL 发送高频小增量（delta % 120 != 0）或高频连发 ±120，
-///   WinUI 3 原生 ScrollViewer 会将其放大叠加导致“轻轻一滑飞到底”；
-/// - 本模型严格按 delta 线性换算微增量，对老式驱动的高频连发 ±120 施加柔和自适应阻尼，
-///   并统一受设置页 TouchpadFeedSensitivity (25%~175%) 线性缩放。
+/// - 老式非精密触控板与高分辨率滚轮通过 WM_MOUSEWHEEL 发送高频小增量（delta % 120 != 0）或高频连发 ±120；
+/// - 微增量按 delta 严格线性换算；连发 ±120 采用连续平滑 EMA 包间隔阻尼（无阶跃断崖，滑速严格单调递增），
+///   统一受设置页 TouchpadFeedSensitivity (25%~175%) 线性缩放。
 /// </summary>
 public static class WheelScrollPhysics
 {
@@ -27,8 +26,11 @@ public static class WheelScrollPhysics
     /// <summary>精密微增量手势尾随缓冲窗口（毫秒）：避免同一手势末尾偶发一个 ±120 包突然跳档。</summary>
     public const long PrecisionGestureTailMs = 750;
 
-    /// <summary>判定“老式驱动高频连发 ±120”的同向最大包间隔（毫秒，对应 >= ~24Hz 连续滚动包）。</summary>
-    public const long RapidNotchIntervalMs = 42;
+    /// <summary>连续 ±120 流的包间隔上限（毫秒）：>= 110ms 视为普通离散鼠标滚轮，&lt; 110ms 平滑进入连发阻尼区间。</summary>
+    public const double ContinuousNotchUpperIntervalMs = 110.0;
+
+    /// <summary>高频 ±120 连发下限（毫秒，对应 ~62.5Hz），在该区间阻尼平滑收敛至 0.48。</summary>
+    public const double ContinuousNotchLowerIntervalMs = 16.0;
 
     /// <summary>单条滚轮流的会话状态（按 ScrollViewer 实例隔离）。</summary>
     public sealed class StreamState
@@ -36,14 +38,16 @@ public static class WheelScrollPhysics
         public long LastPacketTickMs;
         public int LastDirection;
         public long PrecisionStreamUntilMs;
-        public int RapidNotchBurstCount;
+        public double SmoothedIntervalMs = ContinuousNotchUpperIntervalMs;
+        public int ConsecutiveRapidPackets;
 
         public void Reset()
         {
             LastPacketTickMs = 0;
             LastDirection = 0;
             PrecisionStreamUntilMs = 0;
-            RapidNotchBurstCount = 0;
+            SmoothedIntervalMs = ContinuousNotchUpperIntervalMs;
+            ConsecutiveRapidPackets = 0;
         }
     }
 
@@ -80,7 +84,8 @@ public static class WheelScrollPhysics
         if (isPrecisionPacket)
         {
             state.PrecisionStreamUntilMs = nowMs + PrecisionGestureTailMs;
-            state.RapidNotchBurstCount = 0;
+            state.SmoothedIntervalMs = ContinuousNotchUpperIntervalMs;
+            state.ConsecutiveRapidPackets = 0;
             isContinuous = true;
 
             var rawPixels = -rawDelta * (PrecisionPixelsPerDeltaUnit * sens);
@@ -89,25 +94,33 @@ public static class WheelScrollPhysics
         }
         else
         {
-            if (!reversed && state.LastDirection == direction && dtMs <= RapidNotchIntervalMs)
-                state.RapidNotchBurstCount = Math.Min(state.RapidNotchBurstCount + 1, 20);
-            else if (reversed || dtMs > 120)
-                state.RapidNotchBurstCount = 0;
+            if (reversed || state.LastDirection != direction || dtMs >= ContinuousNotchUpperIntervalMs)
+            {
+                state.SmoothedIntervalMs = ContinuousNotchUpperIntervalMs;
+                state.ConsecutiveRapidPackets = 0;
+            }
+            else
+            {
+                var clampedDt = Math.Clamp((double)dtMs, ContinuousNotchLowerIntervalMs, ContinuousNotchUpperIntervalMs);
+                // EMA 平滑包间隔，消除老式驱动偶发抖动导致的逐帧快慢跳变
+                state.SmoothedIntervalMs = state.SmoothedIntervalMs * 0.55 + clampedDt * 0.45;
+                state.ConsecutiveRapidPackets = Math.Min(state.ConsecutiveRapidPackets + 1, 20);
+            }
 
             var isPageScroll = systemWheelScrollLines < 0;
+            var rawLines = Math.Clamp(systemWheelScrollLines <= 0 ? 3 : systemWheelScrollLines, 1, 8);
+            // 连续连发态下若系统行数设得极高（>4），平滑收敛上限避免老式触控板二次放大；离散鼠标单格完整保留系统设定
+            var effectiveLines = state.ConsecutiveRapidPackets >= 2 && rawLines > 4 ? 4 : rawLines;
             var baseNotch = isPageScroll
                 ? Math.Max(120.0, (viewportHeight > 0 ? viewportHeight : 600.0) * 0.85) * sens
-                : Math.Clamp(systemWheelScrollLines <= 0 ? 3 : systemWheelScrollLines, 1, 8) * NotchPixelsPerSystemLine * sens;
+                : effectiveLines * NotchPixelsPerSystemLine * sens;
 
-            // 老式 Synaptics/ELAN 兼容驱动会在双指滚动时以 40~100Hz 狂发 ±120，
-            // 对高频连发施加柔和阻尼使其回到接近 Chrome/精密触控板的线性可控速度，不影响单格鼠标拨轮。
-            var burstDamp = state.RapidNotchBurstCount switch
-            {
-                <= 1 => 1.0,
-                2 => 0.72,
-                3 => 0.55,
-                _ => 0.42
-            };
+            // 连续平滑阻尼（110ms -> 1.00，16ms -> 0.48）：无任何阈值断崖，总滚动速度随手指滑速严格单调递增
+            var t = Math.Clamp(
+                (ContinuousNotchUpperIntervalMs - state.SmoothedIntervalMs) /
+                (ContinuousNotchUpperIntervalMs - ContinuousNotchLowerIntervalMs),
+                0.0, 1.0);
+            var burstDamp = 1.0 - 0.52 * t;
 
             var notches = -rawDelta / 120.0;
             var rawPixels = notches * baseNotch * burstDamp;
@@ -120,7 +133,7 @@ public static class WheelScrollPhysics
             {
                 pixelDelta = rawPixels;
             }
-            isContinuous = state.RapidNotchBurstCount >= 2;
+            isContinuous = state.ConsecutiveRapidPackets >= 2;
         }
 
         state.LastPacketTickMs = nowMs;

@@ -377,6 +377,7 @@ public sealed partial class SettingsPage : Page
         CacheLocationText.Text = AppPaths.DownloadDir;
         DataDirText.Text = AppPaths.DataDir;
         AutoUpdateToggle.IsOn = s.AutoCheckUpdate;
+        PreferUpdateMirrorToggle.IsOn = s.PreferUpdateMirror;
         AppVersionSubtitleText.Text = $"{App.VersionText} · WinUI 3 原生版";
         RuntimeInfoText.Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture} · Windows App SDK 自包含 · libmpv D3D11 + Win2D";
 
@@ -1381,6 +1382,12 @@ public sealed partial class SettingsPage : Page
         CoreSvc.Settings.SetAutoCheckUpdate(AutoUpdateToggle.IsOn);
     }
 
+    private void OnPreferUpdateMirrorToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.SetPreferUpdateMirror(PreferUpdateMirrorToggle.IsOn);
+    }
+
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
         BtnCheckUpdate.IsEnabled = false;
@@ -1667,16 +1674,23 @@ public sealed partial class SettingsPage : Page
             MigrationBackupService.CreateBackup($"回退至 {target.TagName} 前自动备份", App.VersionText, target.TagName, isPreMigration: false, customPrefix: "pre-rollback");
             RefreshBackupSnapshotsUi();
 
-            // 2. 下载目标版本安装包并校验 SHA-256（含 504 API 备选端点与 3 次重试）
-            RollbackStatusText.Text = $"正在下载 {target.TagName} 安装包…";
+            // 2. 下载目标版本安装包并校验 SHA-256（支持国内镜像加速与自动多源容灾）
+            var activeEndpoint = CoreSvc.Settings.PreferUpdateMirror ? "国内镜像" : "GitHub 直连";
+            RollbackStatusText.Text = $"正在通过 {activeEndpoint} 下载 {target.TagName} 安装包…";
             var installerPath = await CoreUpdateService.DownloadInstallerAsync(
                 target,
                 new Progress<double>(p => DispatcherQueue.TryEnqueue(() =>
                 {
                     RollbackProgressBar.Value = p * 100.0;
-                    RollbackStatusText.Text = $"正在下载 {target.TagName} 安装包：{p * 100:0}%";
+                    RollbackStatusText.Text = $"正在通过 {activeEndpoint} 下载 {target.TagName} 安装包：{p * 100:0}%";
                 })),
-                CancellationToken.None);
+                CancellationToken.None,
+                preferMirror: CoreSvc.Settings.PreferUpdateMirror,
+                onEndpointChanged: label =>
+                {
+                    activeEndpoint = label;
+                    DispatcherQueue.TryEnqueue(() => RollbackStatusText.Text = $"正在连接 {label} 下载 {target.TagName} 安装包…");
+                });
 
             // 3. 如勾选，在启动安装器前还原 pre-0.4.0 备份配置并冻结写盘（防止退出 Flush 把 0.4.0 配置覆盖回去）
             if (restoreBackup != null)

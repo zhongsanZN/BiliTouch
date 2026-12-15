@@ -461,6 +461,12 @@ public class SettingsStore
     /// <summary>启动后自动检查更新(默认开; 关掉后仍可在设置页手动检查)</summary>
     public bool AutoCheckUpdate { get; set; } = true;
 
+    /// <summary>更新/版本回退下载安装包时是否优先使用国内加速镜像（强制校验官方 SHA-256）</summary>
+    public bool PreferUpdateMirror { get; set; } = false;
+
+    /// <summary>可选自定义 GitHub Release 加速镜像前缀（仅允许 https://）</summary>
+    public string CustomUpdateMirrorPrefix { get; set; } = "";
+
     /// <summary>用户点过「跳过此版本」的版本号(空 = 没跳过; 只影响自动检查, 见 UpdateChecker.AutoCheckAsync)</summary>
     public string SkippedVersion { get; set; } = "";
 
@@ -904,6 +910,8 @@ public class SettingsStore
         // 以下几项老配置都缺字段, 靠属性初始化值兜底(true / 空串), 不需要版本号兼容。
         CloseToTray = s.CloseToTray;
         AutoCheckUpdate = s.AutoCheckUpdate;
+        PreferUpdateMirror = s.PreferUpdateMirror;
+        CustomUpdateMirrorPrefix = CoreUpdateService.NormalizeMirrorPrefix(s.CustomUpdateMirrorPrefix) ?? "";
         SkippedVersion = s.SkippedVersion ?? "";
         NoLogin1080P = s.NoLogin1080P;
 
@@ -1146,6 +1154,8 @@ public class SettingsStore
         SponsorBlockCategories = SponsorBlockCategories,
         CloseToTray = CloseToTray,
         AutoCheckUpdate = AutoCheckUpdate,
+        PreferUpdateMirror = PreferUpdateMirror,
+        CustomUpdateMirrorPrefix = CustomUpdateMirrorPrefix,
         SkippedVersion = SkippedVersion,
         NoLogin1080P = NoLogin1080P,
         HardwareAccelerationEnabled = HardwareAccelerationEnabled,
@@ -1329,6 +1339,23 @@ public class SettingsStore
     {
         if (AutoCheckUpdate == value) return;
         AutoCheckUpdate = value;
+        Save();
+    }
+
+    /// <summary>改"更新下载优先使用国内镜像"并落盘</summary>
+    public void SetPreferUpdateMirror(bool value)
+    {
+        if (PreferUpdateMirror == value) return;
+        PreferUpdateMirror = value;
+        Save();
+    }
+
+    /// <summary>改可选自定义更新镜像前缀并落盘</summary>
+    public void SetCustomUpdateMirrorPrefix(string? prefix)
+    {
+        var next = CoreUpdateService.NormalizeMirrorPrefix(prefix) ?? "";
+        if (string.Equals(CustomUpdateMirrorPrefix, next, StringComparison.Ordinal)) return;
+        CustomUpdateMirrorPrefix = next;
         Save();
     }
 

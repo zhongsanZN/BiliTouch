@@ -39,6 +39,10 @@ public static class WinUiImageCache
     private static readonly HttpClient Http = CreatePrimaryHttpClient();
     private static readonly Lazy<HttpClient> FallbackHttp = new(CreateFallbackHttpClient);
     private static readonly Lazy<HttpClient> NoProxyHttp = new(CreateNoProxyHttpClient);
+    private static readonly Lazy<HttpClient> DirectDohHttp = new(CreateDirectDohHttpClient);
+
+    private static long _directDohPreferredUntilTicks;
+    private const long DirectDohPromoteDurationMs = 5 * 60 * 1000;
 
     private static readonly ConcurrentDictionary<string, Task<CachedImagePayload?>> InFlight = new();
     private static readonly ConcurrentDictionary<string, byte[]> MemoryFallbackCache = new();
@@ -60,6 +64,7 @@ public static class WinUiImageCache
     private static long _streamFallbackCount;
     private static long _writeableFallbackCount;
     private static long _noProxyRecoveryCount;
+    private static long _dohRecoveryCount;
     private static int _reportedErrorCount;
     private const int MaxReportedErrorsPerSession = 8;
     private static volatile string _lastErrorSummary = "";
@@ -111,9 +116,27 @@ public static class WinUiImageCache
             AutomaticDecompression = DecompressionMethods.All,
             AllowAutoRedirect = true,
             MaxConnectionsPerServer = 8,
-            ConnectTimeout = TimeSpan.FromSeconds(6),
+            ConnectTimeout = TimeSpan.FromSeconds(5),
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30)
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+            ConnectCallback = (ctx, ct) => NetworkSocketHelper.ConnectWithFixedPreferenceAsync(ctx, preferIpv4: true, ct)
+        }) { Timeout = TimeSpan.FromSeconds(10) };
+        ApplyImageHeaders(c);
+        return c;
+    }
+
+    private static HttpClient CreateDirectDohHttpClient()
+    {
+        var c = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            MaxConnectionsPerServer = 12,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+            ConnectCallback = NetworkSocketHelper.ConnectViaDohIpv4Async
         }) { Timeout = TimeSpan.FromSeconds(10) };
         ApplyImageHeaders(c);
         return c;
@@ -171,13 +194,14 @@ public static class WinUiImageCache
         var streamFb = Interlocked.Read(ref _streamFallbackCount);
         var wbFb = Interlocked.Read(ref _writeableFallbackCount);
         var noProxy = Interlocked.Read(ref _noProxyRecoveryCount);
+        var doh = Interlocked.Read(ref _dohRecoveryCount);
 
         var sb = new StringBuilder();
         sb.Append($"WebP={webp} · 成功 {loaded} · 网络失败 {netFail} · 磁盘失败 {diskFail} · 解码失败 {decFail}");
         if (streamFb > 0 || wbFb > 0)
             sb.Append($" · 回退(流={streamFb}/像素={wbFb})");
-        if (noProxy > 0)
-            sb.Append($" · 直连恢复 {noProxy}");
+        if (noProxy > 0 || doh > 0)
+            sb.Append($" · 容灾恢复(直连={noProxy}/DoH={doh})");
         var last = _lastErrorSummary;
         if (!string.IsNullOrWhiteSpace(last))
             sb.Append($" · 最近异常: {last}");
@@ -1038,6 +1062,20 @@ public static class WinUiImageCache
     private static async Task<byte[]?> DownloadImageBytesAsync(string url)
     {
         string? lastFail = null;
+        var isBfs = BiliImageUrlHelper.IsBiliBfsUrl(url);
+
+        // 若近期已证实默认通道对 hdslb.com 不通且 DoH 直连有效，直接优先走 DoH IPv4，避免每张图白等 6s 超时
+        if (isBfs && Environment.TickCount64 < Volatile.Read(ref _directDohPreferredUntilTicks))
+        {
+            var (fastBytes, fastNotFound, fastErr) = await TryFetchOnceAsync(DirectDohHttp.Value, url, forceHttp11: false).ConfigureAwait(false);
+            if (fastBytes != null)
+            {
+                Interlocked.Increment(ref _dohRecoveryCount);
+                return fastBytes;
+            }
+            if (fastNotFound) return null;
+            lastFail = fastErr;
+        }
 
         // 通道 0：主通道（双栈 Happy Eyeballs + 系统代理）
         var (bytes0, hardNotFound, err0) = await TryFetchOnceAsync(Http, url, forceHttp11: false).ConfigureAwait(false);
@@ -1045,24 +1083,40 @@ public static class WinUiImageCache
         if (hardNotFound) return null;
         lastFail = err0;
 
-        try { await Task.Delay(120).ConfigureAwait(false); } catch { }
+        try { await Task.Delay(100).ConfigureAwait(false); } catch { }
 
-        // 通道 1：干净 HTTP/1.1 回退通道（不走自定义 ConnectCallback，规避部分代理/TUN/HTTP2 兼容性异常）
+        // 通道 1：干净 HTTP/1.1 回退通道（不走自定义 ConnectCallback，规避部分代理/HTTP2 兼容性异常）
         var (bytes1, hardNotFound1, err1) = await TryFetchOnceAsync(FallbackHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
         if (bytes1 != null) return bytes1;
         if (hardNotFound1) return null;
         if (!string.IsNullOrEmpty(err1)) lastFail = err1;
 
-        // 通道 2：仅当系统代理处于激活态且前两路均失败时，自动尝试直连拉图（解决 Clash 分流规则误伤 hdslb.com）
+        // 通道 2：仅当系统代理处于激活态时，尝试绕过代理 + IPv4 优先直连（解决系统代理分流规则误伤 + IPv6 黑洞）
         if (IsSystemProxyActiveFor(url))
         {
-            var (bytes2, _, err2) = await TryFetchOnceAsync(NoProxyHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
+            var (bytes2, hardNotFound2, err2) = await TryFetchOnceAsync(NoProxyHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
             if (bytes2 != null)
             {
                 Interlocked.Increment(ref _noProxyRecoveryCount);
                 return bytes2;
             }
+            if (hardNotFound2) return null;
             if (!string.IsNullOrEmpty(err2)) lastFail = err2;
+        }
+
+        // 通道 3：对 B 站 BFS 图床使用纯 IP DoH (223.5.5.5 / 1.12.12.12) 解析真实国内公网 IPv4 直连，
+        // 同步解决 Clash TUN Fake-IP 规则漏配 hdslb.com、脏 hosts、校园网 IPv6 黑洞，且保留完整 TLS 域名证书校验。
+        if (isBfs)
+        {
+            var (bytes3, hardNotFound3, err3) = await TryFetchOnceAsync(DirectDohHttp.Value, url, forceHttp11: false).ConfigureAwait(false);
+            if (bytes3 != null)
+            {
+                Volatile.Write(ref _directDohPreferredUntilTicks, Environment.TickCount64 + DirectDohPromoteDurationMs);
+                Interlocked.Increment(ref _dohRecoveryCount);
+                return bytes3;
+            }
+            if (hardNotFound3) return null;
+            if (!string.IsNullOrEmpty(err3)) lastFail = err3;
         }
 
         Interlocked.Increment(ref _networkFailCount);

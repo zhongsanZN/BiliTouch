@@ -1158,6 +1158,15 @@
                                     <ToggleSwitch x:Name="AutoUpdateToggle" HorizontalAlignment="Right" OffContent="" OnContent="" MinWidth="0" Toggled="OnAutoUpdateToggled" />
                                 </Grid>
                                 <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center" Spacing="2" Margin="0,0,64,0">
+                                        <TextBlock Text="更新下载优先使用国内镜像" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="开启后更新与版本回退优先走国内加速镜像，并强制校验 GitHub 官方 SHA-256；关闭时直连失败也会自动回退镜像"
+                                                   FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="PreferUpdateMirrorToggle" HorizontalAlignment="Right" OffContent="" OnContent="" MinWidth="0" Toggled="OnPreferUpdateMirrorToggled" />
+                                </Grid>
+                                <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
                                 <Grid ColumnSpacing="12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

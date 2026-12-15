@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using BiliTouch.Services;
@@ -101,6 +103,146 @@ public static class NetworkSocketHelper
             () => preferIpv4,
             ct);
 
+    private static readonly ConcurrentDictionary<string, (IPAddress[] Addrs, long ExpireTicks)> DohCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Lazy<HttpClient> DohHttp = new(() =>
+    {
+        var c = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            ConnectTimeout = TimeSpan.FromSeconds(3),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3)
+        }) { Timeout = TimeSpan.FromSeconds(4) };
+        c.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/dns-json,application/json");
+        return c;
+    });
+
+    private static readonly string[] DohJsonEndpoints =
+    {
+        "https://223.5.5.5/resolve",
+        "https://1.12.12.12/resolve"
+    };
+
+    /// <summary>识别 Clash Fake-IP (198.18.0.0/15)、回环及内网保留 IPv4，供诊断标识与 DoH 过滤使用。</summary>
+    public static bool IsFakeOrNonPublicIpv4(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var b = ip.GetAddressBytes();
+        return b[0] == 0
+            || b[0] == 10
+            || b[0] == 127
+            || (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
+            || (b[0] == 169 && b[1] == 254)
+            || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+            || (b[0] == 192 && b[1] == 168)
+            || (b[0] == 198 && (b[1] == 18 || b[1] == 19));
+    }
+
+    public static bool IsClashFakeIp(IPAddress ip)
+    {
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] == 198 && (b[1] == 18 || b[1] == 19);
+        }
+        // Clash Fake-IPv6 默认段 2001:2::/48 或 fc00::/7
+        var s = ip.ToString();
+        return s.StartsWith("2001:2::", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("fc", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("fd", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 直接向纯 IP 国内公共 DoH（阿里 223.5.5.5 / 腾讯 1.12.12.12）查询真实公网 IPv4，
+    /// 不依赖系统 DNS，用于常规代理规则漏配 / TUN Fake-IP / 校园网 IPv6 黑洞时的直连容灾。
+    /// </summary>
+    public static async Task<IPAddress[]> ResolveIpv4ViaDohAsync(string host, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return Array.Empty<IPAddress>();
+        if (IPAddress.TryParse(host, out var literal))
+            return literal.AddressFamily == AddressFamily.InterNetwork ? new[] { literal } : Array.Empty<IPAddress>();
+
+        var now = Environment.TickCount64;
+        if (DohCache.TryGetValue(host, out var cached) && now < cached.ExpireTicks && cached.Addrs.Length > 0)
+            return cached.Addrs;
+
+        foreach (var endpoint in DohJsonEndpoints)
+        {
+            try
+            {
+                var url = $"{endpoint}?name={Uri.EscapeDataString(host)}&type=A";
+                using var resp = await DohHttp.Value.GetAsync(url, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) continue;
+                var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var parsed = ParseDohIpv4Answers(json);
+                if (parsed.Length > 0)
+                {
+                    DohCache[host] = (parsed, Environment.TickCount64 + 10 * 60 * 1000);
+                    return parsed;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // 当前 DoH 不可达则顺延尝试下一节点
+            }
+        }
+        return Array.Empty<IPAddress>();
+    }
+
+    public static IPAddress[] ParseDohIpv4Answers(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<IPAddress>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("Answer", out var answers) || answers.ValueKind != JsonValueKind.Array)
+                return Array.Empty<IPAddress>();
+
+            var list = new List<IPAddress>();
+            var seen = new HashSet<IPAddress>();
+            foreach (var item in answers.EnumerateArray())
+            {
+                if (!item.TryGetProperty("type", out var typeEl) || !typeEl.TryGetInt32(out var recType) || recType != 1)
+                    continue;
+                if (!item.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.String)
+                    continue;
+                if (IPAddress.TryParse(dataEl.GetString(), out var ip) &&
+                    ip.AddressFamily == AddressFamily.InterNetwork &&
+                    !IsFakeOrNonPublicIpv4(ip) &&
+                    seen.Add(ip))
+                {
+                    list.Add(ip);
+                }
+            }
+            return list.ToArray();
+        }
+        catch
+        {
+            return Array.Empty<IPAddress>();
+        }
+    }
+
+    /// <summary>
+    /// 通过 DoH 解析的真实公网 IPv4 建立 TCP 连接（保留 SocketsHttpHandler 原始主机名 SNI 与完整 TLS 证书链校验）。
+    /// </summary>
+    public static async ValueTask<Stream> ConnectViaDohIpv4Async(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        var host = context.DnsEndPoint.Host;
+        var port = context.DnsEndPoint.Port;
+        var addrs = await ResolveIpv4ViaDohAsync(host, ct).ConfigureAwait(false);
+        if (addrs.Length == 0)
+            throw new SocketException((int)SocketError.HostNotFound);
+
+        var candidates = OrderCandidates(addrs, preferIpv4: true, maxCandidates: 4);
+        return await ConnectCandidatesWithHappyEyeballsAsync(candidates, port, ct, DefaultStaggerDelayMs).ConfigureAwait(false);
+    }
+
     public static async ValueTask<Stream> ConnectWithHappyEyeballsAsync(
         string host,
         int port,
@@ -118,6 +260,15 @@ public static class NetworkSocketHelper
         var candidates = OrderCandidates(addrs, preferIpv4Provider());
         if (candidates.Count == 0)
             throw new SocketException((int)SocketError.HostNotFound);
+        return await ConnectCandidatesWithHappyEyeballsAsync(candidates, port, ct, staggerDelayMs).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<Stream> ConnectCandidatesWithHappyEyeballsAsync(
+        IReadOnlyList<IPAddress> candidates,
+        int port,
+        CancellationToken ct,
+        int staggerDelayMs)
+    {
         if (candidates.Count == 1)
             return await ConnectSingleAsync(candidates[0], port, ct).ConfigureAwait(false);
 

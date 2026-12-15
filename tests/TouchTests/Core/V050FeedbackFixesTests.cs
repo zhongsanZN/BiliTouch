@@ -151,7 +151,37 @@ internal static class V050FeedbackFixesTests
         check(!BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://example.com/a@480w.jpg"),
             "Non-BFS host is not treated as BFS server-downscaled");
 
-        // 4. 封面图床诊断结论验证
+        // 4. 封面图床诊断结论验证 & DoH IPv4 解析/Fake-IP 过滤
+        var dohJson = """{"Status":0,"Answer":[{"name":"i0.hdslb.com","type":5,"data":"cdn.example."},{"name":"i0.hdslb.com","type":1,"data":"198.18.1.117"},{"name":"i0.hdslb.com","type":1,"data":"127.0.0.1"},{"name":"i0.hdslb.com","type":1,"data":"163.142.155.21"},{"name":"i0.hdslb.com","type":1,"data":"183.3.203.14"}]}""";
+        var dohIps = NetworkSocketHelper.ParseDohIpv4Answers(dohJson);
+        check(dohIps.Length == 2 && dohIps[0].ToString() == "163.142.155.21" && dohIps[1].ToString() == "183.3.203.14",
+            $"ParseDohIpv4Answers filters Fake-IP/loopback/CNAME and keeps public IPv4 (count={dohIps.Length})");
+        check(NetworkSocketHelper.IsClashFakeIp(System.Net.IPAddress.Parse("198.18.1.117"))
+              && !NetworkSocketHelper.IsClashFakeIp(System.Net.IPAddress.Parse("163.142.155.21")),
+            "IsClashFakeIp distinguishes Clash 198.18.x.x from public IPv4");
+
+        // 5. 更新镜像端点排序与强制 SHA-256 安全守卫
+        check(CoreUpdateService.NormalizeMirrorPrefix("https://ghfast.top") == "https://ghfast.top/"
+              && CoreUpdateService.NormalizeMirrorPrefix("http://insecure.example") == null,
+            "NormalizeMirrorPrefix accepts https:// and rejects non-https URLs");
+        var dummySha = new string('a', 64);
+        var infoWithSha = new CoreUpdateInfo(new Version(0, 5, 0), "v0.5.0-fix4", "t", "n",
+            "https://github.com/zhongsanZN/BiliTouch/releases/tag/v0.5.0-fix4",
+            "https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.0-fix4/BiliTouch-0.5.0-fix4-setup.exe",
+            70_000_000, dummySha, 12345);
+        var mirrorFirst = CoreUpdateService.BuildDownloadEndpoints(infoWithSha, preferMirror: true);
+        var directFirst = CoreUpdateService.BuildDownloadEndpoints(infoWithSha, preferMirror: false);
+        check(mirrorFirst[0].Url.StartsWith("https://ghfast.top/https://github.com/", StringComparison.Ordinal)
+              && mirrorFirst[mirrorFirst.Count - 2].Url == infoWithSha.SetupUrl,
+            "preferMirror=true puts verified mirror first and retains GitHub direct fallback");
+        check(directFirst[0].Url == infoWithSha.SetupUrl
+              && directFirst[directFirst.Count - 1].Url.StartsWith("https://gh-proxy.com/", StringComparison.Ordinal),
+            "preferMirror=false puts GitHub direct first and retains mirror fallback");
+        var infoNoSha = infoWithSha with { SetupSha256 = null };
+        var noShaEndpoints = CoreUpdateService.BuildDownloadEndpoints(infoNoSha, preferMirror: true);
+        check(noShaEndpoints.Count == 2 && noShaEndpoints[0].Url == infoNoSha.SetupUrl,
+            "Legacy release without SHA-256 refuses untrusted mirrors even when preferMirror=true");
+
         var imgFailChecks = new List<DiagnosticCheckItem>
         {
             new("net", "本机网络与代理", DiagnosticStatus.Pass, 5, "正常"),
@@ -217,12 +247,29 @@ internal static class V050FeedbackFixesTests
             total50 += WheelScrollPhysics.ComputeStep(st50, -20, 1000 + i * 10, sensitivityPercent: 50, systemWheelScrollLines: 3, viewportHeight: 800).PixelDelta;
         check(Math.Abs(total50 - 67.5) < 0.01, $"50% sensitivity halves micro-delta travel to 67.5 DIP (actual={total50:F2})");
 
-        // 3. 老式驱动兼容模式高频连发 ±120（每 16ms 一个 -120，连发 10 包）：自动触发柔和阻尼不飞屏
+        // 3. 老式驱动兼容模式高频连发 ±120（每 16ms 一个 -120，连发 10 包）：平滑阻尼不飞屏
         var stBurst = new WheelScrollPhysics.StreamState();
         double burstTotal = 0;
         for (var i = 0; i < 10; i++)
             burstTotal += WheelScrollPhysics.ComputeStep(stBurst, -120, 2000 + i * 16, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800).PixelDelta;
-        check(burstTotal > 350 && burstTotal < 500, $"Rapid legacy 10x(-120) burst damped to comfortable ~430 DIP (actual={burstTotal:F1})");
+        check(burstTotal > 350 && burstTotal < 520, $"Rapid legacy 10x(-120) burst damped smoothly (actual={burstTotal:F1})");
+
+        // 3b. 消除“布朗运动”：不同滑速（90ms -> 60ms -> 45ms -> 30ms -> 16ms）对应稳态滚动速度严格单调递增，无 42ms 断崖
+        double MeasureSteadySpeed(int intervalMs)
+        {
+            var st = new WheelScrollPhysics.StreamState();
+            double lastDelta = 0;
+            for (var i = 0; i < 12; i++)
+                lastDelta = WheelScrollPhysics.ComputeStep(st, -120, 10000 + i * intervalMs, 100, 3, 800).PixelDelta;
+            return lastDelta * (1000.0 / intervalMs);
+        }
+        var v90 = MeasureSteadySpeed(90);
+        var v60 = MeasureSteadySpeed(60);
+        var v45 = MeasureSteadySpeed(45);
+        var v30 = MeasureSteadySpeed(30);
+        var v16 = MeasureSteadySpeed(16);
+        check(v90 < v60 && v60 < v45 && v45 < v30 && v30 < v16,
+            $"Legacy ±120 scroll speed strictly monotonic across swipe rates ({v90:F0} < {v60:F0} < {v45:F0} < {v30:F0} < {v16:F0} DIP/s)");
 
         // 4. 常规离散鼠标滚轮（150ms 间隔 -120）：单格保持清脆 78 DIP（3 行 × 26）且 IsContinuous=false
         var stMouse = new WheelScrollPhysics.StreamState();

@@ -37,9 +37,10 @@ public static class WinUiWheelScroll
     private sealed class Motion
     {
         public readonly WheelScrollPhysics.StreamState Stream = new();
+        public double Current;
         public double Target;
-        public double Applied;
-        public double Observed;
+        public double EnvelopeMin;
+        public double EnvelopeMax;
         public long LastFrameTicks;
         public long LastInputTicks;
         public bool Active;
@@ -192,23 +193,27 @@ public static class WinUiWheelScroll
         var currentOffset = viewer.VerticalOffset;
         if (!motion.Active)
         {
-            motion.Target = motion.Applied = motion.Observed = currentOffset;
+            motion.Current = motion.Target = motion.EnvelopeMin = motion.EnvelopeMax = currentOffset;
             motion.LastFrameTicks = nowTicks;
             motion.Active = true;
             Active.Add(viewer);
         }
         else if (WasMovedExternally(viewer, motion))
         {
-            motion.Target = motion.Applied = motion.Observed = currentOffset;
+            motion.Current = motion.Target = motion.EnvelopeMin = motion.EnvelopeMax = currentOffset;
         }
         else if (step.DirectionReversed)
         {
             // 反向滚动立刻截断残余过冲，避免先飘完旧方向再回头
-            motion.Target = currentOffset;
+            motion.Target = motion.Current;
+            motion.EnvelopeMin = Math.Min(currentOffset, motion.Current);
+            motion.EnvelopeMax = Math.Max(currentOffset, motion.Current);
         }
 
         motion.IsContinuous = step.IsContinuous;
         motion.Target = Math.Clamp(motion.Target + step.PixelDelta, 0.0, viewer.ScrollableHeight);
+        motion.EnvelopeMin = Math.Min(motion.EnvelopeMin, Math.Min(motion.Current, motion.Target));
+        motion.EnvelopeMax = Math.Max(motion.EnvelopeMax, Math.Max(motion.Current, motion.Target));
         motion.LastInputTicks = nowTicks;
 
         if (!_rendering)
@@ -233,19 +238,25 @@ public static class WinUiWheelScroll
 
             var dt = Stopwatch.GetElapsedTime(motion.LastFrameTicks, nowTicks).TotalSeconds;
             motion.LastFrameTicks = nowTicks;
-            motion.Target = Math.Clamp(motion.Target, 0.0, viewer.ScrollableHeight);
+            var maxScroll = viewer.ScrollableHeight;
+            motion.Target = Math.Clamp(motion.Target, 0.0, maxScroll);
+            motion.Current = Math.Clamp(motion.Current, 0.0, maxScroll);
 
-            var current = viewer.VerticalOffset;
-            if (motion.IsContinuous && Math.Abs(motion.Target - motion.Applied) < 0.01 && Math.Abs(motion.Target - current) < 0.5)
+            if (Math.Abs(motion.Target - motion.Current) < 0.01)
             {
-                if (Stopwatch.GetElapsedTime(motion.LastInputTicks, nowTicks).TotalMilliseconds >= PrecisionIdleMs)
+                if (!motion.IsContinuous ||
+                    Stopwatch.GetElapsedTime(motion.LastInputTicks, nowTicks).TotalMilliseconds >= PrecisionIdleMs)
+                {
                     Stop(viewer);
+                }
                 continue;
             }
 
-            var next = WheelScrollPhysics.AdvanceOffset(current, motion.Target, dt, motion.IsContinuous);
-            motion.Observed = current;
-            motion.Applied = next;
+            // 基于本引擎维护的权威 Current 逐帧平滑推进（绝不受 WinUI ChangeView 异步滞后 1~2 帧回读干扰）
+            var next = WheelScrollPhysics.AdvanceOffset(motion.Current, motion.Target, dt, motion.IsContinuous);
+            motion.Current = next;
+            motion.EnvelopeMin = Math.Min(motion.EnvelopeMin, next);
+            motion.EnvelopeMax = Math.Max(motion.EnvelopeMax, next);
             viewer.ChangeView(null, next, null, disableAnimation: true);
 
             if (!motion.IsContinuous && Math.Abs(motion.Target - next) < 0.01)
@@ -253,15 +264,19 @@ public static class WinUiWheelScroll
         }
     }
 
-    private static bool WasMovedExternally(ScrollViewer viewer, Motion motion) =>
-        Math.Abs(viewer.VerticalOffset - motion.Applied) > 2.5 &&
-        Math.Abs(viewer.VerticalOffset - motion.Observed) > 2.5;
+    // 仅当外部（拖拽滚动条 / 快捷键 Home/End / 代码置顶）把偏移带离本次手势包络区间超过 24px 时才中止，
+    // 彻底杜绝 WinUI 3 ChangeView 异步落后 1~2 帧时误杀中途惯性导致的“时快时慢布朗运动”。
+    private static bool WasMovedExternally(ScrollViewer viewer, Motion motion)
+    {
+        var actual = viewer.VerticalOffset;
+        return actual < motion.EnvelopeMin - 24.0 || actual > motion.EnvelopeMax + 24.0;
+    }
 
     public static void Cancel(ScrollViewer viewer)
     {
         if (Motions.TryGetValue(viewer, out var motion))
         {
-            motion.Target = motion.Applied = motion.Observed = viewer.VerticalOffset;
+            motion.Current = motion.Target = motion.EnvelopeMin = motion.EnvelopeMax = viewer.VerticalOffset;
             motion.IsContinuous = false;
             motion.Stream.Reset();
         }

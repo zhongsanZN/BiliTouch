@@ -498,6 +498,20 @@ public static class NetworkDiagnosticService
         var uri = new Uri("https://i0.hdslb.com/bfs/face/member/noface.jpg@160w.jpg");
         var cacheDiag = "";
         try { cacheDiag = CoreHost.ImageCacheDiagnosticsProvider?.Invoke() ?? ""; } catch { }
+
+        var dnsTag = "";
+        try
+        {
+            var resolved = await Dns.GetHostAddressesAsync(uri.Host, ct).ConfigureAwait(false);
+            if (resolved.Length > 0)
+            {
+                var hasFake = resolved.Any(NetworkSocketHelper.IsClashFakeIp);
+                var preview = string.Join(", ", resolved.Take(2).Select(a => a.ToString()));
+                dnsTag = hasFake ? $"系统DNS={preview}(疑似代理Fake-IP)" : $"系统DNS={preview}";
+            }
+        }
+        catch { }
+
         var sw = Stopwatch.StartNew();
         try
         {
@@ -512,7 +526,7 @@ public static class NetworkDiagnosticService
                 return new DiagnosticCheckItem(
                     "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                     $"图床返回 HTTP {(int)resp.StatusCode}",
-                    string.IsNullOrEmpty(cacheDiag) ? $"GET {uri.Host}{uri.AbsolutePath}" : cacheDiag,
+                    JoinDiagParts($"GET {uri.Host}{uri.AbsolutePath}", dnsTag, cacheDiag),
                     "封面图床被拦截或异常，请检查代理软件对 hdslb.com 的分流规则或尝试切换直连。");
             }
 
@@ -522,12 +536,12 @@ public static class NetworkDiagnosticService
                 return new DiagnosticCheckItem(
                     "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                     $"返回内容异常（非原生图片格式: {fmt}, {bytes.Length}B）",
-                    string.IsNullOrEmpty(cacheDiag) ? $"GET {uri.Host}" : cacheDiag,
+                    JoinDiagParts($"GET {uri.Host}", dnsTag, cacheDiag),
                     "图床可能被校园网认证页、安全软件或代理节点劫持，请在浏览器打开 i0.hdslb.com 核实。");
             }
 
             var slow = sw.ElapsedMilliseconds > 2500;
-            var detail = $"HTTP 200 · {fmt} {bytes.Length}B" + (string.IsNullOrEmpty(cacheDiag) ? "" : $" · {cacheDiag}");
+            var detail = JoinDiagParts($"HTTP 200 · {fmt} {bytes.Length}B", dnsTag, cacheDiag);
             return new DiagnosticCheckItem(
                 "imgcdn", "封面图床 (hdslb.com)", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
                 slow ? "连通正常但延迟偏高" : "图床拉取与格式校验正常",
@@ -537,12 +551,67 @@ public static class NetworkDiagnosticService
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             sw.Stop();
-            var detail = ApiErrorFormatter.DescribeException(ex, uri) + (string.IsNullOrEmpty(cacheDiag) ? "" : $" · {cacheDiag}");
+            var primaryErr = ApiErrorFormatter.DescribeException(ex, uri);
+
+            // 主通道超时/失败时自动加测纯 IP DoH (223.5.5.5 / 1.12.12.12) 直连 IPv4，快速定位代理分流或 DNS 异常
+            var dohProbe = await ProbeCoverCdnViaDohAsync(uri, ct).ConfigureAwait(false);
+            if (dohProbe.Ok)
+            {
+                return new DiagnosticCheckItem(
+                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Warn, dohProbe.Ms,
+                    "默认通道连接失败，但 DoH 直连国内 IPv4 可达（客户端将自动容灾）",
+                    JoinDiagParts($"主通道失败: {primaryErr}", dnsTag, $"DoH直连正常({dohProbe.Ms} ms, {dohProbe.IpPreview})", cacheDiag),
+                    "建议在代理规则（如 Clash）中添加 DOMAIN-SUFFIX,hdslb.com,DIRECT，或检查本机 DNS / hosts；客户端已自动启用封面 DoH 直连兜底。");
+            }
+
             return new DiagnosticCheckItem(
                 "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                 "封面图床连接失败",
-                detail,
+                JoinDiagParts(primaryErr, dnsTag, string.IsNullOrEmpty(dohProbe.Err) ? "" : $"DoH直连亦失败: {dohProbe.Err}", cacheDiag),
                 "视频封面与头像均托管在 hdslb.com；请检查代理分流规则（建议 hdslb.com 走 DIRECT）、防火墙或 DNS。");
+        }
+    }
+
+    private static string JoinDiagParts(params string[] parts) =>
+        string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p)));
+
+    private static async Task<(bool Ok, long Ms, string IpPreview, string? Err)> ProbeCoverCdnViaDohAsync(Uri uri, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var ips = await NetworkSocketHelper.ResolveIpv4ViaDohAsync(uri.Host, ct).ConfigureAwait(false);
+            if (ips.Length == 0)
+            {
+                sw.Stop();
+                return (false, sw.ElapsedMilliseconds, "", "DoH 无 IPv4 返回");
+            }
+
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AutomaticDecompression = DecompressionMethods.All,
+                AllowAutoRedirect = true,
+                ConnectTimeout = TimeSpan.FromSeconds(5),
+                ConnectCallback = NetworkSocketHelper.ConnectViaDohIpv4Async
+            };
+            using var dohClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(7) };
+            dohClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", ProbeUa);
+            dohClient.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.bilibili.com/");
+            dohClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "image/jpeg,image/png,image/*,*/*;q=0.8");
+
+            using var resp = await dohClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            sw.Stop();
+            var fmt = BiliImageUrlHelper.DetectFormat(bytes);
+            if (resp.IsSuccessStatusCode && fmt is ImageBytesFormat.Jpeg or ImageBytesFormat.Png or ImageBytesFormat.Gif or ImageBytesFormat.Bmp)
+                return (true, sw.ElapsedMilliseconds, ips[0].ToString(), null);
+            return (false, sw.ElapsedMilliseconds, ips[0].ToString(), $"HTTP {(int)resp.StatusCode} ({fmt})");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            return (false, sw.ElapsedMilliseconds, "", ex.GetType().Name);
         }
     }
 

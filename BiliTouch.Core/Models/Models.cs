@@ -1826,6 +1826,12 @@ public class AppSettings
     /// </summary>
     public bool AutoCheckUpdate { get; set; } = true;
 
+    /// <summary>更新/回退下载安装包时是否优先使用国内加速镜像（仅在具备官方 SHA-256 校验值时启用）</summary>
+    public bool PreferUpdateMirror { get; set; } = false;
+
+    /// <summary>可选自定义 GitHub Release 加速镜像前缀（如 https://ghfast.top/）</summary>
+    public string CustomUpdateMirrorPrefix { get; set; } = "";
+
     /// <summary>
     /// GPU 硬件加速(默认 true)。0.2.7 新增。
     ///
