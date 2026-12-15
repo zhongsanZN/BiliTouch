@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window
         WindowChromeHelper.ApplyInitialDipSizeAndCenter(this, 1280, 800);
         WindowButtons.AttachWindow(this);
         WinUiSeamlessTransition.RegisterMainWindow(this);
+        InitIslands();
         WinUiThemeManager.RegisterWindow(this);
         WinUiScale.Register(UiScaleHost);
         WinUiScale.ScaleChanged += OnUiScaleChanged;
@@ -144,6 +145,7 @@ public sealed partial class MainWindow : Window
             _middleClickAutoscroll = null;
             WinUiTrayService.Instance.Dispose();
             _embeddedPlayer?.Dispose();
+            foreach (var t in _islands.ToArray()) t.Window?.ForceCloseImmediately();
             _playerWindow?.ForceCloseImmediately();
             _playerWindow = null;
         };
@@ -195,6 +197,7 @@ public sealed partial class MainWindow : Window
 
     private void OnRootPreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
+        CancelByKey(e);
         if (e.Handled || RootGrid.XamlRoot == null) return;
 
         // 1. 平板模式内置播放器打开时，全量转发给播放器隧道快捷键（Space/Enter/ESC/方向键/F/W/M/D/I/L）
@@ -325,7 +328,8 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     _playerWindow = new PlayerWindow();
-                    _playerWindow.Closed += (_, _) => _playerWindow = null;
+                    var created = _playerWindow;
+                    created.Closed += (_, _) => { if (_playerWindow == created) _playerWindow = null; };
                     WindowChromeHelper.SetCloaked(_playerWindow, true);
                 }
                 catch { }
@@ -343,13 +347,15 @@ public sealed partial class MainWindow : Window
         if (_playerWindow == null)
         {
             _playerWindow = new PlayerWindow();
-            _playerWindow.Closed += (_, _) => _playerWindow = null;
+            var created = _playerWindow;
+            created.Closed += (_, _) => { if (_playerWindow == created) _playerWindow = null; };
         }
         if (_playerWindow.IsReusableHidden)
         {
             _playerWindow.SyncGeometryToMainWindow(this);
         }
         if (activate) _playerWindow.RestoreAndActivate();
+        RenderTop(_playerWindow.IslandPlayer);
         return _playerWindow;
     }
 
@@ -358,6 +364,20 @@ public sealed partial class MainWindow : Window
     private async void OpenVideo(string bvid, string? title, long cid, long epId)
     {
         var openGen = ++_openVideoGen;
+        // Keep all three tasks if the new video cannot even resolve its metadata.
+        var checkedDetail = _islands.Count == 3 && !_islands.Exists(t => t.Key == bvid) &&
+            IslandPolicy.Victim(_islands) != null ? CoreSvc.Api.GetVideoAsync(bvid) : null;
+        if (checkedDetail != null)
+        {
+            try
+            {
+                var resolved = await checkedDetail;
+                if (openGen != _openVideoGen) return;
+                if (!resolved.ok || resolved.data == null) { ShowToast(resolved.err ?? "无法打开视频"); return; }
+            }
+            catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("加载失败，已保留原任务"); return; }
+        }
+        if (!IsTabletPortrait && !Reserve(bvid)) return;
         var pending = WinUiSeamlessTransition.PeekPending(bvid);
 
         if (IsTabletPortrait)
@@ -365,7 +385,7 @@ public sealed partial class MainWindow : Window
             if (pending != null && RootGrid.ActualWidth > 64 && RootGrid.ActualHeight > 64 &&
                 WinUiSeamlessTransition.TryConsume(bvid, this, RootGrid, out var tabAnchor, out _))
             {
-                var detailTask = CoreSvc.Api.GetVideoAsync(bvid);
+                var detailTask = checkedDetail ?? CoreSvc.Api.GetVideoAsync(bvid);
                 var shellDip = new Windows.Foundation.Rect(0, 0, RootGrid.ActualWidth, RootGrid.ActualHeight);
                 var stageDip = WinUiSeamlessTransition.ComputeTargetVideoStageDip(
                     RootGrid.ActualWidth, RootGrid.ActualHeight, isTabletPortrait: true,
@@ -418,7 +438,7 @@ public sealed partial class MainWindow : Window
             RootGrid.ActualWidth > 64 && RootGrid.ActualHeight > 64 &&
             WinUiSeamlessTransition.TryConsume(bvid, this, RootGrid, out var deskAnchor, out _))
         {
-            var detailTask = CoreSvc.Api.GetVideoAsync(bvid);
+            var detailTask = checkedDetail ?? CoreSvc.Api.GetVideoAsync(bvid);
 
             // 若开启竖屏优化且卡片未自带视频尺寸，最多等待 95ms（B 站 view 接口常规 40-80ms 即回包），
             // 让竖屏视频首帧直接锁定三列竖屏布局，零中途变轨、零横竖屏跳变！
@@ -512,7 +532,7 @@ public sealed partial class MainWindow : Window
                         preRenderedWin.ApplyPreloadedDetailWhileCloaked(preResolvedDetail);
                     else if (detailTask.IsCompletedSuccessfully && detailTask.Result.ok && detailTask.Result.data != null)
                         preRenderedWin.ApplyPreloadedDetailWhileCloaked(detailTask.Result.data);
-                    preRenderedWin.BeginCloakedPreRenderBehind(this);
+                    preRenderedWin.BeginCloakedPreRenderBehind(this, () => Carry(preRenderedWin,true));
                 },
                 onSettled: dismissOverlay =>
                 {
@@ -544,7 +564,7 @@ public sealed partial class MainWindow : Window
         }
 
         var directWin = EnsureDesktopPlayerWindow(activate: true);
-        _ = directWin.PlayBvidAsync(bvid, title, cid, epId);
+        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail);
     }
 
     private static void DismissAfterTwoFrames(Action dismiss)
@@ -563,7 +583,7 @@ public sealed partial class MainWindow : Window
         }
         onRender = (_, _) =>
         {
-            if (++ticks >= 2) Finish();
+            if (++ticks == 2) Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(Finish);
         };
         CompositionTarget.Rendering += onRender;
         fallback = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
@@ -573,6 +593,7 @@ public sealed partial class MainWindow : Window
 
     private void OpenLocalVideo(string path, string? title)
     {
+        if (!IsTabletPortrait && !Reserve("")) return;
         if (IsTabletPortrait)
         {
             _resumeEmbeddedPlayerOnEmptyStack = false;
@@ -589,6 +610,7 @@ public sealed partial class MainWindow : Window
 
     private void OpenOfflineVideo(OfflineEntry entry)
     {
+        if (!IsTabletPortrait && !Reserve("")) return;
         if (IsTabletPortrait)
         {
             _resumeEmbeddedPlayerOnEmptyStack = false;
@@ -663,6 +685,11 @@ public sealed partial class MainWindow : Window
     public async Task RunStageAAuditAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
+        if (Environment.GetEnvironmentVariable("BILITOUCH_ISLAND_PROBE") is { Length: > 0 } clip)
+        {
+            await ProbeIslands(outDir,clip);
+            return;
+        }
         async Task ResizeDipAndCapture(double dipW, double dipH, string fileName, int delayMs = 400)
         {
             WindowChromeHelper.ResizeClientDip(this, dipW, dipH);
@@ -1841,6 +1868,8 @@ public sealed partial class MainWindow : Window
 
     private void UpdateThemeVisuals()
     {
+        ++_themeRevision;
+        RenderIslands();
         WindowChromeHelper.SetImmersiveDarkMode(this, WinUiThemeManager.IsDark);
         var glyph = WinUiThemeManager.IsDark ? "\uE706" : "\uE708";
         var tip = WinUiThemeManager.IsDark ? "切换到浅色主题" : "切换到深色主题";
@@ -1859,6 +1888,8 @@ public sealed partial class MainWindow : Window
 
     private void UpdateSkinVisuals()
     {
+        ++_themeRevision;
+        RenderIslands();
         StarPartyWebsite.Visibility = WinUiThemeManager.IsStarParty ? Visibility.Visible : Visibility.Collapsed;
         RailSkinSurface.UpdateVisibilityAndInvalidate();
         SharedHeaderSurface.UpdateVisibilityAndInvalidate();

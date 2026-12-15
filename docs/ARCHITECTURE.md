@@ -1,5 +1,7 @@
 # BiliTouch 系统架构总览
 
+WinUI 3 分支的桌面多任务入口见 [超级岛与共享转场](超级岛-WinUI.md)。下文的 WPF / LibVLC 说明适用于旧宿主。
+
 > 技术栈：**WPF · .NET 10 (`net10.0-windows` / x64) · LibVLC 3.0.24 · Direct3D11/D3D9 合成 · WebView2**
 
 ## 1. 顶层分层

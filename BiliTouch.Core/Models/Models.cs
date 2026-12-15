@@ -1560,7 +1560,7 @@ public class AppSettings
     public bool VideoEnhancementHdr {get;set;}
     public string EnhancementAdapterId {get;set;}="auto";
     public string FontId {get;set;}="System";
-    public bool UseWebPlayerLayout { get; set; }
+    public bool UseWebPlayerLayout { get; set; } = true;
     public bool PortraitVideoOptimization { get; set; }
     public bool PlayerDefaultMaximized { get; set; }
     public TabletMode TabletMode { get; set; } = TabletMode.Off;

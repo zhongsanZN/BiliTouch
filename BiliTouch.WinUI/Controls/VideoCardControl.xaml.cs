@@ -73,6 +73,7 @@ public sealed partial class VideoCardControl : UserControl
 
     public VideoCardControl()
     {
+        using var loadScope = new BiliTouch.WinUI.Helpers.CardLoadScope();
         InitializeComponent();
         DataContextChanged += (_, args) =>
         {
@@ -83,6 +84,7 @@ public sealed partial class VideoCardControl : UserControl
             RootPanel,
             () => Item,
             BuildMenuOptions,
+            menuAnchor: CoverHost,
             onBeforeShow: () => RootPanel.Scale = Vector3.One);
     }
 
@@ -264,7 +266,7 @@ public sealed partial class VideoCardControl : UserControl
     private void OnAuthorTapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
-        if (Item == null) return;
+        if (_shouldSuppressTapAfterHold() || Item == null) return;
         if (Item.OwnerMid > 0) AppShell.OpenUserSpace(Item.OwnerMid, Item.Author);
         else AppShell.ShowToast("该条目未返回 UP 主 UID");
     }
@@ -275,7 +277,7 @@ public sealed partial class VideoCardControl : UserControl
     {
         var item = Item;
         if (item == null) return;
-        VideoCardContextMenuHelper.ShowAt(MoreBtn, item, options: BuildMenuOptions());
+        VideoCardContextMenuHelper.ShowAt(CoverHost, item, options: BuildMenuOptions());
     }
 
     private VideoCardMenuOptions BuildMenuOptions() => new()

@@ -277,19 +277,33 @@ public static class WinUiSeamlessTransition
     /// 采样临界阻尼澎湃 OS 4 弹簧曲线（ζ=1.0），生成精确归一化的 (t, p) 关键帧，
     /// 供 DWM 120Hz GPU Compositor 线程平滑插值，零 UI 线程回调。
     /// </summary>
-    private static (float t, double p)[] SampleHyperSpringCurve(double omega, double durationSec, int steps = 20)
+    private static readonly (float t, double p)[] EntryCurve = BuildCurve(SpringMotion.HyperOmegaContainer, .28, 20);
+    private static readonly (float t, double p)[] ReturnCurve = BuildCurve(SpringMotion.HyperOmegaInterrupt, .25, 18);
+
+    // Normalize the finite spring and cancel its residual velocity at the destination.
+    // t²(t-1) and its first derivative are both zero at the origin.
+    private static (float t, double p)[] BuildCurve(double omega, double seconds, int steps)
     {
         var samples = new (float t, double p)[steps + 1];
-        double p = 0.0;
-        double v = 0.0;
-        double dt = durationSec / steps;
-        samples[0] = (0f, 0.0);
-        for (var i = 1; i <= steps; i++)
+        var k = omega * seconds;
+        var extent = 1 - (1+k)*Math.Exp(-k);
+        var slope = k*k*Math.Exp(-k);
+        for (int i=1; i<=steps; ++i)
         {
-            (p, v) = SpringMotion.Advance(p, v, 1.0, dt, omega);
-            samples[i] = ((float)i / steps, i == steps ? 1.0 : Math.Clamp(p, 0.0, 1.0));
+            double t = (double)i / steps;
+            var kt = k*t;
+            var p = (1 - (1+kt)*Math.Exp(-kt) + slope*t*t*(1-t)) / extent;
+            samples[i] = ((float)t, Math.Clamp(p,0,1));
         }
         return samples;
+    }
+
+    // Sample the same piecewise linear segments as the compositor, including after a second retarget.
+    private static double SampleAt((float t,double p)[] curve,double t)
+    {
+        var x = Math.Clamp(t,0,1)*(curve.Length-1);
+        int i = Math.Min((int)x,curve.Length-2);
+        return curve[i].p + (curve[i+1].p-curve[i].p)*(x-i);
     }
 
     /// <summary>
@@ -546,7 +560,7 @@ public static class WinUiSeamlessTransition
             overlay.Children.Add(shell);
             overlay.Children.Add(heroCard);
             rootPanel.Children.Add(overlay);
-            overlay.UpdateLayout();
+            // Geometry is explicit. Let XAML arrange this layer in the next composition pass.
 
             var gen = ++_entryGen;
             _entryOverlay = overlay;
@@ -572,12 +586,18 @@ public static class WinUiSeamlessTransition
 
             var startedTicks = Stopwatch.GetTimestamp();
             const double entryDurSec = 0.28;
+            var segmentDuration = entryDurSec;
+            var segmentCurve = EntryCurve;
+            double shellFrom = 0, chromeFrom = 0, dimFrom = 0;
+            bool settled = false;
 
             void LaunchGpuBatch(Rect fromRect, Rect toRect, Rect fromShell, double fromR, double toR, double durSec, double omega)
             {
                 var linear = compositor.CreateLinearEasingFunction();
                 var duration = TimeSpan.FromSeconds(durSec);
-                var samples = SampleHyperSpringCurve(omega, durSec, steps: 20);
+                var samples = omega == SpringMotion.HyperOmegaContainer ? EntryCurve : BuildCurve(omega,durSec,20);
+                segmentCurve = samples;
+                segmentDuration = durSec;
 
                 var heroPosAnim = compositor.CreateVector3KeyFrameAnimation();
                 var heroScaleAnim = compositor.CreateVector3KeyFrameAnimation();
@@ -600,8 +620,8 @@ public static class WinUiSeamlessTransition
                     var sy = Math.Max(0.02, rect.Height / baseH);
                     var (artSx, artSy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
                     var r = SpringMotion.InterpolateRadius(fromR, toR, p);
-                    var rx = (float)Math.Clamp(r / Math.Max(0.15, sx), 0, baseW * 0.5);
-                    var ry = (float)Math.Clamp(r / Math.Max(0.15, sy), 0, baseH * 0.5);
+                    var rx = (float)Math.Clamp(r / sx, 0, baseW * 0.5);
+                    var ry = (float)Math.Clamp(r / sy, 0, baseH * 0.5);
 
                     heroPosAnim.InsertKeyFrame(t, new Vector3((float)rect.X, (float)rect.Y, 0f), linear);
                     heroScaleAnim.InsertKeyFrame(t, new Vector3((float)sx, (float)sy, 1f), linear);
@@ -612,14 +632,15 @@ public static class WinUiSeamlessTransition
                     var sRect = SpringMotion.InterpolateRect(fromShell, shellEndRect, sp);
                     shellPosAnim.InsertKeyFrame(t, new Vector3((float)sRect.X, (float)sRect.Y, 0f), linear);
                     shellScaleAnim.InsertKeyFrame(t, new Vector3((float)Math.Max(0.02, sRect.Width / shellW), (float)Math.Max(0.02, sRect.Height / shellH), 1f), linear);
-                    shellOpacityAnim.InsertKeyFrame(t, (float)(0.68 + 0.32 * sp), linear);
+                    shellOpacityAnim.InsertKeyFrame(t, (float)(0.68 + 0.32 * (shellFrom+(1-shellFrom)*sp)), linear);
 
                     var cp = SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.22, 0.92));
-                    chromeOpacityAnim.InsertKeyFrame(t, (float)cp, linear);
+                    chromeOpacityAnim.InsertKeyFrame(t, (float)(chromeFrom+(1-chromeFrom)*cp), linear);
 
-                    backdropOpacityAnim.InsertKeyFrame(t, (float)(SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.55)) * 0.22), linear);
+                    backdropOpacityAnim.InsertKeyFrame(t, (float)((dimFrom+(1-dimFrom)*SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.55))) * 0.22), linear);
                 }
 
+                startedTicks = Stopwatch.GetTimestamp();
                 var myBatchGen = gen;
                 var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
                 heroVisual.StartAnimation("Translation", heroPosAnim);
@@ -636,6 +657,7 @@ public static class WinUiSeamlessTransition
                 batch.Completed += (_, _) =>
                 {
                     if (_entryGen != myBatchGen || !ReferenceEquals(_entryOverlay, overlay)) return;
+                    settled = true;
                     Action dismiss = () =>
                     {
                         if (_entryGen == myBatchGen && ReferenceEquals(_entryOverlay, overlay))
@@ -649,15 +671,20 @@ public static class WinUiSeamlessTransition
             _entryRetargetAction = nextEnd =>
             {
                 if (_entryGen != gen || !ReferenceEquals(_entryOverlay, overlay)) return;
-                if (nextEnd.Width < 32 || nextEnd.Height < 32) return;
+                if (settled || nextEnd.Width < 32 || nextEnd.Height < 32) return;
                 if (Math.Abs(nextEnd.X - endRect.X) < 4 && Math.Abs(nextEnd.Y - endRect.Y) < 4 &&
                     Math.Abs(nextEnd.Width - endRect.Width) < 4 && Math.Abs(nextEnd.Height - endRect.Height) < 4)
                     return;
 
-                var elapsed = Math.Clamp(Stopwatch.GetElapsedTime(startedTicks).TotalSeconds / entryDurSec, 0.0, 0.92);
-                var curRect = SpringMotion.InterpolateRect(startRect, endRect, SpringMotion.SmoothStep(elapsed));
-                var curShell = SpringMotion.InterpolateRect(shellStartRect, shellEndRect, SpringMotion.SmoothStep(Math.Min(1.0, elapsed / 0.88)));
-                var curR = SpringMotion.InterpolateRadius(startRadius, endRadius, elapsed);
+                var elapsed = Math.Clamp(Stopwatch.GetElapsedTime(startedTicks).TotalSeconds / segmentDuration, 0, 1);
+                var progress = SampleAt(segmentCurve,elapsed);
+                var sp = SpringMotion.SmoothStep(SpringMotion.StageProgress(progress,0,.88));
+                startRect = SpringMotion.InterpolateRect(startRect,endRect,progress);
+                shellStartRect = SpringMotion.InterpolateRect(shellStartRect,shellEndRect,sp);
+                startRadius = SpringMotion.InterpolateRadius(startRadius,endRadius,progress);
+                shellFrom += (1-shellFrom)*sp;
+                chromeFrom += (1-chromeFrom)*SpringMotion.SmoothStep(SpringMotion.StageProgress(progress,.22,.92));
+                dimFrom += (1-dimFrom)*SpringMotion.SmoothStep(SpringMotion.StageProgress(progress,0,.55));
                 endRect = nextEnd;
                 if (stageBacking != null)
                 {
@@ -665,7 +692,7 @@ public static class WinUiSeamlessTransition
                     stageBacking.Height = Math.Max(32, nextEnd.Height);
                 }
                 gen = ++_entryGen;
-                LaunchGpuBatch(curRect, endRect, curShell, curR, endRadius, Math.Max(0.16, entryDurSec * (1.0 - elapsed * 0.5)), SpringMotion.HyperOmegaInterrupt);
+                LaunchGpuBatch(startRect, endRect, shellStartRect, startRadius, endRadius, Math.Max(0.14, segmentDuration * (1.0 - elapsed)), SpringMotion.HyperOmegaInterrupt);
             };
 
             LaunchGpuBatch(startRect, endRect, shellStartRect, startRadius, endRadius, entryDurSec, SpringMotion.HyperOmegaContainer);
@@ -691,8 +718,22 @@ public static class WinUiSeamlessTransition
     public static void RetargetEntryMorph(Rect nextTargetStageDipRect) =>
         _entryRetargetAction?.Invoke(nextTargetStageDipRect);
 
+    private static Action? _stopTrackingStage;
+    internal static void TrackEntryStage(FrameworkElement stage,Func<Rect> measure)
+    {
+        _stopTrackingStage?.Invoke();
+        void Changed(object sender,SizeChangedEventArgs args)
+        {
+            if (_entryOverlay!=null && stage.IsLoaded) RetargetEntryMorph(measure());
+        }
+        stage.SizeChanged+=Changed;
+        _stopTrackingStage=()=>stage.SizeChanged-=Changed;
+    }
+
     public static void StopEntryMorph()
     {
+        _stopTrackingStage?.Invoke();
+        _stopTrackingStage=null;
         _entryGen++;
         _entryRetargetAction = null;
         if (_entryOverlay != null && _entryHost != null)
@@ -823,7 +864,7 @@ public static class WinUiSeamlessTransition
             overlay.Children.Add(shell);
             overlay.Children.Add(heroCard);
             rootPanel.Children.Add(overlay);
-            overlay.UpdateLayout();
+            // Geometry is explicit. Let XAML arrange this layer in the next composition pass.
 
             var gen = ++_returnGen;
             _returnOverlay = overlay;
@@ -856,12 +897,12 @@ public static class WinUiSeamlessTransition
             heroVisual.Scale = new Vector3((float)initSx, (float)initSy, 1f);
             heroImgVisual.Scale = new Vector3((float)initArtSx, (float)initArtSy, 1f);
             clipGeom.CornerRadius = new Vector2(
-                (float)Math.Clamp(startRadius / Math.Max(0.15, initSx), 0, baseW * 0.5),
-                (float)Math.Clamp(startRadius / Math.Max(0.15, initSy), 0, baseH * 0.5));
+                (float)Math.Clamp(startRadius / initSx, 0, baseW * 0.5),
+                (float)Math.Clamp(startRadius / initSy, 0, baseH * 0.5));
             shellVisual.Properties.InsertVector3("Translation", new Vector3((float)shellStartRect.X, (float)shellStartRect.Y, 0f));
             shellVisual.Scale = Vector3.One;
             shellVisual.Opacity = 1f;
-            backdropVisual.Opacity = 0.24f;
+            backdropVisual.Opacity = 0.22f;
 
             void StartReturnBatch()
             {
@@ -870,7 +911,7 @@ public static class WinUiSeamlessTransition
                 const double returnDurSec = 0.25;
                 var duration = TimeSpan.FromSeconds(returnDurSec);
                 var linear = compositor.CreateLinearEasingFunction();
-                var samples = SampleHyperSpringCurve(SpringMotion.HyperOmegaInterrupt, returnDurSec, steps: 18);
+                var samples = ReturnCurve;
 
                 var heroPosAnim = compositor.CreateVector3KeyFrameAnimation();
                 var heroScaleAnim = compositor.CreateVector3KeyFrameAnimation();
@@ -893,8 +934,8 @@ public static class WinUiSeamlessTransition
                     var sy = Math.Max(0.02, rect.Height / baseH);
                     var (artSx, artSy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
                     var r = SpringMotion.InterpolateRadius(startRadius, endRadius, p);
-                    var rx = (float)Math.Clamp(r / Math.Max(0.15, sx), 0, baseW * 0.5);
-                    var ry = (float)Math.Clamp(r / Math.Max(0.15, sy), 0, baseH * 0.5);
+                    var rx = (float)Math.Clamp(r / sx, 0, baseW * 0.5);
+                    var ry = (float)Math.Clamp(r / sy, 0, baseH * 0.5);
 
                     heroPosAnim.InsertKeyFrame(t, new Vector3((float)rect.X, (float)rect.Y, 0f), linear);
                     heroScaleAnim.InsertKeyFrame(t, new Vector3((float)sx, (float)sy, 1f), linear);
@@ -921,17 +962,15 @@ public static class WinUiSeamlessTransition
                 backdropVisual.StartAnimation("Opacity", backdropOpacityAnim);
                 batch.End();
 
-                // GPU 动画已经交由 DWM 独立合成线程接管且主窗 p=0 已落盘 2 帧，立刻隐藏源播放器，全程零掉帧零闪烁
-                var hideCb = _returnPendingHideSource;
-                _returnPendingHideSource = null;
-                hideCb?.Invoke();
-
                 batch.Completed += (_, _) =>
                 {
                     if (_returnGen != gen || !ReferenceEquals(_returnOverlay, overlay)) return;
                     StopReturnMorph(invokeComplete: true);
                     PlaySourceCardLandingBounce(liveSourceEl);
                 };
+                var hideCb = _returnPendingHideSource;
+                _returnPendingHideSource = null;
+                hideCb?.Invoke();
             }
 
             // 等待主窗口 DWM 真实提交 2 个合成帧（确保 p=0 壳体+封面已呈现在主窗口交换链上）后再起飞并隐身播放器，彻底消除退出闪烁！
@@ -963,7 +1002,9 @@ public static class WinUiSeamlessTransition
             onRendered = (_, _) =>
             {
                 renderTicks++;
-                if (renderTicks >= 2) LaunchOnce();
+                // WinUI forbids HWND activation/visibility changes inside the protected draw tick.
+                // LaunchOnce checks the generation again after the dispatch boundary.
+                if (renderTicks == 2) rootPanel.DispatcherQueue.TryEnqueue(LaunchOnce);
             };
             CompositionTarget.Rendering += onRendered;
             safetyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(48) };

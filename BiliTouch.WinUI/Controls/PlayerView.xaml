@@ -18,7 +18,7 @@
         <!-- ============ 1:1 原版 44px 无边框顶栏（支持星动派对 / 影之刃零等主题底图） ============ -->
         <Border x:Name="PlayerTopBar"
                 Grid.Row="0"
-                Background="Transparent"
+                Background="{StaticResource BiliAppBackgroundBrush}"
                 BorderBrush="{StaticResource BiliDividerBrush}"
                 BorderThickness="0,0,0,1">
             <Grid>
@@ -41,7 +41,7 @@
                     </controls:SkinGlyphControl>
                 </Button>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <StackPanel x:Name="IslandTitle" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
                     <TextBlock x:Name="TopTitleText"
                                Text="BiliTouch 播放器"
                                FontSize="13.5"
@@ -57,7 +57,8 @@
                 </StackPanel>
 
                 <!-- 顶栏右侧动作区（排除在拖动区之外） -->
-                <StackPanel x:Name="TopRightActions" Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Viewbox x:Name="IslandActionsHost" Grid.Column="2" Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Center">
+                <StackPanel x:Name="TopRightActions" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <!-- 稍后再看胶囊 -->
                     <Button x:Name="BtnWatchLaterTop"
                             Style="{StaticResource BiliSubtleButtonStyle}"
@@ -118,7 +119,18 @@
                     <!-- 独立窗口自绘最小化/最大化/关闭三键 -->
                     <controls:WindowButtonsControl x:Name="PlayerWindowButtons" Margin="4,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
+                </Viewbox>
             </Grid>
+                <StackPanel x:Name="IslandStrip" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Grid x:Name="IslandLeft" Width="76" Height="30" />
+                    <Border x:Name="IslandHome" Width="76" Height="30" CornerRadius="15" Background="{StaticResource BiliControlFillDefaultBrush}" ToolTipService.ToolTip="点击返回主界面 · 下拉或双指向下滚动收进超级岛">
+                        <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <FontIcon x:Name="IslandHomeIcon" Glyph="&#xE80F;" FontSize="13" Foreground="{StaticResource BiliAccentTextBrush}" />
+                            <TextBlock x:Name="IslandHomeText" Text="主界面" FontSize="12" VerticalAlignment="Center" Foreground="{StaticResource BiliTextPrimaryBrush}"/>
+                        </StackPanel>
+                    </Border>
+                    <Grid x:Name="IslandRight" Width="76" Height="30" />
+                </StackPanel>
             </Grid>
         </Border>
 
@@ -1149,5 +1161,28 @@
                 </Image>
             </Border>
         </Grid>
+        <Border x:Name="PipTools" Grid.RowSpan="2" Canvas.ZIndex="999" Visibility="Collapsed"
+                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,0"
+                Background="#BF16161B" CornerRadius="17" Padding="3,1">
+            <StackPanel Orientation="Horizontal" Spacing="2">
+                <Button x:Name="PipPark" Style="{StaticResource BiliBareIconButtonStyle}" Width="34" Height="32"
+                        AutomationProperties.Name="收回超级岛" ToolTipService.ToolTip="收回超级岛">
+                    <Grid Width="18" Height="16">
+                        <Path Data="M 9,1 L 9,7 M 5.5,4 L 9,7.5 L 12.5,4" Stroke="White"
+                              StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                        <Border Height="5.5" VerticalAlignment="Bottom" CornerRadius="3" BorderBrush="White" BorderThickness="1.4"/>
+                    </Grid>
+                </Button>
+                <Button x:Name="PipRestore" Style="{StaticResource BiliBareIconButtonStyle}" Width="34" Height="32"
+                        AutomationProperties.Name="恢复详情页" ToolTipService.ToolTip="恢复详情页">
+                    <FontIcon Glyph="&#xE8A7;" FontSize="15" Foreground="White"/>
+                </Button>
+                <Button x:Name="PipClose" Style="{StaticResource BiliBareIconButtonStyle}" Width="34" Height="32"
+                        AutomationProperties.Name="关闭视频" ToolTipService.ToolTip="关闭视频">
+                    <FontIcon Glyph="&#xE711;" FontSize="14" Foreground="White"/>
+                </Button>
+            </StackPanel>
+        </Border>
+        <Canvas x:Name="IslandGhost" Grid.RowSpan="2" Canvas.ZIndex="1000"/>
     </Grid>
 </UserControl>

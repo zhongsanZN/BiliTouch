@@ -106,7 +106,7 @@ public sealed class SkinGlyphControl : Grid
         if (!IsLoaded && XamlRoot == null) return;
         var active = WinUiThemeManager.IsPhantomBlade;
         if (_fallback != null)
-            _fallback.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
+            _fallback.Visibility = active && _skinImage.Source != null ? Visibility.Collapsed : Visibility.Visible;
 
         if (!active)
         {
@@ -140,6 +140,7 @@ public sealed class SkinGlyphControl : Grid
 
     private void ApplySkinBitmap(WriteableBitmap? bmp, Color ink)
     {
+        if (_fallback!=null) _fallback.Visibility = bmp == null ? Visibility.Visible : Visibility.Collapsed;
         _skinImage.Source = bmp;
         _skinImage.Visibility = bmp != null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -171,6 +172,7 @@ public sealed class SkinGlyphControl : Grid
         "Home" => dark ? "ui_2208" : "ui_2206",
         "Dynamic" => dark ? "ui_2211" : "ui_2212",
         "Settings" => dark ? "ui_2213" : "ui_2214",
+        "Favorite" => "ui_2184",
         "Mine" => "ui_2684",
         "Refresh" => "ui_1229",
         "Left" => "ui_1273",

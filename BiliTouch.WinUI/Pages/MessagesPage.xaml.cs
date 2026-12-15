@@ -577,6 +577,7 @@ public sealed partial class MessagesPage : Page
         }
         else if (m.IsCard)
         {
+            System.Func<bool>? suppressPress=null;
             var cardPanel = new StackPanel { MaxWidth = 460 };
             cardPanel.Children.Add(new TextBlock
             {
@@ -598,7 +599,7 @@ public sealed partial class MessagesPage : Page
                     Background = Application.Current.Resources["BiliInputBackgroundBrush"] as Brush,
                     Child = coverImg
                 };
-                coverBox.Tapped += (_, _) => OpenMsgTarget(m);
+                coverBox.Tapped += (_, _) => { if (suppressPress?.Invoke()!=true) OpenMsgTarget(m); };
                 cardPanel.Children.Add(coverBox);
             }
 
@@ -611,7 +612,7 @@ public sealed partial class MessagesPage : Page
                     FontWeight = FontWeights.SemiBold,
                     TextWrapping = TextWrapping.Wrap
                 };
-                titleTb.Tapped += (_, _) => OpenMsgTarget(m);
+                titleTb.Tapped += (_, _) => { if (suppressPress?.Invoke()!=true) OpenMsgTarget(m); };
                 cardPanel.Children.Add(titleTb);
             }
 
@@ -674,7 +675,7 @@ public sealed partial class MessagesPage : Page
                     Title = m.Title ?? "",
                     Cover = m.CoverUrl ?? ""
                 };
-                VideoCardContextMenuHelper.Attach(
+                suppressPress=VideoCardContextMenuHelper.Attach(
                     cardPanel,
                     () => msgVideo,
                     new VideoCardMenuOptions

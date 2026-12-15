@@ -119,6 +119,90 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private volatile int _targetDanmakuHz = 60;
     private volatile bool _resizePending;
     private volatile bool _forceMpvRedraw;
+    private volatile bool _parked;
+    // Separate players have independent D3D locks. Do not overlap native Present
+    // during a handoff, even if one thread already passed the parked check.
+    private static readonly object PresentationGate = new();
+
+    private bool _networkVod;
+    // Distinct from explicit listen mode. Never change the audio track or reload the file.
+    internal bool IslandAudioOnly { get; private set; }
+    private string? _probePause;
+    internal string IslandDiagnostics()
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return "uninitialized";
+            string Read(string key) => LibMpvNative.GetPropertyString(_mpv,key) ?? "-";
+            return $"{State} pos={Position.TotalSeconds:F2}/{Duration.TotalSeconds:F2} frames={PresentedFrames} parked={_parked} yield={_yieldToForeground} userPause={_userRequestedPause} gate={_awaitingFirstFramePauseGate} pause={Read("pause")} idle={Read("core-idle")} cache={Read("paused-for-cache")} seeking={Read("seeking")} pts={Read("audio-pts")} vo={Read("vid")} ao={Read("current-ao")} {_probePause}";
+        }
+    }
+
+    internal void CoolIslandVideo()
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized || !_parked || !_networkVod || !_fileLoaded || IslandAudioOnly ||
+                !IsVideoOutputEnabled || _userRequestedPause || State!=PlaybackState.Playing ||
+                string.IsNullOrEmpty(_pendingAudioUri)) return;
+            // A DASH audio request may have failed or fallen back to muxed audio.
+            if (LibMpvNative.GetPropertyString(_mpv,"current-tracks/audio/external")!="yes" ||
+                string.IsNullOrEmpty(LibMpvNative.GetPropertyString(_mpv,"audio-codec-name"))) return;
+            IslandAudioOnly = LibMpvNative.mpv_set_property_string(_mpv,"vid","no")>=0;
+        }
+    }
+
+    internal void WarmIslandVideo()
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized || !IslandAudioOnly || !IsVideoOutputEnabled || (_parked && _userRequestedPause)) return;
+            if (LibMpvNative.mpv_set_property_string(_mpv,"vid","auto")<0) return;
+            IslandAudioOnly = false;
+            _forceMpvRedraw = true;
+        }
+        SignalRender();
+    }
+
+    private bool _yieldToForeground;
+    private string _normalCacheSeconds = "20";
+
+    // mpv fills the forward cache even while paused. Keep the decoder and position.
+    private void UpdateReadAheadLocked()
+    {
+        if (!_networkVod || !IsInitialized) return;
+        bool stopped = _userRequestedPause && (_parked || _yieldToForeground);
+        var seconds = stopped ? "0" : _parked ? "2" : _normalCacheSeconds;
+        LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", seconds);
+        LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", seconds);
+        LibMpvNative.mpv_set_property_string(_mpv, "demuxer-max-bytes", stopped ? "512KiB" : _parked ? "8MiB" : "80MiB");
+    }
+
+    internal void YieldToForeground()
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized || _isCurrentStreamLive) return;
+            _yieldToForeground = true;
+            Pause();
+        }
+    }
+
+    internal void SetParked(bool parked)
+    {
+        lock (_mpvLock)
+        {
+            _parked = parked;
+            if (!parked)
+            {
+                _yieldToForeground = false;
+                WarmIslandVideo();
+            }
+            UpdateReadAheadLocked();
+        }
+        if (!parked) _forceMpvRedraw = true;
+        SignalRender();
+    }
     private volatile bool _hasVideoFrame;
     private volatile bool _clearVideoCachePending;
     private volatile bool _recreateSurfacePending;
@@ -563,6 +647,14 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
             }
 
+            if (IslandAudioOnly)
+            {
+                LibMpvNative.mpv_set_property_string(_mpv,"vid",IsVideoOutputEnabled ? "auto" : "no");
+                IslandAudioOnly = false;
+            }
+            if (!_parked) _yieldToForeground = false;
+            _networkVod = !request.IsLive && request.VideoUri.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+            LibMpvNative.mpv_set_property_string(_mpv, "demuxer-max-bytes", "80MiB");
             if (request.IsLive)
             {
                 LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "12");
@@ -575,7 +667,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 var vodCacheSecs = CoreSvc.Settings.AutoBufferPolicy
                     ? 20
                     : Math.Clamp((int)Math.Ceiling(CoreSvc.Settings.NetworkCachingMs / 100.0), 4, 40);
-                var cacheStr = vodCacheSecs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var cacheStr = _normalCacheSeconds = vodCacheSecs.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 LibMpvNative.mpv_set_property_string(_mpv, "network-timeout", "20");
                 LibMpvNative.mpv_set_property_string(_mpv, "cache-secs", cacheStr);
                 LibMpvNative.mpv_set_property_string(_mpv, "demuxer-readahead-secs", cacheStr);
@@ -607,7 +699,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _isSeeking = false;
             _fileLoaded = false;
             _eofReached = false;
-            _userRequestedPause = false;
+            _userRequestedPause = _yieldToForeground;
+            if (_parked) UpdateReadAheadLocked();
             Interlocked.Exchange(ref _eofNotified, 0);
             _videoWidth = 0;
             _videoHeight = 0;
@@ -677,6 +770,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         {
             if (!IsInitialized) return;
             _userRequestedPause = false;
+            _yieldToForeground = false;
+            UpdateReadAheadLocked();
             _awaitingFirstFramePauseGate = false;
             _isPaused = false;
             LibMpvNative.mpv_set_property_string(_mpv, "pause", "no");
@@ -686,10 +781,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void Pause()
     {
+        if (App.IsAutomatedMode) _probePause = Environment.StackTrace;
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
             _userRequestedPause = true;
+            UpdateReadAheadLocked();
             _awaitingFirstFramePauseGate = false;
             _isPaused = true;
             LibMpvNative.mpv_set_property_string(_mpv, "pause", "yes");
@@ -699,12 +796,15 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     public void TogglePlayPause()
     {
+        if (App.IsAutomatedMode) _probePause = Environment.StackTrace;
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
             if (_awaitingFirstFramePauseGate)
             {
                 _userRequestedPause = !_userRequestedPause;
+                _yieldToForeground = false;
+                UpdateReadAheadLocked();
                 _awaitingFirstFramePauseGate = false;
                 _isPaused = _userRequestedPause;
                 LibMpvNative.mpv_set_property_string(_mpv, "pause", _userRequestedPause ? "yes" : "no");
@@ -715,6 +815,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             LibMpvNative.mpv_get_property(_mpv, "pause", LibMpvNative.MPV_FORMAT_FLAG, (IntPtr)(&pausedFlag));
             var nextPaused = pausedFlag == 0;
             _userRequestedPause = nextPaused;
+            _yieldToForeground = false;
+            UpdateReadAheadLocked();
             _isPaused = nextPaused;
             LibMpvNative.mpv_set_property_string(_mpv, "pause", nextPaused ? "yes" : "no");
             RecomputeState();
@@ -1656,6 +1758,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     {
         lock (_mpvLock)
         {
+            IslandAudioOnly = false;
             IsVideoOutputEnabled = enabled;
             if (!IsInitialized) return;
             LibMpvNative.mpv_set_property_string(_mpv, "vid", enabled ? "auto" : "no");
@@ -2085,7 +2188,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     targetHz = latestHz;
                     frameIntervalTicks = Math.Max(1L, Stopwatch.Frequency / targetHz);
                 }
-                var continuousDanmaku = _danmaku.NeedsContinuousTick();
+                var continuousDanmaku = !_parked && _danmaku.NeedsContinuousTick();
                 if (!continuousDanmaku)
                 {
                     nextDeadlineTicks = 0;
@@ -2302,6 +2405,17 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
                     if (_disposed) break;
 
+                    // Consume mpv updates and keep the last frame, without presenting a hidden swap chain.
+                    if (_parked && !probePending)
+                    {
+                        if (mpvRendered && (_awaitingFirstFramePauseGate || _awaitingFirstFrameMuteGate))
+                        {
+                            lock (_mpvLock) ReleaseFirstFrameGateLocked();
+                        }
+                        if (mpvSwapCalled) LibMpvNative.mpv_render_context_report_swap(_renderCtx);
+                        continue;
+                    }
+
                     var effScale = MathF.Max(0.25f, _activeScaleX);
                     var dipW = _activeWidth / effScale;
                     var dipH = _activeHeight / MathF.Max(0.25f, _activeScaleY);
@@ -2367,8 +2481,27 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     backBuffer = null;
 
                     // SyncInterval=1 与 DWM VBlank 垂直同步呈现，消除开启超分/VSR 切线爆发期异步翻转导致的画面撕裂
-                    var presentHr = _swapChain.Present(1, PresentFlags.None);
-                    if (presentHr.Code == unchecked((int)0x887A0005) || presentHr.Code == unchecked((int)0x887A0007))
+                    if (_disposed) break;
+                    if (!Monitor.TryEnter(PresentationGate, 4))
+                    {
+                        if (mpvSwapCalled) LibMpvNative.mpv_render_context_report_swap(_renderCtx);
+                        _forceMpvRedraw = true;
+                        SignalRender();
+                        continue;
+                    }
+                    int presentCode;
+                    try
+                    {
+                        if (_disposed) break;
+                        if (_parked && !probePending)
+                        {
+                            if (mpvSwapCalled) LibMpvNative.mpv_render_context_report_swap(_renderCtx);
+                            continue;
+                        }
+                        presentCode = _swapChain.Present(1, PresentFlags.None).Code;
+                    }
+                    finally { Monitor.Exit(PresentationGate); }
+                    if (presentCode == unchecked((int)0x887A0005) || presentCode == unchecked((int)0x887A0007))
                     {
                         // DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET: 标记设备已丢失，使 IsInitialized=false 以便点击“重试”自动重建 D3D11 与 libmpv
                         _deviceLost = true;

@@ -38,7 +38,7 @@ public sealed class VideoCardMenuOptions
 /// - 触屏/触控笔长按触发 Holding(Started) 后自动抑制系统尾随合成的 RightTapped，彻底杜绝菜单闪退/双弹；
 /// - 横滑切页期间自动忽略误触长按，并支持按需定制反馈通道（如独立播放窗内走 ShowHud）。
 /// </summary>
-public static class VideoCardContextMenuHelper
+public static partial class VideoCardContextMenuHelper
 {
     /// <summary>
     /// 为任意元素挂载「触屏长按 / 鼠标右键 / 触控板双指点按」自定义菜单触发器，
@@ -61,7 +61,7 @@ public static class VideoCardContextMenuHelper
 
         target.Holding += (_, e) =>
         {
-            if (e.HoldingState != HoldingState.Started) return;
+            if (e.HoldingState != HoldingState.Completed) return;
             if (WinUiHorizontalSwipe.AnyTouchHorizontalActive || WinUiHorizontalSwipe.ShouldSuppressTap)
                 return;
             if (shouldIgnoreSource != null && shouldIgnoreSource(e.OriginalSource as DependencyObject))
@@ -115,17 +115,16 @@ public static class VideoCardContextMenuHelper
         Func<DependencyObject?, bool>? shouldIgnoreSource = null)
     {
         ArgumentNullException.ThrowIfNull(itemProvider);
-        return AttachGesture(
-            target,
-            (anchor, pos) =>
+        IslandMotion.Attach(target, () => IslandTask.From(itemProvider()));
+        var press=new VideoCardPress(target,menuAnchor??target,()=>IslandTask.From(itemProvider()),
+            (anchor,pos)=>
             {
-                var item = itemProvider();
-                if (item == null) return;
-                ShowAt(anchor, item, pos, optionsProvider?.Invoke());
-            },
-            menuAnchor,
-            onBeforeShow,
-            shouldIgnoreSource);
+                var item=itemProvider();
+                if (item==null) return;
+                onBeforeShow?.Invoke();
+                ShowAt(anchor,item,pos,optionsProvider?.Invoke());
+            },shouldIgnoreSource);
+        return ()=>press.Suppress;
     }
 
     public static Func<bool> Attach(
@@ -145,6 +144,11 @@ public static class VideoCardContextMenuHelper
     {
         if (anchor == null || item == null || anchor.XamlRoot == null) return;
         var flyout = BuildFlyout(item, options);
+        if (!item.IsLive && IslandTask.From(item) is { } task && WinUiSeamlessTransition.MainWindow is MainWindow owner)
+        {
+            ShowVideoActions(anchor, position, flyout, owner, task);
+            return;
+        }
         if (flyout.Items.Count == 0) return;
 
         if (position.HasValue && double.IsFinite(position.Value.X) && double.IsFinite(position.Value.Y))
@@ -169,7 +173,7 @@ public static class VideoCardContextMenuHelper
                 Text = string.IsNullOrWhiteSpace(options.PlayLabel) ? "播放视频" : options.PlayLabel,
                 Icon = new FontIcon { Glyph = "\uE768" }
             };
-            miPlay.Click += (_, _) => options.OnPlay(item);
+            miPlay.Command = new MenuAction(() => options.OnPlay(item));
             flyout.Items.Add(miPlay);
         }
 
@@ -180,7 +184,7 @@ public static class VideoCardContextMenuHelper
                 Text = options.SecondaryOpenLabel,
                 Icon = new FontIcon { Glyph = "\uE8A7" }
             };
-            miSecondary.Click += (_, _) => options.OnSecondaryOpen(item);
+            miSecondary.Command = new MenuAction(() => options.OnSecondaryOpen(item));
             flyout.Items.Add(miSecondary);
         }
 
@@ -188,11 +192,11 @@ public static class VideoCardContextMenuHelper
         {
             AddSeparatorIfNeeded(flyout);
             var miPreview = new MenuFlyoutItem { Text = "预览封面", Icon = new FontIcon { Glyph = "\uE8B9" } };
-            miPreview.Click += (_, _) => AppShell.OpenImagePreview(item.Cover);
+            miPreview.Command = new MenuAction(() => AppShell.OpenImagePreview(item.Cover));
             flyout.Items.Add(miPreview);
 
             var miDownloadCover = new MenuFlyoutItem { Text = "下载封面到本地", Icon = new FontIcon { Glyph = "\uE896" } };
-            miDownloadCover.Click += async (_, _) =>
+            miDownloadCover.Command = new MenuAction(async () =>
             {
                 try
                 {
@@ -216,7 +220,7 @@ public static class VideoCardContextMenuHelper
                     CoreHost.ReportError(ex);
                     notify($"封面保存失败：{ex.Message}");
                 }
-            };
+            });
             flyout.Items.Add(miDownloadCover);
         }
 
@@ -230,7 +234,7 @@ public static class VideoCardContextMenuHelper
             {
                 AddSeparatorIfNeeded(flyout);
                 var miCache = new MenuFlyoutItem { Text = "缓存视频", Icon = new FontIcon { Glyph = "\uE896" } };
-                miCache.Click += async (_, _) =>
+                miCache.Command = new MenuAction(async () =>
                 {
                     try
                     {
@@ -245,7 +249,7 @@ public static class VideoCardContextMenuHelper
                         notify($"已加入离线缓存：{detail.Title}");
                     }
                     catch (Exception ex) { CoreHost.ReportError(ex); notify($"缓存失败：{ex.Message}"); }
-                };
+                });
                 flyout.Items.Add(miCache);
             }
 
@@ -253,7 +257,7 @@ public static class VideoCardContextMenuHelper
             {
                 AddSeparatorIfNeeded(flyout);
                 var miLater = new MenuFlyoutItem { Text = "加入稍后再看", Icon = new FontIcon { Glyph = "\uE7C1" } };
-                miLater.Click += async (_, _) =>
+                miLater.Command = new MenuAction(async () =>
                 {
                     try
                     {
@@ -270,7 +274,7 @@ public static class VideoCardContextMenuHelper
                         notify(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
                     }
                     catch (Exception ex) { CoreHost.ReportError(ex); notify($"操作失败：{ex.Message}"); }
-                };
+                });
                 flyout.Items.Add(miLater);
             }
         }
@@ -282,7 +286,7 @@ public static class VideoCardContextMenuHelper
                 ? "进入 UP 主主页"
                 : $"进入 {TruncateLabel(item.Author, 12)} 的主页";
             var miSpace = new MenuFlyoutItem { Text = upLabel, Icon = new FontIcon { Glyph = "\uE77B" } };
-            miSpace.Click += (_, _) => AppShell.OpenUserSpace(item.OwnerMid, item.Author);
+            miSpace.Command = new MenuAction(() => AppShell.OpenUserSpace(item.OwnerMid, item.Author));
             flyout.Items.Add(miSpace);
         }
 
@@ -299,46 +303,46 @@ public static class VideoCardContextMenuHelper
             if (canBlockUp)
             {
                 var miBlockUp = new MenuFlyoutItem { Text = "屏蔽此 UP 主", Icon = new FontIcon { Glyph = "\uE8F8" } };
-                miBlockUp.Click += (_, _) =>
+                miBlockUp.Command = new MenuAction(() =>
                 {
                     CoreFilterService.Instance.BlockUp(item.Author, item.OwnerMid);
                     options?.OnAfterBlock?.Invoke(item);
                     notify($"已屏蔽 UP 主：{item.Author}");
-                };
+                });
                 flyout.Items.Add(miBlockUp);
             }
 
             if (canBlockTitle)
             {
                 var miBlockTitle = new MenuFlyoutItem { Text = "屏蔽此标题", Icon = new FontIcon { Glyph = "\uE7BA" } };
-                miBlockTitle.Click += (_, _) =>
+                miBlockTitle.Command = new MenuAction(() =>
                 {
                     CoreFilterService.Instance.BlockTitle(item.Title);
                     options?.OnAfterBlock?.Invoke(item);
                     notify("已屏蔽此视频标题");
-                };
+                });
                 flyout.Items.Add(miBlockTitle);
             }
 
             if (!string.IsNullOrEmpty(targetUrl))
             {
                 var miOpenBrowser = new MenuFlyoutItem { Text = "在浏览器中打开", Icon = new FontIcon { Glyph = "\uE8A7" } };
-                miOpenBrowser.Click += (_, _) =>
+                miOpenBrowser.Command = new MenuAction(() =>
                 {
                     if (!LinkLauncher.OpenInSystemBrowser(targetUrl))
                         notify("无法打开浏览器：链接无效或协议不受支持");
-                };
+                });
                 flyout.Items.Add(miOpenBrowser);
 
                 var miCopy = new MenuFlyoutItem { Text = "复制链接", Icon = new FontIcon { Glyph = "\uE8C8" } };
-                miCopy.Click += (_, _) =>
+                miCopy.Command = new MenuAction(() =>
                 {
                     var dp = new DataPackage();
                     dp.SetText(targetUrl);
                     Clipboard.SetContent(dp);
                     try { Clipboard.Flush(); } catch { }
                     notify("已复制链接到剪贴板");
-                };
+                });
                 flyout.Items.Add(miCopy);
             }
         }
@@ -351,7 +355,7 @@ public static class VideoCardContextMenuHelper
                 Text = options.ExtraActionLabel,
                 Icon = new FontIcon { Glyph = options.ExtraActionGlyph }
             };
-            miExtra.Click += (_, _) => options.OnExtraAction(item);
+            miExtra.Command = new MenuAction(() => options.OnExtraAction(item));
             flyout.Items.Add(miExtra);
         }
 

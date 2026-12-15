@@ -90,6 +90,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private DateTime _listenStartedAt;
     private bool _embeddedMode;
     private PlayerLayoutMode _mountedLayout = PlayerLayoutMode.Split;
+    private bool _portraitWebOverride;
+    private bool CanSwitchPortrait => CoreSvc.Settings.PortraitVideoOptimization && !_listenMode &&
+        _detectedVideoWidth>0 && _detectedVideoHeight>_detectedVideoWidth*1.05;
+    internal string IslandLayout => _mountedLayout.ToString();
+    internal double IslandRadius => _mountedLayout==PlayerLayoutMode.Web && _webDockProgress>=.5 ? 12 : 0;
     private Window? _hostWindow;
     private int _detectedVideoWidth;
     private int _detectedVideoHeight;
@@ -249,6 +254,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public PlayerView()
     {
         InitializeComponent();
+        SetupIslands();
 
         DanmakuGlyphPath.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuPath);
         DanmakuOffSlash.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuOffSlashPath);
@@ -348,6 +354,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void SetEmbeddedMode(bool embedded)
     {
         _embeddedMode = embedded;
+        IslandStrip.Visibility = embedded ? Visibility.Collapsed : Visibility.Visible;
+        FitIslandHeader(LayoutRoot.ActualWidth);
         BtnEmbeddedBack.Visibility = embedded ? Visibility.Visible : Visibility.Collapsed;
         BtnPinTop.Visibility = embedded ? Visibility.Collapsed : Visibility.Visible;
         PlayerWindowButtons.Visibility = embedded ? Visibility.Collapsed : Visibility.Visible;
@@ -370,6 +378,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void SetPipUi(bool isPip)
     {
         _isPip = isPip;
+        PipTools.Visibility=isPip ? Visibility.Visible : Visibility.Collapsed;
         if (isPip) CloseCommentPicture();
         var hideChrome = _isFullscreen || _isPip;
         TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
@@ -380,6 +389,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void EnsureSmtcAttached()
     {
+        // Offline audit clips must not take over the user's system media controls.
+        if (App.IsAutomatedMode && Environment.GetEnvironmentVariable("BILITOUCH_ISLAND_PROBE")!=null) return;
         if (_disposed || _hostWindow == null) return;
         try
         {
@@ -527,6 +538,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var hostHwnd = _hostWindow != null ? WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow) : IntPtr.Zero;
             created.AttachPanel(VideoSwapChainPanel, DispatcherQueue, CurrentMonitorDpiScale(), hostHwnd);
             _engine = created;
+            if (_islandParked) created.SetParked(true);
             _engine.PositionChanged += OnPositionChanged;
             _engine.DurationChanged += OnDurationChanged;
             _engine.StateChanged += OnStateChanged;
@@ -692,6 +704,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         var alreadyPrebound = skipInternalMorph && !string.IsNullOrWhiteSpace(bvid)
             && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
+        if (_activeBvid!=bvid) _portraitWebOverride=false;
         _activeBvid = bvid ?? "";
         _activeCid = cid;
         _activeEpId = epId;
@@ -847,7 +860,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false)
+    public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false, string? audioUri = null)
     {
         if (_disposed) return;
         ++_playbackSessionGen;
@@ -880,9 +893,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         await _engine.OpenAsync(new MediaSourceRequest
         {
             VideoUri = path,
+            AudioUri = audioUri,
             Title = TopTitleText.Text,
             InitialVolume = CoreSvc.Settings.PlayerVolume,
-            InitialMuted = muted,
+            InitialMuted = muted || Owner?.BackgroundMusic(this) == true,
             InitialRate = 1.0
         });
     }
@@ -945,6 +959,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             VideoUri = videoPath,
             AudioUri = string.IsNullOrWhiteSpace(audioPath) ? null : audioPath,
             Title = entry.Title,
+            InitialMuted = Owner?.BackgroundMusic(this) == true,
             InitialVolume = CoreSvc.Settings.PlayerVolume
         });
         if (_disposed || sessionGen != _playbackSessionGen) return;
@@ -1072,7 +1087,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             Referer = _activeStreamReferer,
             UserAgent = HttpDefaults.UserAgent,
             InitialVolume = CoreSvc.Settings.PlayerVolume,
-            InitialMuted = eng.IsMuted,
+            InitialMuted = eng.IsMuted || Owner?.BackgroundMusic(this) == true,
             InitialRate = eng.PlaybackRate,
             StartPositionSeconds = startSec
         });
@@ -1441,7 +1456,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     CornerRadius = new CornerRadius(7),
                     Padding = new Thickness(10, 7, 10, 7)
                 };
-                btn.Click += (_, _) => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid);
+                Func<bool>? suppressPress=null;
+                btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid); };
                 if (!string.IsNullOrWhiteSpace(e.Bvid))
                 {
                     var epVideo = new VideoItem
@@ -1453,7 +1469,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         Author = d.Owner,
                         OwnerMid = d.OwnerMid
                     };
-                    VideoCardContextMenuHelper.Attach(
+                    suppressPress=VideoCardContextMenuHelper.Attach(
                         btn,
                         () => epVideo,
                         new VideoCardMenuOptions
@@ -1903,6 +1919,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnLayoutRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        FitIslandHeader(e.NewSize.Width);
         if (Math.Abs(e.NewSize.Width - _lastLayoutRootW) < 1.0 && Math.Abs(e.NewSize.Height - _lastLayoutRootH) < 1.0)
             return;
         _lastLayoutRootW = e.NewSize.Width;
@@ -1946,10 +1963,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (w > 100 && w < 820)
             return PlayerLayoutMode.TabletPortrait;
 
-        var isPortraitVideo = _detectedVideoWidth > 0 && _detectedVideoHeight > 0
-            && _detectedVideoHeight > _detectedVideoWidth * 1.05;
-        if (CoreSvc.Settings.PortraitVideoOptimization && isPortraitVideo && !_listenMode)
-            return PlayerLayoutMode.Portrait;
+        if (CanSwitchPortrait)
+            return _portraitWebOverride ? PlayerLayoutMode.Web : PlayerLayoutMode.Portrait;
 
         if (CoreSvc.Settings.UseWebPlayerLayout && !_listenMode)
             return PlayerLayoutMode.Web;
@@ -1983,10 +1998,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var desired = ComputeDesiredLayout();
 
         // 更新顶栏布局切换按钮的高亮与提示
-        var webPref = CoreSvc.Settings.UseWebPlayerLayout;
+        var webPref = desired==PlayerLayoutMode.Web;
         BtnLayoutSwitch.Background = Application.Current.Resources[webPref ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
         LayoutSwitchGlyph.Foreground = Application.Current.Resources[webPref ? "BiliAccentTextBrush" : "BiliTextPrimaryBrush"] as Brush;
-        ToolTipService.SetToolTip(BtnLayoutSwitch, webPref ? "当前：网页布局（点击切换并排布局）" : "当前：并排布局（点击切换网页布局）");
+        ToolTipService.SetToolTip(BtnLayoutSwitch, CanSwitchPortrait
+            ? (webPref ? "切换为竖屏布局" : "切换为网页布局") : webPref ? "当前：网页布局（点击切换并排布局）" : "当前：并排布局（点击切换网页布局）");
 
         if (desired == PlayerLayoutMode.TabletPortrait)
         {
@@ -2103,7 +2119,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         Canvas.SetZIndex(VideoStageHost, 10);
         VideoStageHost.HorizontalAlignment = HorizontalAlignment.Left;
         VideoStageHost.VerticalAlignment = VerticalAlignment.Top;
-        _webDockProgress = 0;
+        _webDockProgress = _webDockVelocity = _webDockTarget = _webAnchorLayoutGap = 0;
         _webDocked = false;
         UpdateBodyClip();
 
@@ -2645,9 +2661,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (WinUiSeamlessTransition.TryGetScreenPixelRect(srcWin, LayoutRoot, out var winRect))
             playerWinScreenRect = winRect;
 
-        var startRadius = _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
+        var startRadius = _pullFrame!=null ? 15.0 : _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
         var anchor = WinUiSeamlessTransition.CurrentAnchor;
-        var img = _currentCoverImage ?? anchor?.CoverImage;
+        var img = _currentCoverImage ?? LoadingPosterImg.Source ?? anchor?.CoverImage;
         var url = _currentCoverUrl ?? anchor?.CoverUrl;
         return WinUiSeamlessTransition.PlayReturnMorph(
             mainWin, hostPanel, stageScreenRect, startRadius, img, url, anchor, playerWinScreenRect,
@@ -3108,6 +3124,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnPositionChanged(TimeSpan pos)
     {
+        if (Environment.TickCount64 - _islandProgressTick >= 500)
+        {
+            _islandProgressTick = Environment.TickCount64;
+            Owner?.UpdateProgress(this);
+        }
         if (_disposed || _seekingByDrag || _ptpVideoActive || _touchSession?.Action == PlayerTouchAction.Seek) return;
         var val = Math.Clamp(pos.TotalSeconds, SeekSlider.Minimum, SeekSlider.Maximum);
         _updatingSlider = true;
@@ -3132,6 +3153,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStateChanged(PlaybackState state)
     {
         var playing = state == PlaybackState.Playing;
+        if (playing && _islandParked) ScheduleIslandCooling();
+        if (playing && IsPlayingInIsland) Owner?.FocusAudio(this);
+        else Owner?.RenderIslands();
         var showPause = PlaybackStateResolver.ShouldShowPauseIcon(state, _engine?.IsPausedByUser ?? false);
         PlayPauseIcon.IsPause = showPause;
         PlayPauseIcon.Refresh();
@@ -4244,6 +4268,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         };
         sp.Children.Add(slider);
         sp.Children.Add(muteBtn);
+        AddMixControls(sp);
 
         // 1:1 复刻原版 WPF 音量面板内嵌音质详情与音轨切换（标准 / 高品质 / Hi-Res / 杜比全景声）
         if (_availableAudioTracks.Count > 0)
@@ -5159,8 +5184,62 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnEmbeddedBackClick(object sender, RoutedEventArgs e) => EmbeddedBackRequested?.Invoke();
     private void OnFullscreenClick(object sender, RoutedEventArgs e) => FullscreenToggleRequested?.Invoke(!_isFullscreen);
+    // Move the live video between the two layouts without stretching the image.
+    // The surface is arranged only at its destination. Composition carries the
+    // previous picture center and height while the new comments column settles.
+    private void AnimatePortraitSwitch(Windows.Foundation.Rect from)
+    {
+        var to=VideoStageHost.TransformToVisual(LayoutRoot).TransformBounds(
+            new Windows.Foundation.Rect(0,0,VideoStageHost.ActualWidth,VideoStageHost.ActualHeight));
+        if (from.Height<32 || to.Height<32 || from.Width<32 || to.Width<32) return;
+        var ratio=(float)(from.Height/to.Height);
+        var shift=new Vector3((float)(from.X+from.Width*.5-to.X-to.Width*ratio*.5),(float)(from.Y-to.Y),0);
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(VideoStageHost,true);
+        var visual=Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(VideoStageHost);
+        var compositor=visual.Compositor;
+        var ease=compositor.CreateCubicBezierEasingFunction(new(.2f,.7f),new(.24f,1));
+        var duration=TimeSpan.FromMilliseconds(240);
+        void Travel(string property,Vector3 start,Vector3 end)
+        {
+            var motion=compositor.CreateVector3KeyFrameAnimation();
+            motion.Duration=duration;
+            motion.InsertKeyFrame(0,start);
+            motion.InsertKeyFrame(1,end,ease);
+            visual.StartAnimation(property,motion);
+        }
+        Travel("Scale",new(ratio,ratio,1),Vector3.One);
+        Travel("Translation",shift,Vector3.Zero);
+        // Crop the letterbox bars during expansion so they never cover the info rail.
+        var inset=(float)Math.Max(0,(to.Width-from.Width/ratio)/2);
+        if (inset>0 && visual.Clip==null)
+        {
+            var clip=compositor.CreateInsetClip();
+            visual.Clip=clip;
+            var reveal=compositor.CreateScalarKeyFrameAnimation();
+            reveal.Duration=duration;
+            reveal.InsertKeyFrame(0,inset);
+            reveal.InsertKeyFrame(1,0,ease);
+            var batch=compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
+            clip.StartAnimation("LeftInset",reveal);
+            clip.StartAnimation("RightInset",reveal);
+            batch.End();
+            batch.Completed+=(_,_)=>{ if (!_disposed && visual.Clip==clip) visual.Clip=null; };
+        }
+    }
+
     private void OnToggleLayoutClick(object sender, RoutedEventArgs e)
     {
+        if (CanSwitchPortrait && _mountedLayout is PlayerLayoutMode.Portrait or PlayerLayoutMode.Web)
+        {
+            var from=VideoStageHost.TransformToVisual(LayoutRoot).TransformBounds(
+                new Windows.Foundation.Rect(0,0,VideoStageHost.ActualWidth,VideoStageHost.ActualHeight));
+            _portraitWebOverride=!_portraitWebOverride;
+            ApplyLayoutMode();
+            LayoutRoot.UpdateLayout();
+            AnimatePortraitSwitch(from);
+            ShowHud(_portraitWebOverride ? "已切换为网页布局" : "已切换为竖屏布局");
+            return;
+        }
         var next = !CoreSvc.Settings.UseWebPlayerLayout;
         CoreSvc.Settings.SetWebPlayerLayout(next);
         ApplyLayoutMode();
@@ -5179,6 +5258,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnListenModeClick(object sender, RoutedEventArgs e)
     {
+        if (!_listenMode && string.IsNullOrWhiteSpace(_engine?.GetStats().AudioCodec))
+        {
+            ShowHud("暂无可播放的音轨", "\uE74F");
+            return;
+        }
         _listenMode = !_listenMode;
         ListenOverlay.Visibility = _listenMode ? Visibility.Visible : Visibility.Collapsed;
         // 听视频模式直接向 libmpv 下发 vid=no 停掉视频硬解与 D3D11 渲染，大幅降低 GPU 功耗
@@ -5187,6 +5271,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             _listenStartedAt = DateTime.Now;
             ListenBtnLabel.Text = "正在聆听 0:00";
+            if (IsPlayingInIsland)
+            {
+                if (_engine != null && Owner?.Music is { } previous && previous!=this)
+                    _engine.SetMuted(false);
+                Owner?.FocusAudio(this);
+            }
+            Owner?.Park(this);
             BtnListenMode.Background = Application.Current.Resources["BiliAccentBrush"] as Brush;
             BtnListenMode.Foreground = Application.Current.Resources["BiliTextOnAccentBrush"] as Brush;
             SetControlBarVisible(true);
@@ -5626,7 +5717,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnStageRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (_disposed || IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
+        if (e.Handled || _disposed || IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
         // 触屏长按用于 2x 倍速快进，Windows 会将其合成为 PointerDeviceType.Touch 的 RightTapped（及偶发尾随合成右键）；
         // 必须拦截丢弃触屏触发，仅放行触控板双指点按 / 鼠标右键 / 触控笔侧键右键，彻底杜绝触屏长按加速后误弹菜单！
         if (e.PointerDeviceType == PointerDeviceType.Touch
@@ -5785,6 +5876,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         if (PipToggleRequested != null && !_embeddedMode)
         {
+            if (_isPip)
+            {
+                var park = new MenuFlyoutItem { Text="收回超级岛" };
+                park.Click += (_,_) => Owner?.Park(this);
+                viewSub.Items.Add(park);
+            }
             var pipItem = new ToggleMenuFlyoutItem { Text = "画中画小窗 (P)", IsChecked = _isPip };
             pipItem.Click += (_, _) => PipToggleRequested?.Invoke(!_isPip);
             viewSub.Items.Add(pipItem);
@@ -6649,12 +6746,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SeasonSection.Visibility = Visibility.Collapsed;
         EndOverlay.Visibility = Visibility.Collapsed;
         ListenOverlay.Visibility = Visibility.Collapsed;
+        _portraitWebOverride=false;
         _listenMode = false;
         ListenBtnLabel.Text = "听视频";
         BtnListenMode.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
         BtnListenMode.Foreground = Application.Current.Resources["BiliTextPrimaryBrush"] as Brush;
         _isFillWindow = false;
         _isPip = false;
+        PipTools.Visibility=Visibility.Collapsed;
         _smtc?.Clear();
         FillWindowGlyph.Text = "\uE9A6";
         LoadingPosterImg.Source = null;

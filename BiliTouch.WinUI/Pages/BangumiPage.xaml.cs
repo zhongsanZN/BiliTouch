@@ -98,7 +98,8 @@ public sealed partial class BangumiPage : Page
                         Style = Application.Current.Resources[_epId > 0 && e.EpId == _epId ? "BiliAccentButtonStyle" : "BiliSubtleButtonStyle"] as Style,
                         IsEnabled = !string.IsNullOrWhiteSpace(e.Bvid) || (e.EpId > 0 && e.Cid > 0)
                     };
-                    btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
+                    System.Func<bool>? suppressPress=null;
+                    btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId); };
                     if (!string.IsNullOrWhiteSpace(e.Bvid))
                     {
                         var epVideo = new VideoItem
@@ -107,7 +108,7 @@ public sealed partial class BangumiPage : Page
                             Title = $"{detail.Title} {e.DisplayTitle}",
                             Cover = !string.IsNullOrWhiteSpace(e.Cover) ? e.Cover : detail.Cover
                         };
-                        BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
+                        suppressPress=BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
                             btn,
                             () => epVideo,
                             new BiliTouch.WinUI.Helpers.VideoCardMenuOptions
@@ -157,7 +158,8 @@ public sealed partial class BangumiPage : Page
                             HorizontalContentAlignment = HorizontalAlignment.Left,
                             Style = Application.Current.Resources["BiliSubtleButtonStyle"] as Style
                         };
-                        btn.Click += (_, _) => AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId);
+                        System.Func<bool>? suppressPress=null;
+                        btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) AppShell.OpenBvid(e.Bvid, $"{detail.Title} {e.DisplayTitle}", e.Cid, e.EpId); };
                         if (!string.IsNullOrWhiteSpace(e.Bvid))
                         {
                             var epVideo = new VideoItem
@@ -166,7 +168,7 @@ public sealed partial class BangumiPage : Page
                                 Title = $"{detail.Title} {e.DisplayTitle}",
                                 Cover = !string.IsNullOrWhiteSpace(e.Cover) ? e.Cover : detail.Cover
                             };
-                            BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
+                            suppressPress=BiliTouch.WinUI.Helpers.VideoCardContextMenuHelper.Attach(
                                 btn,
                                 () => epVideo,
                                 new BiliTouch.WinUI.Helpers.VideoCardMenuOptions

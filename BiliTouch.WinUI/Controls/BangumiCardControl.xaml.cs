@@ -46,6 +46,7 @@ public sealed partial class BangumiCardControl : UserControl
 
     public BangumiCardControl()
     {
+        using var loadScope = new BiliTouch.WinUI.Helpers.CardLoadScope();
         InitializeComponent();
         DataContextChanged += (_, args) =>
         {

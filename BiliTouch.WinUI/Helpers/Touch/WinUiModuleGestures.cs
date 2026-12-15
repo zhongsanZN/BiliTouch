@@ -147,6 +147,7 @@ public sealed class WinUiModuleGestures
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_pointerDown || e.Pointer.PointerId != _pointerId || _refreshing) return;
+        if (e.Handled && !_pulling) { _pointerDown=false; return; }
         if (WinUiHorizontalSwipe.AnyTouchHorizontalActive)
         {
             ResetPull(animateBack: false);

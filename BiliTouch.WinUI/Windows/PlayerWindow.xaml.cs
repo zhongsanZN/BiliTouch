@@ -26,17 +26,26 @@ public sealed partial class PlayerWindow : Window
     public bool IsClosingSeamless => _isClosingSeamless;
     public bool IsReusableHidden => _isReusableHidden;
 
+    internal void HidePlayer()
+    {
+        WindowChromeHelper.SetCloaked(this, true);
+        AppWindow.Hide();
+        AppWindow.IsShownInSwitchers = false;
+    }
+
     public void ForceCloseImmediately()
     {
         _allowRealClose = true;
         _isClosingSeamless = false;
-        try { WindowChromeHelper.SetCloaked(this, false); } catch { }
+        try { AppWindow.IsShownInSwitchers = false; } catch { }
         try { Close(); } catch { }
     }
 
     public PlayerWindow()
     {
         InitializeComponent();
+        // A prewarmed or audio-only player has no user-facing window yet.
+        AppWindow.IsShownInSwitchers = false;
 
         // 1:1 自定义无边框窗口 + 物理像素 DPI 自适应 + 禁用系统中心缩放动画以配合「一镜到底」
         WindowChromeHelper.ConfigureCustomFramelessChrome(this);
@@ -52,11 +61,9 @@ public sealed partial class PlayerWindow : Window
         {
             var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
             if (File.Exists(icon)) AppWindow.SetIcon(icon);
-            if (CoreSvc.Settings.PlayerDefaultMaximized && AppWindow.Presenter is OverlappedPresenter op)
-                op.Maximize();
             AppWindow.Closing += (_, args) =>
             {
-                if (_allowRealClose) return;
+                if (_allowRealClose || _isPip) return;
                 if (RequestSeamlessClose())
                 {
                     args.Cancel = true;
@@ -85,7 +92,11 @@ public sealed partial class PlayerWindow : Window
             OnXButtonDown);
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootHost);
 
-        RootHost.PreviewKeyDown += (_, e) => Player.HandleWindowPreviewKeyDown(e);
+        RootHost.PreviewKeyDown += (_, e) =>
+        {
+            (WinUiSeamlessTransition.MainWindow as MainWindow)?.CancelByKey(e);
+            if (!e.Handled) Player.HandleWindowPreviewKeyDown(e);
+        };
         RootHost.PreviewKeyUp += (_, e) => Player.HandleWindowPreviewKeyUp(e);
         RootHost.Loaded += (_, _) =>
         {
@@ -94,6 +105,8 @@ public sealed partial class PlayerWindow : Window
             Player.Focus(FocusState.Programmatic);
         };
         RootHost.SizeChanged += (_, _) => UpdateDragRects();
+        Player.PipActions.SizeChanged += (_,_)=>UpdateDragRects();
+        Player.IslandBar.SizeChanged += (_,_)=>UpdateDragRects();
         Activated += (_, args) =>
         {
             _precisionTouchpad?.RefreshChildHooks();
@@ -127,9 +140,12 @@ public sealed partial class PlayerWindow : Window
     /// 3) 主窗口 GPU 合成线程以 120Hz 执行逆向一镜到底收拢回源卡片 + 落位回弹；
     /// 4) 动画结束后调用 Player.ResetForReuse() 热保留窗口（不销毁 HWND / XAML 视觉树），下次打开毫秒级零卡顿！
     /// </summary>
+    internal Controls.PlayerView IslandPlayer => Player;
+    internal void SetIslandPip(bool value) { if (value != _isPip) OnPipToggle(value); }
     public bool RequestSeamlessClose()
     {
         if (_allowRealClose || _isClosingSeamless) return true;
+        if (WinUiSeamlessTransition.MainWindow is MainWindow m && m.KeepLocked(Player)) return true;
         if (_isFullscreen)
         {
             OnFullscreenToggle(false);
@@ -155,8 +171,7 @@ public sealed partial class PlayerWindow : Window
                 if (closeGen != _windowSessionGen) return;
                 try
                 {
-                    WindowChromeHelper.SetCloaked(this, true);
-                    AppWindow?.Hide();
+                    HidePlayer();
                     _isReusableHidden = true;
                 }
                 catch { }
@@ -177,8 +192,7 @@ public sealed partial class PlayerWindow : Window
         _isReusableHidden = true;
         try
         {
-            WindowChromeHelper.SetCloaked(this, true);
-            AppWindow?.Hide();
+            HidePlayer();
         }
         catch { }
         Player.ResetForReuse();
@@ -194,8 +208,7 @@ public sealed partial class PlayerWindow : Window
             _isReusableHidden = true;
             try
             {
-                WindowChromeHelper.SetCloaked(this, true);
-                AppWindow?.Hide();
+                HidePlayer();
             }
             catch { }
             Player.ResetForReuse();
@@ -296,7 +309,7 @@ public sealed partial class PlayerWindow : Window
         _preRenderWaitHandler = (_, _) =>
         {
             ticks++;
-            if (ticks >= 2) CompleteCommit();
+            if (ticks == 2) DispatcherQueue.TryEnqueue(CompleteCommit);
         };
         CompositionTarget.Rendering += _preRenderWaitHandler;
 
@@ -321,12 +334,13 @@ public sealed partial class PlayerWindow : Window
     }
 
     /// <summary>单帧原子解除 DWMWA_CLOAK 隐身并置顶（零表面重建、零白黑闪屏、零二次 Maximize 重排）。</summary>
-    public void RevealAtomicallyAfterPreRender()
+    public void RevealAtomicallyAfterPreRender(bool animateSide = true)
     {
         _isReusableHidden = false;
+        AppWindow.IsShownInSwitchers = true;
         WindowChromeHelper.PlaceAtTopNoActivate(this);
         WindowChromeHelper.SetCloaked(this, false);
-        Player.PlaySeamlessRevealSideGlide();
+        if (animateSide) Player.PlaySeamlessRevealSideGlide();
         WindowChromeHelper.BringToFrontAtomic(this);
         Activate();
         Player.Focus(FocusState.Programmatic);
@@ -363,14 +377,15 @@ public sealed partial class PlayerWindow : Window
         _isClosingSeamless = false;
         _isReusableHidden = false;
         WindowChromeHelper.SetCloaked(this, false);
-        if (AppWindow?.Presenter is OverlappedPresenter op)
+        if (AppWindow.Presenter is OverlappedPresenter op)
         {
             if (op.State == OverlappedPresenterState.Minimized)
                 op.Restore();
             if (CoreSvc.Settings.PlayerDefaultMaximized && op.State != OverlappedPresenterState.Maximized)
                 op.Maximize();
         }
-        AppWindow?.Show();
+        AppWindow.IsShownInSwitchers = true;
+        AppWindow.Show();
         Activate();
         Player.Focus(FocusState.Programmatic);
     }
@@ -390,6 +405,8 @@ public sealed partial class PlayerWindow : Window
             RootHost,
             44,
             Player.TopActionsElement,
+            Player.IslandBar,
+            Player.PipActions,
             Player.EmbeddedBackElement);
     }
 

@@ -159,7 +159,7 @@ public class SettingsStore
         }
         if (changed) Save();
     }
-    public bool UseWebPlayerLayout { get; set; }
+    public bool UseWebPlayerLayout { get; set; } = true;
     public void SetWebPlayerLayout(bool enabled)
     {if(UseWebPlayerLayout==enabled)return;UseWebPlayerLayout=enabled;Save();LayoutChanged?.Invoke();}
     public bool PortraitVideoOptimization { get; set; }

@@ -80,6 +80,39 @@ public sealed partial class MinePage : Page
     public MinePage()
     {
         InitializeComponent();
+        void Dock(FrameworkElement tab, int index, string title)
+        {
+            IslandMotion.Attach(tab, () =>
+            {
+                var folder = index == 2 ? _selectedFolderId : 0;
+                if (index == 2 && folder <= 0) return null;
+                var offset = index == _activeTab ? GetActiveScrollViewer()?.VerticalOffset : null;
+                var name = folder > 0 ? _favFolders.Find(f=>f.Id==folder)?.Title ?? title : title;
+                return new IslandTask($"mine:{index}:{folder}",name)
+                {
+                    Page = index switch { 1=>IslandPage.History,2=>IslandPage.Favorite,3=>IslandPage.Later,_=>IslandPage.Cache },
+                    Special = index, Folder = folder, Navigate = () =>
+                    {
+                        if (WinUiSeamlessTransition.MainWindow is MainWindow m) m.SelectNav(2);
+                        SelectTab(index);
+                        if (offset is double y) DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (_activeTab == index) GetActiveScrollViewer()?.ChangeView(null,y,null,true);
+                        });
+                        if (folder > 0 && folder != _selectedFolderId)
+                        {
+                            _selectedFolderId = folder;
+                            RebuildFavFolderChips();
+                            _ = LoadFavVideosAsync(reset:true);
+                        }
+                    }
+                };
+            });
+        }
+        Dock(TabHistory,1,"历史");
+        Dock(TabFav,2,"收藏");
+        Dock(TabLater,3,"稍后");
+        Dock(TabCache,4,"缓存");
         _syncingTabs = true;
         TabOverview.IsChecked = true;
         _syncingTabs = false;

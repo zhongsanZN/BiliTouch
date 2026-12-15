@@ -40,7 +40,10 @@ public sealed partial class DynamicCardControl : UserControl
 
     public DynamicCardControl()
     {
+        using var loadScope = new BiliTouch.WinUI.Helpers.CardLoadScope();
         InitializeComponent();
+        IslandMotion.Attach(AuthorNameText, () => Item is { } d ? new IslandTask("dyn:"+d.Id,d.AuthorName,d.AuthorFace)
+            { Page=IslandPage.Post, Navigate = () => AppShell.OpenDynamicDetail(d) } : null);
         ShareIconPath.Data = (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), BiliIcons.SharePath);
         BodyText.DynamicNodeActivated += OnRichNodeActivated;
         ForwardBodyText.DynamicNodeActivated += OnRichNodeActivated;

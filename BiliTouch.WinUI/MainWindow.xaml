@@ -28,18 +28,21 @@
                 Canvas.ZIndex="10"
                 Background="{StaticResource BiliSideBarBackgroundBrush}"
                 BorderThickness="0">
+            <controls:ScaleLayoutHost x:Name="RailScaleHost">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" MinHeight="96" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <!-- 皮肤侧栏画布（Win2D 精确绘制 StarParty / PhantomBladeZero） -->
-                <controls:SkinSurfaceControl x:Name="RailSkinSurface" Grid.RowSpan="3" Kind="Rail" />
+                <controls:SkinSurfaceControl x:Name="RailSkinSurface" Grid.RowSpan="5" Kind="Rail" />
 
                 <!-- 左上角 BrandLogo（42x42 CornerRadius=12 Margin=0,18,0,20，与页面大标题中心 y=39 水平对齐） -->
-                <StackPanel Grid.Row="0" HorizontalAlignment="Center">
+                <StackPanel x:Name="RailBrand" Grid.Row="0" HorizontalAlignment="Center">
                     <Border x:Name="BrandLogo"
                             Width="42" Height="42"
                             CornerRadius="12"
@@ -77,7 +80,10 @@
                 </StackPanel>
 
                 <!-- 中部 4 项主导航（图标在上文字在下，带左侧 3.5x22 弹性滑动强调色胶囊） -->
-                <Grid x:Name="NavRailHost" Grid.Row="1" Margin="10,18,10,0" VerticalAlignment="Center">
+                <Grid x:Name="IslandLane" Grid.Row="1">
+                    <StackPanel x:Name="IslandRail" Padding="6,4" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6" />
+                </Grid>
+                <Grid x:Name="NavRailHost" Grid.Row="2" Margin="10,0" VerticalAlignment="Center">
                     <Border x:Name="NavRailIndicator"
                             Width="3.5" Height="22"
                             CornerRadius="2"
@@ -155,7 +161,7 @@
                 </Grid>
 
                 <!-- 底部动作按钮：消息（官方描边信封 SVG + 实时未读红点）+ 深浅主题切换（44x44 IconButtonStyle） -->
-                <StackPanel x:Name="SidebarActions" Grid.Row="2" HorizontalAlignment="Center" Margin="0,10,0,16" Spacing="6">
+                <StackPanel x:Name="SidebarActions" Grid.Row="4" HorizontalAlignment="Center" Margin="0,10,0,16" Spacing="6">
                     <Button x:Name="SidebarMessages" Width="44" Height="44"
                             Style="{StaticResource BiliIconButtonStyle}"
                             Click="OnMessagesClick"
@@ -191,6 +197,7 @@
                     </Button>
                 </StackPanel>
             </Grid>
+            </controls:ScaleLayoutHost>
         </Border>
 
         <!-- ============ 右侧主内容区（占满整列，顶部零额外标题栏高度，严格裁剪防止横滑卡片溢出到侧边栏） ============ -->
