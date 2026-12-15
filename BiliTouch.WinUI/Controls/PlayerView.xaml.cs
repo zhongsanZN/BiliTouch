@@ -255,6 +255,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         InitializeComponent();
         SetupIslands();
+        WinUiWheelScroll.SetExcluded(VideoStage, true);
+        WinUiWheelScroll.SetExcluded(IslandHome, true);
 
         DanmakuGlyphPath.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuPath);
         DanmakuOffSlash.Data = BiliIcons.ParseGeometry(BiliIcons.DanmakuOffSlashPath);
@@ -6125,8 +6127,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         // 2. 网页布局下视频处于左栏大屏状态时：滚轮向上/下平滑滚动左侧评论页（触发视频平滑停靠右栏）
         if (_mountedLayout == PlayerLayoutMode.Web && _webDockProgress < 0.55)
         {
-            var nextOffset = Math.Clamp(WebLeftScroll.VerticalOffset - delta * 0.75, 0, WebLeftScroll.ScrollableHeight);
-            WebLeftScroll.ChangeView(null, nextOffset, null, disableAnimation: false);
+            if (!WinUiWheelScroll.HandleExternalWheel(WebLeftScroll, delta))
+            {
+                var nextOffset = Math.Clamp(WebLeftScroll.VerticalOffset - delta * 0.45, 0, WebLeftScroll.ScrollableHeight);
+                WebLeftScroll.ChangeView(null, nextOffset, null, disableAnimation: true);
+            }
             e.Handled = true;
             return;
         }

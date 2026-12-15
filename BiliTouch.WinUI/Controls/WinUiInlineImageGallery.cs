@@ -300,9 +300,9 @@ public sealed class WinUiInlineImageGallery : UserControl
             return;
         }
 
-        // 高清原图加载（decodeWidth=0 保留原尺寸和 GIF 动画）
+        // 高清原图加载（decodeWidth=0 保留原尺寸和 GIF 动画；在无 WebP 扩展的系统上自动通过 BFS 转码）
         var normalized = WinUiImageCache.NormalizeBiliImageUrl(url, decodeWidth: 0);
-        var localPath = await WinUiImageCache.EnsureCachedAsync(normalized);
+        var localPath = await WinUiImageCache.EnsureCachedAsync(normalized, decodeWidth: 0);
         if (gen != _generation) return;
 
         if (string.IsNullOrEmpty(localPath))
@@ -312,9 +312,17 @@ public sealed class WinUiInlineImageGallery : UserControl
             return;
         }
 
+        BindGalleryBitmap(url, localPath, gen, allowFallback: true, ignoreImageCache: false);
+    }
+
+    private void BindGalleryBitmap(string rawUrl, string localPath, int gen, bool allowFallback, bool ignoreImageCache)
+    {
         try
         {
-            var bmp = new BitmapImage();
+            var bmp = new BitmapImage
+            {
+                CreateOptions = ignoreImageCache ? BitmapCreateOptions.IgnoreImageCache : BitmapCreateOptions.None
+            };
             bmp.ImageOpened += (_, _) =>
             {
                 if (gen != _generation) return;
@@ -325,9 +333,19 @@ public sealed class WinUiInlineImageGallery : UserControl
                 ImageReady?.Invoke();
                 ResetView();
             };
-            bmp.ImageFailed += (_, _) =>
+            bmp.ImageFailed += async (_, _) =>
             {
                 if (gen != _generation) return;
+                if (allowFallback)
+                {
+                    var recovered = await WinUiImageCache.RecoverFailedLocalImageAsync(rawUrl, localPath, decodeWidth: 0);
+                    if (gen != _generation) return;
+                    if (!string.IsNullOrEmpty(recovered))
+                    {
+                        BindGalleryBitmap(rawUrl, recovered, gen, allowFallback: false, ignoreImageCache: true);
+                        return;
+                    }
+                }
                 _loadingRing.IsActive = false;
                 _hintText.Text = "图片解码失败";
             };

@@ -1,0 +1,180 @@
+using System;
+using System.IO;
+using BiliTouch.Helpers;
+
+/// <summary>
+/// v0.5.0-fix2 用户反馈三项核心修复回归测试（--v050-fixes，并纳入 --ci）：
+/// 1) Win10 LTSC 2021 无 WIC WebP 扩展时封面/图片不加载：BiliImageUrlHelper 格式规范化、魔数识别与 BFS 兼容转码；
+/// 2) 老式笔记本非精密触控板灵敏度过高：WheelScrollPhysics 线性微增量换算、高频 ±120 软阻尼与灵敏度滑块缩放；
+/// 3) Win 平板「关闭时最小化到托盘」不生效：WindowButtonsControl WM_CLOSE 单一通道、MainWindow CloseOverride 与标准 NOTIFYICONDATAW 契约。
+/// </summary>
+internal static class V050FeedbackFixesTests
+{
+    public static void Run(Action<bool, string> check)
+    {
+        TestBiliImageUrlCompatibility(check);
+        TestImageMagicDetectionAndFallback(check);
+        TestLegacyTouchpadWheelPhysics(check);
+        TestWinUiTrayAndCloseContracts(check);
+    }
+
+    private static void TestBiliImageUrlCompatibility(Action<bool, string> check)
+    {
+        // 1. Win10 LTSC 2021 (allowWebp=false)：普通视频封面 .jpg -> @480w.jpg（绝不追加 .webp）
+        var videoCover = "http://i0.hdslb.com/bfs/archive/0273629b0a5f9126ea840ac86113d5590f55603b.jpg";
+        var ltscCover = BiliImageUrlHelper.NormalizeImageUrl(videoCover, decodeWidth: 480, allowWebp: false);
+        check(ltscCover == "https://i0.hdslb.com/bfs/archive/0273629b0a5f9126ea840ac86113d5590f55603b.jpg@480w.jpg",
+            "LTSC (no WebP) rewrites video cover to @480w.jpg");
+
+        // 2. 常规 Win10/11 (allowWebp=true)：保持 @480w.webp
+        var modernCover = BiliImageUrlHelper.NormalizeImageUrl(videoCover, decodeWidth: 480, allowWebp: true);
+        check(modernCover == "https://i0.hdslb.com/bfs/archive/0273629b0a5f9126ea840ac86113d5590f55603b.jpg@480w.webp",
+            "Systems with WebP codec keep @480w.webp");
+
+        // 3. 番剧大海报 .png (decodeWidth=360)：LTSC 下转 @480w.jpg 控制体积
+        var bangumiPng = "https://i0.hdslb.com/bfs/bangumi/image/38e2a273f528fd01c34f1fc4df0f69c64487efad.png";
+        check(BiliImageUrlHelper.NormalizeImageUrl(bangumiPng, decodeWidth: 360, allowWebp: false) == bangumiPng + "@480w.jpg",
+            "LTSC rewrites large bangumi PNG poster to compact @480w.jpg");
+
+        // 4. 透明表情 / 头像小图 .png (decodeWidth<=180 或 /bfs/emote/)：LTSC 下保留 .png 防止透明变黑底
+        var emotePng = "https://i0.hdslb.com/bfs/emote/3087d273a78ccaff4bb1e9972e2ba2a7583c9f11.png";
+        check(BiliImageUrlHelper.NormalizeImageUrl(emotePng, decodeWidth: 120, allowWebp: false) == emotePng + "@160w.png",
+            "LTSC preserves .png alpha for small emote icons");
+        var facePng = "https://i0.hdslb.com/bfs/face/demo.png";
+        check(BiliImageUrlHelper.NormalizeImageUrl(facePng, decodeWidth: 96, allowWebp: false) == facePng + "@160w.png",
+            "LTSC preserves .png alpha for small PNG avatars");
+
+        // 5. GIF 动图永不追加静态转码后缀
+        var gifUrl = "https://i0.hdslb.com/bfs/emote/anim.gif";
+        check(BiliImageUrlHelper.NormalizeImageUrl(gifUrl, decodeWidth: 120, allowWebp: false) == gifUrl,
+            "Animated GIF stays untouched");
+
+        // 6. 原始 URL 已自带 @...webp / @...avif：不支持时替换为兼容格式
+        var preWebp = "https://i0.hdslb.com/bfs/archive/demo.jpg@672w_378h_1c.webp";
+        check(BiliImageUrlHelper.NormalizeImageUrl(preWebp, decodeWidth: 480, allowWebp: false) ==
+              "https://i0.hdslb.com/bfs/archive/demo.jpg@672w_378h_1c.jpg",
+            "LTSC converts pre-existing @...webp suffix to .jpg");
+        var preAvif = "https://i0.hdslb.com/bfs/archive/demo.jpg@672w_378h_1c.avif";
+        check(BiliImageUrlHelper.NormalizeImageUrl(preAvif, decodeWidth: 480, allowWebp: true, allowAvif: false) ==
+              "https://i0.hdslb.com/bfs/archive/demo.jpg@672w_378h_1c.jpg",
+            "Unsupported @...avif suffix converted to .jpg even when WebP is available");
+
+        // 7. 原图预览 (decodeWidth=0) 若源文件本身就是 .webp / .avif：在 LTSC 下用 BFS @.jpg 转码
+        var rawWebp = "https://i0.hdslb.com/bfs/new_dyn/demo.webp";
+        check(BiliImageUrlHelper.NormalizeImageUrl(rawWebp, decodeWidth: 0, allowWebp: false) == rawWebp + "@.jpg",
+            "LTSC transcodes raw BFS .webp in full-size preview via @.jpg");
+
+        // 8. Query 字符串不得被 @480w.jpg 破坏
+        var withQuery = "https://i0.hdslb.com/bfs/archive/demo.jpg?foo=1";
+        check(BiliImageUrlHelper.NormalizeImageUrl(withQuery, decodeWidth: 480, allowWebp: false) ==
+              "https://i0.hdslb.com/bfs/archive/demo.jpg@480w.jpg?foo=1",
+            "Query string preserved after BFS @ suffix insertion");
+
+        // 9. 缓存扩展名提取以路径末段为准，不被原文件名中的 .png/.webp 误导
+        check(BiliImageUrlHelper.ResolveCacheExtension(bangumiPng + "@480w.jpg") == ".jpg",
+            "Cache extension resolves .jpg for .png@480w.jpg");
+        check(BiliImageUrlHelper.ResolveCacheExtension(rawWebp + "@480w.jpg") == ".jpg",
+            "Cache extension resolves .jpg for .webp@480w.jpg");
+        check(BiliImageUrlHelper.ResolveCacheExtension(emotePng + "@160w.png?v=2") == ".png",
+            "Cache extension resolves .png ignoring query string");
+    }
+
+    private static void TestImageMagicDetectionAndFallback(Action<bool, string> check)
+    {
+        check(BiliImageUrlHelper.DetectFormat(BiliImageUrlHelper.MinimalValidWebpBytes) == ImageBytesFormat.Webp,
+            "MinimalValidWebpBytes recognized as WebP");
+        check(BiliImageUrlHelper.DetectFormat(new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0, 0 }) == ImageBytesFormat.Jpeg,
+            "JPEG magic detected");
+        check(BiliImageUrlHelper.DetectFormat(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 }) == ImageBytesFormat.Png,
+            "PNG magic detected");
+        check(BiliImageUrlHelper.DetectFormat("GIF89a123456"u8) == ImageBytesFormat.Gif,
+            "GIF89a magic detected");
+        check(BiliImageUrlHelper.DetectFormat(new byte[] { 0, 0, 0, 0x1C, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'a', (byte)'v', (byte)'i', (byte)'f' }) == ImageBytesFormat.Avif,
+            "AVIF ftypavif magic detected");
+        check(BiliImageUrlHelper.DetectFormat("<html>403 Forbidden</html>"u8) == ImageBytesFormat.Unknown,
+            "HTML error response rejected as Unknown format");
+
+        check(BiliImageUrlHelper.IsSupportedFormat(ImageBytesFormat.Jpeg, supportsWebp: false)
+              && !BiliImageUrlHelper.IsSupportedFormat(ImageBytesFormat.Webp, supportsWebp: false)
+              && BiliImageUrlHelper.IsSupportedFormat(ImageBytesFormat.Webp, supportsWebp: true)
+              && !BiliImageUrlHelper.IsSupportedFormat(ImageBytesFormat.Unknown, supportsWebp: true),
+            "Format support matrix matches WIC capabilities");
+
+        // 裸 .jpg URL 实际下载到 WebP 字节时的 BFS 强制转码回退
+        var bareJpg = "https://i0.hdslb.com/bfs/archive/disguised.jpg";
+        check(BiliImageUrlHelper.BuildCompatibleFallbackUrl(bareJpg, decodeWidth: 0) == bareJpg + "@.jpg",
+            "Bare BFS .jpg disguised as WebP falls back to @.jpg");
+        check(BiliImageUrlHelper.BuildCompatibleFallbackUrl(bareJpg + "@480w.webp", decodeWidth: 480) == bareJpg + "@480w.jpg",
+            "Failed @480w.webp falls back to @480w.jpg");
+        check(BiliImageUrlHelper.BuildCompatibleFallbackUrl(bareJpg + "@480w.jpg", decodeWidth: 480) == bareJpg,
+            "Failed @480w.jpg falls back to original .jpg");
+    }
+
+    private static void TestLegacyTouchpadWheelPhysics(Action<bool, string> check)
+    {
+        // 1. 老式高精度触控板（Synaptics/ELAN）连发 15 个 delta=-20（总 -300）：
+        //    严格线性换算为 300 * 0.45 = 135 DIP，绝不被 WinUI 放大成 15 整格！
+        var st1 = new WheelScrollPhysics.StreamState();
+        double total100 = 0;
+        for (var i = 0; i < 15; i++)
+        {
+            var r = WheelScrollPhysics.ComputeStep(st1, -20, 1000 + i * 10, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800);
+            total100 += r.PixelDelta;
+            check(r.IsContinuous, $"Small delta packet #{i} classified as continuous");
+        }
+        check(Math.Abs(total100 - 135.0) < 0.01, $"15x(-20) micro-delta sums linearly to 135 DIP (actual={total100:F2})");
+
+        // 2. 设置页灵敏度滑块 50% / 25% 精确等比缩放
+        var st50 = new WheelScrollPhysics.StreamState();
+        double total50 = 0;
+        for (var i = 0; i < 15; i++)
+            total50 += WheelScrollPhysics.ComputeStep(st50, -20, 1000 + i * 10, sensitivityPercent: 50, systemWheelScrollLines: 3, viewportHeight: 800).PixelDelta;
+        check(Math.Abs(total50 - 67.5) < 0.01, $"50% sensitivity halves micro-delta travel to 67.5 DIP (actual={total50:F2})");
+
+        // 3. 老式驱动兼容模式高频连发 ±120（每 16ms 一个 -120，连发 10 包）：自动触发柔和阻尼不飞屏
+        var stBurst = new WheelScrollPhysics.StreamState();
+        double burstTotal = 0;
+        for (var i = 0; i < 10; i++)
+            burstTotal += WheelScrollPhysics.ComputeStep(stBurst, -120, 2000 + i * 16, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800).PixelDelta;
+        check(burstTotal > 350 && burstTotal < 500, $"Rapid legacy 10x(-120) burst damped to comfortable ~430 DIP (actual={burstTotal:F1})");
+
+        // 4. 常规离散鼠标滚轮（150ms 间隔 -120）：单格保持清脆 78 DIP（3 行 × 26）且 IsContinuous=false
+        var stMouse = new WheelScrollPhysics.StreamState();
+        var m1 = WheelScrollPhysics.ComputeStep(stMouse, -120, 5000, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800);
+        var m2 = WheelScrollPhysics.ComputeStep(stMouse, -120, 5150, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800);
+        check(!m1.IsContinuous && !m2.IsContinuous && Math.Abs(m1.PixelDelta - 78.0) < 0.01 && Math.Abs(m2.PixelDelta - 78.0) < 0.01,
+            $"Discrete mouse wheel stays crisp 78 DIP/notch (m1={m1.PixelDelta:F1}, m2={m2.PixelDelta:F1})");
+
+        // 5. 反向立即标记 DirectionReversed
+        var rev = WheelScrollPhysics.ComputeStep(stMouse, +120, 5200, sensitivityPercent: 100, systemWheelScrollLines: 3, viewportHeight: 800);
+        check(rev.DirectionReversed && rev.PixelDelta < 0, "Wheel direction reversal detected immediately");
+
+        // 6. 指数逼近收敛与 < 0.5px 吸附
+        var mid = WheelScrollPhysics.AdvanceOffset(0, 100, 0.016, isContinuous: true);
+        check(mid > 20 && mid < 40, $"Single 60Hz continuous frame advances smoothly ({mid:F1})");
+        check(WheelScrollPhysics.AdvanceOffset(99.6, 100.0, 0.016, isContinuous: true) == 100.0,
+            "Sub-0.5px residual snaps cleanly to target");
+    }
+
+    private static void TestWinUiTrayAndCloseContracts(Action<bool, string> check)
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
+        var winButtonsSrc = File.ReadAllText(Path.Combine(repoRoot, "BiliTouch.WinUI", "Controls", "WindowButtonsControl.xaml.cs"));
+        var mainWinSrc = File.ReadAllText(Path.Combine(repoRoot, "BiliTouch.WinUI", "MainWindow.xaml.cs"));
+        var traySrc = File.ReadAllText(Path.Combine(repoRoot, "BiliTouch.WinUI", "Services", "WinUiTrayService.cs"));
+        var imgCacheSrc = File.ReadAllText(Path.Combine(repoRoot, "BiliTouch.WinUI", "Services", "WinUiImageCache.cs"));
+
+        check(winButtonsSrc.Contains("PostMessage(hwnd, WmClose", StringComparison.Ordinal),
+            "WindowButtonsControl sends WM_CLOSE instead of bypassing AppWindow.Closing");
+        check(mainWinSrc.Contains("WindowButtons.CloseOverride = TryMinimizeToTrayOnClose;", StringComparison.Ordinal),
+            "MainWindow binds WindowButtons.CloseOverride to TryMinimizeToTrayOnClose");
+        check(traySrc.Contains("public IntPtr hBalloonIcon;", StringComparison.Ordinal)
+              && traySrc.Contains("RegisterWindowMessage(\"TaskbarCreated\")", StringComparison.Ordinal)
+              && traySrc.Contains("msg == WmClose", StringComparison.Ordinal),
+            "WinUiTrayService uses full V4 NOTIFYICONDATAW, TaskbarCreated recovery, and WM_CLOSE interception");
+        check(imgCacheSrc.Contains("BitmapDecoder.GetDecoderInformationEnumerator()", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("bmp.ImageFailed +=", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("BiliImageUrlHelper.NormalizeImageUrl", StringComparison.Ordinal),
+            "WinUiImageCache performs WIC WebP detection, BFS compatible transcoding, and ImageFailed fallback");
+    }
+}

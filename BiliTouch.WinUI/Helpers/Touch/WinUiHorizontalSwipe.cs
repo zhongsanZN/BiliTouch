@@ -27,7 +27,7 @@ namespace BiliTouch.WinUI.Helpers.Touch;
 /// </summary>
 public sealed class WinUiHorizontalSwipe
 {
-    private static readonly object PagerTagMarker = new();
+    internal static readonly object PagerTagMarker = new();
     private static long _globalSuppressTapUntil;
     private static bool _anyDragging;
     private static bool _isTabVisibilityTransitioning;

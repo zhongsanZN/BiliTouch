@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -6,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using WinRT.Interop;
 
 namespace BiliTouch.WinUI.Controls;
 
@@ -132,10 +134,22 @@ public sealed partial class WindowButtonsControl : UserControl
         }
     }
 
+    private const uint WmClose = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
     private void OnCloseClick(object sender, RoutedEventArgs e)
     {
         if (CloseOverride?.Invoke() == true) return;
-        _hostWindow?.Close();
+        if (_hostWindow == null) return;
+        // WinUI 3 中直接调用 Window.Close() 会绕过 WM_CLOSE 与 AppWindow.Closing 事件；
+        // 统一发送标准 WM_CLOSE，使自绘关闭按钮与原生关闭键 / Alt+F4 走同一关闭拦截通道。
+        var hwnd = WindowNative.GetWindowHandle(_hostWindow);
+        if (hwnd != IntPtr.Zero && PostMessage(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero))
+            return;
+        _hostWindow.Close();
     }
 
     private void OnNormalBtnPointerEntered(object sender, PointerRoutedEventArgs e)

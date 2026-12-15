@@ -29,7 +29,9 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
     private const uint WmPointerWheel = 0x024E;
     private const uint WmPointerHWheel = 0x024F;
     private const int MkShift = 0x0004;
+    private const int MkControl = 0x0008;
     private const int VkShift = 0x10;
+    private const int VkControl = 0x11;
 
     private static nuint _nextSubclassId = 0x4254_1000; // "BT"
 
@@ -45,8 +47,11 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
     private readonly HashSet<IntPtr> _hookedHwnds = new();
     private readonly Func<int, Point, bool>? _onHorizontalWheel;
     private readonly Func<int, bool>? _onXButton;
+    private readonly Func<int, Point, bool>? _onVerticalWheel;
     private long _lastHWheelEventTick;
     private int _lastHWheelEventDelta;
+    private long _lastPointerVWheelTick;
+    private int _lastPointerVWheelDelta;
     private long _suppressVerticalUntil;
     private bool _disposed;
 
@@ -58,13 +63,15 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
         Window window,
         Func<Point, Target?> resolveTarget,
         Func<int, Point, bool>? onHorizontalWheel = null,
-        Func<int, bool>? onXButton = null)
+        Func<int, bool>? onXButton = null,
+        Func<int, Point, bool>? onVerticalWheel = null)
     {
         _window = window;
         _rootHwnd = WindowNative.GetWindowHandle(window);
         _subclassId = ++_nextSubclassId;
         _onHorizontalWheel = onHorizontalWheel;
         _onXButton = onXButton;
+        _onVerticalWheel = onVerticalWheel;
         _subclassProc = SubclassWndProc;
 
         AttachAllWindowHandles();
@@ -162,14 +169,14 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }
 
-        if ((msg == WmMouseWheel || msg == WmPointerWheel) && _onHorizontalWheel != null)
+        if (msg == WmMouseWheel || msg == WmPointerWheel)
         {
             var now = Environment.TickCount64;
             var shiftDown = msg == WmMouseWheel
                 ? (((ulong)wParam & MkShift) != 0) || ((GetKeyState(VkShift) & 0x8000) != 0)
                 : ((GetKeyState(VkShift) & 0x8000) != 0);
 
-            if (shiftDown)
+            if (shiftDown && _onHorizontalWheel != null)
             {
                 var rawDelta = unchecked((short)(((ulong)wParam >> 16) & 0xFFFF));
                 var hDelta = -rawDelta;
@@ -196,6 +203,34 @@ public sealed class WinUiPrecisionTouchpadInput : IDisposable
             {
                 // 吞掉四向倾斜滚轮机械微抖或鼠标驱动在横滚后紧随发出的竖滚降级包
                 return 0;
+            }
+            else if (_onVerticalWheel != null)
+            {
+                var ctrlDown = msg == WmMouseWheel
+                    ? (((ulong)wParam & MkControl) != 0) || ((GetKeyState(VkControl) & 0x8000) != 0)
+                    : ((GetKeyState(VkControl) & 0x8000) != 0);
+                if (!ctrlDown)
+                {
+                    var rawDelta = unchecked((short)(((ulong)wParam >> 16) & 0xFFFF));
+                    if (rawDelta != 0)
+                    {
+                        // 同一物理滚轮若先后派发 WM_POINTERWHEEL 与转译后的 WM_MOUSEWHEEL，短窗去重防双倍滚动
+                        if (msg == WmMouseWheel && now - _lastPointerVWheelTick <= 6 && _lastPointerVWheelDelta == rawDelta)
+                            return 0;
+
+                        var sx = unchecked((short)((long)lParam & 0xFFFF));
+                        var sy = unchecked((short)(((long)lParam >> 16) & 0xFFFF));
+                        if (_onVerticalWheel(rawDelta, new Point(sx, sy)))
+                        {
+                            if (msg == WmPointerWheel)
+                            {
+                                _lastPointerVWheelTick = now;
+                                _lastPointerVWheelDelta = rawDelta;
+                            }
+                            return 0;
+                        }
+                    }
+                }
             }
             return DefSubclassProc(hwnd, msg, wParam, lParam);
         }

@@ -67,7 +67,7 @@ internal static class V041StabilizationTests
         var dataDir = typeof(AppPaths).GetProperty(nameof(AppPaths.DataDir))!;
         var original = AppPaths.DataDir;
         var root = Directory.CreateTempSubdirectory("BiliTouch-migration-");
-        const string current = "0.5.0-fix1";
+        const string current = "0.5.0-fix2";
         try
         {
             void Profile(string name, string? previous = null)
@@ -81,7 +81,7 @@ internal static class V041StabilizationTests
             }
             Profile("clean");
             check(!MigrationBackupService.RunStartupMigrationCheck(current).ShouldShowMigrationPrompt, "Fresh install skips legacy warning");
-            foreach (var version in new[] { "0.4.0", "0.4.6-fix2", "0.5.0", "malformed" })
+            foreach (var version in new[] { "0.4.0", "0.4.6-fix2", "0.5.0", "0.5.0-fix1", "malformed" })
             {
                 Profile(version, version);
                 var update = MigrationBackupService.RunStartupMigrationCheck(current);

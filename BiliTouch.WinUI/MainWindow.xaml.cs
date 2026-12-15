@@ -71,14 +71,12 @@ public sealed partial class MainWindow : Window
             if (File.Exists(iconPath)) AppWindow.SetIcon(iconPath);
             if (!App.IsAutomatedMode)
             {
-                WinUiTrayService.Instance.Attach(this);
+                WindowButtons.CloseOverride = TryMinimizeToTrayOnClose;
+                WinUiTrayService.Instance.Attach(this, () => !WinUiTrayService.Instance.IsExiting && CoreSvc.Settings.CloseToTray);
                 AppWindow.Closing += (_, args) =>
                 {
-                    if (!WinUiTrayService.Instance.IsExiting && CoreSvc.Settings.CloseToTray)
-                    {
+                    if (TryMinimizeToTrayOnClose())
                         args.Cancel = true;
-                        WinUiTrayService.Instance.MinimizeToTray();
-                    }
                 };
             }
         }
@@ -105,12 +103,13 @@ public sealed partial class MainWindow : Window
         _embeddedEdgeBack = WinUiEdgeBackGesture.Install(EmbeddedHost, RootGrid, () => OnEmbeddedBackClick(this, new RoutedEventArgs()));
         _playerEdgeBack = WinUiEdgeBackGesture.Install(EmbeddedPlayerHost, RootGrid, CloseEmbeddedPlayer);
 
-        // 精密触控板原生 PT_TOUCHPAD 通道 + 横向滚轮兜底 + 鼠标侧键返回 + 中键自动滚屏
+        // 精密触控板原生 PT_TOUCHPAD 通道 + 横向滚轮兜底 + 鼠标侧键返回 + 老式触控板/滚轮统一平滑限速 + 中键自动滚屏
         _precisionTouchpad = new WinUiPrecisionTouchpadInput(
             this,
             ResolvePrecisionTouchpadTarget,
             OnLegacyHorizontalWheel,
-            OnMouseXButtonDown);
+            OnMouseXButtonDown,
+            (delta, pt) => WinUiWheelScroll.TryHandleWindowWheel(this, delta, pt));
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootGrid);
 
         RootGrid.Loaded += (_, _) =>
@@ -149,6 +148,14 @@ public sealed partial class MainWindow : Window
             _playerWindow?.ForceCloseImmediately();
             _playerWindow = null;
         };
+    }
+
+    private bool TryMinimizeToTrayOnClose()
+    {
+        if (App.IsAutomatedMode || WinUiTrayService.Instance.IsExiting || !CoreSvc.Settings.CloseToTray)
+            return false;
+        WinUiTrayService.Instance.MinimizeToTray();
+        return true;
     }
 
     private void WireAppShellHandlers()

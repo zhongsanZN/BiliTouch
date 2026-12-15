@@ -84,12 +84,13 @@ public sealed partial class PlayerWindow : Window
             };
         }
 
-        // 挂载精密触控板原生 PT_TOUCHPAD 通道 + 横向滚轮兜底 + 鼠标侧键退出全屏/关闭 + 中键自动滚屏
+        // 挂载精密触控板原生 PT_TOUCHPAD 通道 + 横向滚轮兜底 + 鼠标侧键退出全屏/关闭 + 老式触控板/滚轮平滑限速 + 中键自动滚屏
         _precisionTouchpad = new WinUiPrecisionTouchpadInput(
             this,
             pt => Player.ResolvePrecisionTouchpadTarget(this, pt),
             (delta, pt) => Player.HandleLegacyHorizontalWheel(this, delta, pt),
-            OnXButtonDown);
+            OnXButtonDown,
+            (delta, pt) => WinUiWheelScroll.TryHandleWindowWheel(this, delta, pt));
         _precisionTouchpad.PointerUp+=Player.QueueHomeRelease;
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootHost);
 

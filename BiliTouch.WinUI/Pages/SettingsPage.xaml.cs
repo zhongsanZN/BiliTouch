@@ -269,7 +269,7 @@ public sealed partial class SettingsPage : Page
 
         SelectByTag(FontBox, s.FontId == "BoBoHei" ? "JingNan" : s.FontId);
         TouchpadSensSlider.Value = Math.Clamp(s.TouchpadFeedSensitivity, SettingsStore.TouchpadSensitivityMin, SettingsStore.TouchpadSensitivityMax);
-        TouchpadSensSlider.Header = $"触控板滚动灵敏度 ({(int)TouchpadSensSlider.Value}%)";
+        TouchpadSensSlider.Header = $"触控板 / 滚轮滚动灵敏度 ({(int)TouchpadSensSlider.Value}%)";
         TouchpadEnhancedBtn.IsChecked = !s.PlayerTouchpadWebStyle;
         TouchpadWebBtn.IsChecked = s.PlayerTouchpadWebStyle;
         MouseClickPauseBtn.IsChecked = !s.PlayerMouseClickTogglesControls;
@@ -844,7 +844,7 @@ public sealed partial class SettingsPage : Page
     {
         if (_loading) return;
         var val = (int)TouchpadSensSlider.Value;
-        TouchpadSensSlider.Header = $"触控板滚动灵敏度 ({val}%)";
+        TouchpadSensSlider.Header = $"触控板 / 滚轮滚动灵敏度 ({val}%)";
         CoreSvc.Settings.SetTouchpadFeedSensitivity(val);
     }
 
