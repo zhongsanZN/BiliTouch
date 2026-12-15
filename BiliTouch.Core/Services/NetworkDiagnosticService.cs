@@ -139,10 +139,13 @@ public static class NetworkDiagnosticService
         // 4. 设备指纹（buvid3 / spi）
         Emit(await CheckFingerprintAsync(http, ct).ConfigureAwait(false));
 
-        // 5. 视频 CDN 节点可达性与拉流延迟
+        // 5. 封面图床 CDN（i0.hdslb.com）与本地图片缓存状态
+        Emit(await CheckCoverCdnAsync(http, ct).ConfigureAwait(false));
+
+        // 6. 视频 CDN 节点可达性与拉流延迟
         Emit(await CheckCdnAsync(api, http, settings, ct).ConfigureAwait(false));
 
-        // 6. 目标稿件专项检测（播放器错误页点击「排查原因」时执行）
+        // 7. 目标稿件专项检测（播放器错误页点击「排查原因」时执行）
         if (!string.IsNullOrWhiteSpace(targetBvid) || targetEpId > 0)
             Emit(await CheckTargetVideoAsync(api, targetBvid, targetCid, targetEpId, ct).ConfigureAwait(false));
 
@@ -490,6 +493,59 @@ public static class NetworkDiagnosticService
         }
     }
 
+    private static async Task<DiagnosticCheckItem> CheckCoverCdnAsync(HttpClient http, CancellationToken ct)
+    {
+        var uri = new Uri("https://i0.hdslb.com/bfs/face/member/noface.jpg@160w.jpg");
+        var cacheDiag = "";
+        try { cacheDiag = CoreHost.ImageCacheDiagnosticsProvider?.Invoke() ?? ""; } catch { }
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.TryAddWithoutValidation("Accept", "image/jpeg,image/png,image/*,*/*;q=0.8");
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            sw.Stop();
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new DiagnosticCheckItem(
+                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    $"图床返回 HTTP {(int)resp.StatusCode}",
+                    string.IsNullOrEmpty(cacheDiag) ? $"GET {uri.Host}{uri.AbsolutePath}" : cacheDiag,
+                    "封面图床被拦截或异常，请检查代理软件对 hdslb.com 的分流规则或尝试切换直连。");
+            }
+
+            var fmt = BiliImageUrlHelper.DetectFormat(bytes);
+            if (fmt is not (ImageBytesFormat.Jpeg or ImageBytesFormat.Png or ImageBytesFormat.Gif or ImageBytesFormat.Bmp))
+            {
+                return new DiagnosticCheckItem(
+                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    $"返回内容异常（非原生图片格式: {fmt}, {bytes.Length}B）",
+                    string.IsNullOrEmpty(cacheDiag) ? $"GET {uri.Host}" : cacheDiag,
+                    "图床可能被校园网认证页、安全软件或代理节点劫持，请在浏览器打开 i0.hdslb.com 核实。");
+            }
+
+            var slow = sw.ElapsedMilliseconds > 2500;
+            var detail = $"HTTP 200 · {fmt} {bytes.Length}B" + (string.IsNullOrEmpty(cacheDiag) ? "" : $" · {cacheDiag}");
+            return new DiagnosticCheckItem(
+                "imgcdn", "封面图床 (hdslb.com)", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                slow ? "连通正常但延迟偏高" : "图床拉取与格式校验正常",
+                detail,
+                slow ? "封面图床响应超过 2.5 秒，若开启了代理建议将 hdslb.com 设为直连（DIRECT）。" : null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            sw.Stop();
+            var detail = ApiErrorFormatter.DescribeException(ex, uri) + (string.IsNullOrEmpty(cacheDiag) ? "" : $" · {cacheDiag}");
+            return new DiagnosticCheckItem(
+                "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                "封面图床连接失败",
+                detail,
+                "视频封面与头像均托管在 hdslb.com；请检查代理分流规则（建议 hdslb.com 走 DIRECT）、防火墙或 DNS。");
+        }
+    }
+
     private static async Task<DiagnosticCheckItem> CheckCdnAsync(ApiClient api, HttpClient http, SettingsStore settings, CancellationToken ct)
     {
         var modeLabel = settings.CdnMode switch
@@ -652,6 +708,7 @@ public static class NetworkDiagnosticService
         var net = Find("net");
         var dns = Find("dns");
         var api = Find("api");
+        var imgCdn = Find("imgcdn");
         var cdn = Find("cdn");
         var target = Find("target");
 
@@ -708,6 +765,14 @@ public static class NetworkDiagnosticService
             return (
                 "主站正常 · 视频 CDN 异常",
                 $"能拿到稿件信息，但视频流 CDN 节点探测失败：{cdn.Summary}，可能导致黑屏转圈或起播失败。",
+                tips);
+        }
+
+        if (imgCdn?.Status == DiagnosticStatus.Fail)
+        {
+            return (
+                "主站正常 · 封面图床异常",
+                $"主站接口正常，但封面图床 hdslb.com 探测失败：{imgCdn.Summary}，会导致视频封面与头像无法显示。",
                 tips);
         }
 

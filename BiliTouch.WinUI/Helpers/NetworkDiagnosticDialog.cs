@@ -259,7 +259,7 @@ public static class NetworkDiagnosticDialog
             spinner.Visibility = Visibility.Visible;
             bannerGlyph.Visibility = Visibility.Collapsed;
             bannerTitle.Text = isTargetMode ? "正在排查播放失败原因…" : "正在检测 B 站网络环境…";
-            bannerBody.Text = "依次检查本机网卡与系统代理、DNS、主站 API、设备指纹与视频 CDN 节点";
+            bannerBody.Text = "依次检查本机网卡与系统代理、DNS、主站 API、设备指纹、封面图床与视频 CDN 节点";
             summaryBanner.BorderBrush = dividerBrush;
 
             try

@@ -89,7 +89,7 @@ internal static class IslandMotion
         if (task.Locked)
         {
             var l = Label("\uE72E", 10);
-            l.FontFamily = new("Segoe Fluent Icons");
+            l.FontFamily = new("Segoe Fluent Icons, Segoe MDL2 Assets");
             l.Foreground = new SolidColorBrush(Colors.White);
             face.Children.Add(new Border { Child = l, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(180,14,17,23)),
                 Width = 15, Height = 15, CornerRadius = new(8), HorizontalAlignment = HorizontalAlignment.Left,
@@ -117,7 +117,7 @@ internal static class IslandMotion
         else
         {
             var icon = Label(task.Playing ? "\uE74F" : "\uE769",12);
-            icon.FontFamily = new("Segoe Fluent Icons");
+            icon.FontFamily = new("Segoe Fluent Icons, Segoe MDL2 Assets");
             icon.Foreground = new SolidColorBrush(Colors.White);
             bars.Children.Add(icon);
         }

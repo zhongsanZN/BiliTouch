@@ -34,6 +34,60 @@ public static class BiliImageUrlHelper
         0x81, 0x88, 0xE8, 0x7F, 0x00, 0x00
     };
 
+    /// <summary>最小合法 2×2 有损 WebP（VP8，60 字节），供 Win11+ WIC 双模实证解码探测使用。</summary>
+    public static ReadOnlySpan<byte> MinimalValidLossyWebpBytes => new byte[]
+    {
+        0x52, 0x49, 0x46, 0x46, 0x34, 0x00, 0x00, 0x00,
+        0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+        0x28, 0x00, 0x00, 0x00, 0x70, 0x01, 0x00, 0x9D,
+        0x01, 0x2A, 0x02, 0x00, 0x02, 0x00, 0x01, 0x40,
+        0x26, 0x25, 0xA0, 0x02, 0x74, 0x01, 0x75, 0x00,
+        0x00, 0xFE, 0xED, 0xEC, 0xBF, 0xDE, 0xFF, 0xEC,
+        0xAC, 0x7F, 0xFE, 0x95, 0x8F, 0xFF, 0xD2, 0xB1,
+        0xFB, 0x94, 0x00, 0x00
+    };
+
+    /// <summary>
+    /// Windows 10 全系（含 LTSC 2021 Build 19044 / 22H2 Build 19045，Build &lt; 22000）默认跳过 WebP/AVIF，
+    /// 统一使用原生内置 WIC 的 JPEG/PNG，彻底规避精简版系统缺失或半残 WebP 扩展造成的封面空白。
+    /// Windows 11（Build &gt;= 22000）保留实证探测通过后的 WebP 支持。
+    /// </summary>
+    public static bool ShouldDefaultDisableWebpForOsBuild(int osBuild) => osBuild > 0 && osBuild < 22000;
+
+    /// <summary>
+    /// 判断 URL 是否已由 B 站 BFS 服务端按宽度缩略（例如 @480w.jpg / @160w.png / @672w_378h_1c.jpg）。
+    /// 对此类已缩略的小图无需再给 WinUI BitmapImage 传 DecodePixelWidth，可直接走与本地皮肤图完全一致的原生解码路径。
+    /// </summary>
+    public static bool IsServerDownscaledBfsUrl(string? url)
+    {
+        if (!IsBiliBfsUrl(url)) return false;
+        SplitPathAndSuffix(url!, out var pathPart, out _);
+        var lastSlash = pathPart.LastIndexOf('/');
+        var atIdx = lastSlash >= 0 ? pathPart.IndexOf('@', lastSlash + 1) : -1;
+        if (atIdx < 0 || atIdx + 1 >= pathPart.Length) return false;
+
+        var transform = pathPart.AsSpan(atIdx + 1);
+        var i = 0;
+        while (i < transform.Length)
+        {
+            if (char.IsDigit(transform[i]))
+            {
+                var start = i;
+                while (i < transform.Length && char.IsDigit(transform[i])) i++;
+                if (i < transform.Length && (transform[i] == 'w' || transform[i] == 'W'))
+                {
+                    if (int.TryParse(transform[start..i], out var width) && width > 0 && width <= 1024)
+                        return true;
+                }
+            }
+            else
+            {
+                i++;
+            }
+        }
+        return false;
+    }
+
     /// <summary>通过前 16~32 字节魔数识别常见图片容器格式（同时过滤 HTML/JSON 等非图片脏响应）。</summary>
     public static ImageBytesFormat DetectFormat(ReadOnlySpan<byte> data)
     {

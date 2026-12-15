@@ -83,7 +83,7 @@ public sealed partial class MainWindow
     }
 
     private static FontIcon PeekIcon(string glyph,double size=18) =>
-        new() { Glyph=glyph,FontSize=size,Foreground=PeekInk(), FontFamily=new("Segoe Fluent Icons") };
+        new() { Glyph=glyph,FontSize=size,Foreground=PeekInk(), FontFamily=new("Segoe Fluent Icons, Segoe MDL2 Assets") };
 
     private static Viewbox SkipIcon(bool forward)
     {

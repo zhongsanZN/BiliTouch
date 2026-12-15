@@ -42,7 +42,7 @@ public partial class App : Application
             return (plus > 0 ? info[..plus] : info).Trim();
         }
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0-fix2";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0-fix3";
     }
 
     private WinUiDispatcher? _uiDispatcher;
@@ -80,6 +80,7 @@ public partial class App : Application
         CoreHost.AppVersion = VersionText;
         CoreHost.UiDispatcher = _uiDispatcher;
         CoreHost.ErrorReporter = ReportError;
+        CoreHost.ImageCacheDiagnosticsProvider = WinUiImageCache.GetDiagnosticSummary;
 
         AppPaths.Init();
         if (!string.IsNullOrWhiteSpace(uiAuditOut))

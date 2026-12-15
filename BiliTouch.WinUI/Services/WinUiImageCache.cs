@@ -24,31 +24,55 @@ namespace BiliTouch.WinUI.Services;
 
 /// <summary>
 /// 高速磁盘+内存异步图片加载器：
-///   · 复用 %LocalAppData%\BiliTouch\imgcache\ 磁盘缓存；
-///   · 启动时自动探测系统 WIC 是否具备 WebP / AVIF 解码能力（兼容缺少 Store 扩展的 Win10 LTSC 2021）：
-///     支持 WebP 时使用 @480w.webp / @160w.webp，缺失扩展时自动降级为原生 WIC 内置的 @480w.jpg / @160w.png，
-///     并自动改写原始带 .webp/.avif 后缀的 BFS 地址；
-///   · 下载后校验图片魔数并在 BitmapImage.ImageFailed 时自动熔断 WebP/AVIF、清理坏缓存并回退重拉。
+///   · 复用 %LocalAppData%\BiliTouch\imgcache\ 磁盘缓存；若磁盘写入被安全软件/权限拦截，自动降级为有界内存字节渲染；
+///   · Win10 全系（含 LTSC 2021 Build 19044）默认关闭 WebP/AVIF，全站改用原生内置 WIC 的 @480w.jpg / @160w.png；
+///     Win11+ 通过系统 WIC 枚举器 + VP8L 无损 &amp; VP8 有损双模像素级实证解码确认后才启用 WebP；
+///   · 取消触发 WinUI 3 Win10 已知回归的 DecodePixelType.Logical，已由 BFS 缩略的图片走与本地皮肤图完全一致的原生解码路径；
+///   · 下载层具备「主通道 -> 干净 HTTP/1.1 回退通道 -> 系统代理故障时直连兜底」三级容错；
+///   · 解码层具备「UriSource 原生 -> InMemoryRandomAccessStream SetSourceAsync -> BitmapDecoder(DoNotColorManage) WriteableBitmap」三级自愈；
+///   · 限频记录结构化失败诊断到 winui-errors.txt 并接入「网络环境诊断」。
 /// </summary>
 public static class WinUiImageCache
 {
     private static readonly Guid WicWebpDecoderClsid = new("7693E886-51C9-4070-8419-9F70738EC8FA");
 
-    private static readonly HttpClient Http = CreateHttpClient();
-    private static readonly ConcurrentDictionary<string, Task<string?>> InFlight = new();
+    private static readonly HttpClient Http = CreatePrimaryHttpClient();
+    private static readonly Lazy<HttpClient> FallbackHttp = new(CreateFallbackHttpClient);
+    private static readonly Lazy<HttpClient> NoProxyHttp = new(CreateNoProxyHttpClient);
+
+    private static readonly ConcurrentDictionary<string, Task<CachedImagePayload?>> InFlight = new();
+    private static readonly ConcurrentDictionary<string, byte[]> MemoryFallbackCache = new();
+    private const int MaxMemoryFallbackEntries = 96;
+
     private static readonly SemaphoreSlim Gate = new(10);
     private static readonly ConditionalWeakTable<DependencyObject, LoadToken> Tokens = new();
 
     private static readonly object CodecProbeLock = new();
     private static int _webpSupportState = -1; // -1 = 未探测, 0 = 不支持, 1 = 支持
     private static int _avifSupportState = -1; // -1 = 未探测, 0 = 不支持, 1 = 支持
+    private static string _webpStateReason = "未探测";
+
+    // 运行期诊断计数（接入 NetworkDiagnosticService & 限频错误日志）
+    private static long _loadedCount;
+    private static long _networkFailCount;
+    private static long _diskFailCount;
+    private static long _decodeFailCount;
+    private static long _streamFallbackCount;
+    private static long _writeableFallbackCount;
+    private static long _noProxyRecoveryCount;
+    private static int _reportedErrorCount;
+    private const int MaxReportedErrorsPerSession = 8;
+    private static volatile string _lastErrorSummary = "";
+
+    internal sealed record CachedImagePayload(string? LocalPath, byte[]? Bytes, ImageBytesFormat Format);
 
     private sealed class LoadToken
     {
         public int Generation;
+        public ExceptionRoutedEventHandler? ImageFailedHandler;
     }
 
-    private static HttpClient CreateHttpClient()
+    private static HttpClient CreatePrimaryHttpClient()
     {
         var c = new HttpClient(new SocketsHttpHandler
         {
@@ -60,12 +84,49 @@ public static class WinUiImageCache
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
             ConnectCallback = NetworkSocketHelper.ConnectAsync
         }) { Timeout = TimeSpan.FromSeconds(15) };
-        c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", HttpDefaults.UserAgent);
-        c.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.bilibili.com/");
+        ApplyImageHeaders(c);
         return c;
     }
 
-    /// <summary>当前系统 WIC 是否可正常解码 WebP（Win10 LTSC 2021 默认缺少 WebP 图像扩展时为 false）。</summary>
+    private static HttpClient CreateFallbackHttpClient()
+    {
+        var c = new HttpClient(new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            MaxConnectionsPerServer = 8,
+            ConnectTimeout = TimeSpan.FromSeconds(8),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30)
+        }) { Timeout = TimeSpan.FromSeconds(15) };
+        ApplyImageHeaders(c);
+        return c;
+    }
+
+    private static HttpClient CreateNoProxyHttpClient()
+    {
+        var c = new HttpClient(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            AllowAutoRedirect = true,
+            MaxConnectionsPerServer = 8,
+            ConnectTimeout = TimeSpan.FromSeconds(6),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30)
+        }) { Timeout = TimeSpan.FromSeconds(10) };
+        ApplyImageHeaders(c);
+        return c;
+    }
+
+    private static void ApplyImageHeaders(HttpClient client)
+    {
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", HttpDefaults.UserAgent);
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.bilibili.com/");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "image/jpeg,image/png,image/gif,image/*,*/*;q=0.8");
+    }
+
+    /// <summary>当前系统 WIC 是否可正常解码 WebP（Win10 全系含 LTSC 2021 默认为 false）。</summary>
     public static bool SupportsWebp
     {
         get
@@ -90,10 +151,49 @@ public static class WinUiImageCache
     }
 
     /// <summary>运行期一旦发现任何 WebP 文件解码失败，立即熔断全局状态，后续全站请求改走原生 JPEG/PNG。</summary>
-    public static void MarkWebpUnsupported() => Volatile.Write(ref _webpSupportState, 0);
+    public static void MarkWebpUnsupported()
+    {
+        Volatile.Write(ref _webpSupportState, 0);
+        _webpStateReason = "运行期解码失败已熔断";
+    }
 
     /// <summary>运行期一旦发现任何 AVIF 文件解码失败，立即熔断全局状态。</summary>
     public static void MarkAvifUnsupported() => Volatile.Write(ref _avifSupportState, 0);
+
+    /// <summary>返回当前进程图片缓存与解码健康摘要，供「网络环境诊断」展示。</summary>
+    public static string GetDiagnosticSummary()
+    {
+        var webp = SupportsWebp ? $"开启({_webpStateReason})" : $"关闭({_webpStateReason})";
+        var loaded = Interlocked.Read(ref _loadedCount);
+        var netFail = Interlocked.Read(ref _networkFailCount);
+        var diskFail = Interlocked.Read(ref _diskFailCount);
+        var decFail = Interlocked.Read(ref _decodeFailCount);
+        var streamFb = Interlocked.Read(ref _streamFallbackCount);
+        var wbFb = Interlocked.Read(ref _writeableFallbackCount);
+        var noProxy = Interlocked.Read(ref _noProxyRecoveryCount);
+
+        var sb = new StringBuilder();
+        sb.Append($"WebP={webp} · 成功 {loaded} · 网络失败 {netFail} · 磁盘失败 {diskFail} · 解码失败 {decFail}");
+        if (streamFb > 0 || wbFb > 0)
+            sb.Append($" · 回退(流={streamFb}/像素={wbFb})");
+        if (noProxy > 0)
+            sb.Append($" · 直连恢复 {noProxy}");
+        var last = _lastErrorSummary;
+        if (!string.IsNullOrWhiteSpace(last))
+            sb.Append($" · 最近异常: {last}");
+        return sb.ToString();
+    }
+
+    private static void RecordFailure(string stage, string url, string detail)
+    {
+        var shortUrl = url.Length > 110 ? url[..110] + "…" : url;
+        var summary = $"[{stage}] {detail}";
+        _lastErrorSummary = summary;
+        if (Interlocked.Increment(ref _reportedErrorCount) <= MaxReportedErrorsPerSession)
+        {
+            CoreHost.ReportError(new InvalidOperationException($"[ImageCache:{stage}] {detail} | url={shortUrl}"));
+        }
+    }
 
     private static void EnsureCodecSupportDetected()
     {
@@ -105,6 +205,18 @@ public static class WinUiImageCache
             if (string.Equals(forceDisable, "1", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(forceDisable, "true", StringComparison.OrdinalIgnoreCase))
             {
+                _webpStateReason = "环境变量强制禁用";
+                Volatile.Write(ref _webpSupportState, 0);
+                Volatile.Write(ref _avifSupportState, 0);
+                return;
+            }
+
+            // Win10 全系（Build < 22000，含 LTSC 2021 19044 / 22H2 19045）直接走原生 JPEG/PNG，
+            // 彻底规避精简版系统缺失或半残 WebP 扩展（如仅解析头但无法像素解码）引发的全站封面空白。
+            var osBuild = Environment.OSVersion.Version.Build;
+            if (BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(osBuild))
+            {
+                _webpStateReason = $"Win10兼容模式 build {osBuild}";
                 Volatile.Write(ref _webpSupportState, 0);
                 Volatile.Write(ref _avifSupportState, 0);
                 return;
@@ -149,10 +261,16 @@ public static class WinUiImageCache
                 hasAvif = false;
             }
 
-            // 若系统枚举器宣称存在 WebP 解码器，再用 38 字节合法 1×1 WebP 在线程池做一次快速实证解码，
-            // 防止精简系统或损坏的 Store 扩展包残留注册表项造成假阳性。
+            // Win11+：用 VP8L 无损（1×1）与 VP8 有损（2×2）双样本在线程池实证像素解码，防止假阳性。
             if (hasWebp)
+            {
                 hasWebp = ProbeMinimalWebpDecode();
+                _webpStateReason = hasWebp ? $"WIC双模验证通过 build {osBuild}" : $"WIC实证解码未通过 build {osBuild}";
+            }
+            else
+            {
+                _webpStateReason = $"未检出WIC WebP解码器 build {osBuild}";
+            }
 
             Volatile.Write(ref _webpSupportState, hasWebp ? 1 : 0);
             Volatile.Write(ref _avifSupportState, hasAvif ? 1 : 0);
@@ -165,20 +283,36 @@ public static class WinUiImageCache
         {
             var probeTask = Task.Run(async () =>
             {
-                try
-                {
-                    using var stream = new InMemoryRandomAccessStream();
-                    await stream.WriteAsync(BiliImageUrlHelper.MinimalValidWebpBytes.ToArray().AsBuffer()).AsTask().ConfigureAwait(false);
-                    stream.Seek(0);
-                    var decoder = await BitmapDecoder.CreateAsync(stream).AsTask().ConfigureAwait(false);
-                    return decoder.PixelWidth == 1 && decoder.PixelHeight == 1;
-                }
-                catch
-                {
-                    return false;
-                }
+                var losslessOk = await ProbeSingleWebpSampleAsync(BiliImageUrlHelper.MinimalValidWebpBytes.ToArray(), 1, 1).ConfigureAwait(false);
+                if (!losslessOk) return false;
+                return await ProbeSingleWebpSampleAsync(BiliImageUrlHelper.MinimalValidLossyWebpBytes.ToArray(), 2, 2).ConfigureAwait(false);
             });
-            return probeTask.Wait(400) && probeTask.Result;
+            return probeTask.Wait(800) && probeTask.Result;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<bool> ProbeSingleWebpSampleAsync(byte[] sample, uint expectedW, uint expectedH)
+    {
+        try
+        {
+            using var stream = new InMemoryRandomAccessStream();
+            await stream.WriteAsync(sample.AsBuffer()).AsTask().ConfigureAwait(false);
+            stream.Seek(0);
+            var decoder = await BitmapDecoder.CreateAsync(stream).AsTask().ConfigureAwait(false);
+            if (decoder.PixelWidth != expectedW || decoder.PixelHeight != expectedH)
+                return false;
+            var pixels = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                new BitmapTransform(),
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+            var raw = pixels.DetachPixelData();
+            return raw.Length == expectedW * expectedH * 4;
         }
         catch
         {
@@ -201,12 +335,22 @@ public static class WinUiImageCache
     private static long _lastPruneTicks;
     private const long MaxDiskCacheBytes = 256L * 1024 * 1024;
 
+    private static void DetachImageFailedHandler(DependencyObject d, LoadToken token)
+    {
+        if (d is Image img && token.ImageFailedHandler != null)
+        {
+            img.ImageFailed -= token.ImageFailedHandler;
+            token.ImageFailedHandler = null;
+        }
+    }
+
     private static void OnUrlChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
         var raw = e.NewValue as string ?? "";
         var decodeW = GetDecodeWidth(d);
         var token = Tokens.GetOrCreateValue(d);
         var gen = ++token.Generation;
+        DetachImageFailedHandler(d, token);
 
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -214,7 +358,7 @@ public static class WinUiImageCache
             return;
         }
 
-        _ = LoadIntoTargetAsync(d, raw, decodeW, token, gen, explicitUrl: null, allowFallback: true, ignoreImageCache: false);
+        _ = LoadIntoTargetAsync(d, raw, decodeW, token, gen, explicitUrl: null, allowUrlFallback: true, ignoreImageCache: false);
     }
 
     private static async Task LoadIntoTargetAsync(
@@ -224,7 +368,7 @@ public static class WinUiImageCache
         LoadToken token,
         int gen,
         string? explicitUrl,
-        bool allowFallback,
+        bool allowUrlFallback,
         bool ignoreImageCache)
     {
         try
@@ -236,26 +380,35 @@ public static class WinUiImageCache
                 return;
             }
 
-            // 若命中有效磁盘缓存直接同步贴图；否则先清空旧条目图片，防止虚拟化复用卡片在下载期间显示上一项的错图
+            // 命中本地磁盘缓存直接贴图；否则先清空旧条目图片，防止虚拟化复用卡片在下载期间显示上一项的错图
+            CachedImagePayload? payload = null;
             var quickLocal = TryGetCachedLocalPath(targetUrl);
-            if (quickLocal == null)
+            if (quickLocal != null)
+            {
+                payload = new CachedImagePayload(quickLocal, null, BiliImageUrlHelper.DetectFileFormat(quickLocal));
+            }
+            else if (MemoryFallbackCache.TryGetValue(targetUrl, out var cachedMem))
+            {
+                payload = new CachedImagePayload(null, cachedMem, BiliImageUrlHelper.DetectFormat(cachedMem));
+            }
+            else
             {
                 if (!ignoreImageCache)
                     ApplySource(d, null);
-                quickLocal = await EnsureCachedAsync(targetUrl, decodeW);
+                payload = await EnsureCachedPayloadAsync(targetUrl, decodeW);
             }
 
             // 防止容器虚拟化复用后或窗口已关闭时把旧图贴到新条目上
             if (token.Generation != gen || GetUrl(d) != raw) return;
-            if (quickLocal == null)
+            if (payload == null)
             {
-                if (allowFallback)
+                if (allowUrlFallback)
                 {
                     var fallbackUrl = BiliImageUrlHelper.BuildCompatibleFallbackUrl(targetUrl, decodeW);
                     if (!string.IsNullOrEmpty(fallbackUrl) &&
                         !string.Equals(fallbackUrl, targetUrl, StringComparison.OrdinalIgnoreCase))
                     {
-                        await LoadIntoTargetAsync(d, raw, decodeW, token, gen, fallbackUrl, allowFallback: false, ignoreImageCache: true);
+                        await LoadIntoTargetAsync(d, raw, decodeW, token, gen, fallbackUrl, allowUrlFallback: false, ignoreImageCache: true);
                         return;
                     }
                 }
@@ -263,61 +416,357 @@ public static class WinUiImageCache
                 return;
             }
 
-            var detectedFmt = BiliImageUrlHelper.DetectFileFormat(quickLocal);
-            var isGif = detectedFmt == ImageBytesFormat.Gif || quickLocal.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+            // 若磁盘写入失败仅剩内存字节，直接进入内存流/像素解码通道（绝不因磁盘故障白屏）
+            if (string.IsNullOrEmpty(payload.LocalPath))
+            {
+                if (payload.Bytes != null)
+                {
+                    await BindFromBytesFallbackAsync(d, raw, decodeW, token, gen, targetUrl, null, payload.Bytes, allowUrlFallback);
+                }
+                else
+                {
+                    ApplySource(d, null);
+                }
+                return;
+            }
 
+            var localPath = payload.LocalPath;
+            var detectedFmt = payload.Format != ImageBytesFormat.Unknown
+                ? payload.Format
+                : BiliImageUrlHelper.DetectFileFormat(localPath);
+            var isGif = detectedFmt == ImageBytesFormat.Gif || localPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+
+            // 与已验证在 Win10 LTSC 2021 正常工作的本地皮肤图路径保持一致：
+            // 不再设置 DecodePixelType.Logical；对已由 BFS 服务端缩略的小图（@480w/@160w）也不再强行传递 DecodePixelWidth。
+            var needDecodeW = !isGif && decodeW > 0 && !BiliImageUrlHelper.IsServerDownscaledBfsUrl(targetUrl);
             var bmp = new BitmapImage
             {
-                DecodePixelWidth = (!isGif && decodeW > 0) ? decodeW : 0,
-                DecodePixelType = DecodePixelType.Logical,
+                DecodePixelWidth = needDecodeW ? decodeW : 0,
                 CreateOptions = ignoreImageCache ? BitmapCreateOptions.IgnoreImageCache : BitmapCreateOptions.None
             };
 
-            if (allowFallback)
+            var recoveryStarted = 0;
+            void TriggerRecovery(string errMsg)
             {
-                var capturedLocal = quickLocal;
-                var capturedUrl = targetUrl;
-                bmp.ImageFailed += (_, _) =>
-                    _ = RecoverAfterDecodeFailureAsync(d, raw, decodeW, token, gen, capturedUrl, capturedLocal);
+                if (Interlocked.Exchange(ref recoveryStarted, 1) != 0) return;
+                DetachImageFailedHandler(d, token);
+                _ = RecoverAfterUriDecodeFailureAsync(d, raw, decodeW, token, gen, targetUrl, localPath, payload.Bytes, allowUrlFallback, errMsg);
             }
 
-            bmp.UriSource = new Uri(quickLocal);
+            bmp.ImageOpened += (_, _) =>
+            {
+                if (token.Generation == gen)
+                    DetachImageFailedHandler(d, token);
+                Interlocked.Increment(ref _loadedCount);
+            };
+            bmp.ImageFailed += (_, args) => TriggerRecovery(args.ErrorMessage ?? "BitmapImage.ImageFailed");
+
+            DetachImageFailedHandler(d, token);
+            if (d is Image img)
+            {
+                ExceptionRoutedEventHandler handler = (_, args) =>
+                {
+                    if (token.Generation != gen) return;
+                    TriggerRecovery(args.ErrorMessage ?? "Image.ImageFailed");
+                };
+                token.ImageFailedHandler = handler;
+                img.ImageFailed += handler;
+            }
+
+            bmp.UriSource = new Uri(localPath);
             ApplySource(d, bmp);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            RecordFailure("load", raw, $"{ex.GetType().Name}: {ex.Message}");
+        }
     }
 
-    private static async Task RecoverAfterDecodeFailureAsync(
+    private static async Task RecoverAfterUriDecodeFailureAsync(
         DependencyObject d,
         string raw,
         int decodeW,
         LoadToken token,
         int gen,
         string failedUrl,
-        string failedLocalPath)
+        string failedLocalPath,
+        byte[]? knownBytes,
+        bool allowUrlFallback,
+        string errMsg)
     {
         try
         {
             if (token.Generation != gen || GetUrl(d) != raw) return;
 
-            var fmt = BiliImageUrlHelper.DetectFileFormat(failedLocalPath);
+            Interlocked.Increment(ref _decodeFailCount);
+            RecordFailure("decode-uri", failedUrl, errMsg);
+
+            var fmt = knownBytes != null
+                ? BiliImageUrlHelper.DetectFormat(knownBytes)
+                : BiliImageUrlHelper.DetectFileFormat(failedLocalPath);
+
+            // 1) 若文件实际是 WebP / AVIF：熔断全局标志、删坏缓存，并改拉原生 JPEG/PNG
             if (fmt == ImageBytesFormat.Webp || failedLocalPath.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
-                MarkWebpUnsupported();
-            else if (fmt == ImageBytesFormat.Avif || failedLocalPath.EndsWith(".avif", StringComparison.OrdinalIgnoreCase))
-                MarkAvifUnsupported();
-
-            TryDeleteCachedFile(failedLocalPath);
-
-            var fallbackUrl = NormalizeBiliImageUrlCompatible(raw, decodeW);
-            if (string.Equals(fallbackUrl, failedUrl, StringComparison.OrdinalIgnoreCase))
             {
-                fallbackUrl = BiliImageUrlHelper.BuildCompatibleFallbackUrl(failedUrl, decodeW) ?? fallbackUrl;
+                MarkWebpUnsupported();
+                TryDeleteCachedFile(failedLocalPath);
+                if (allowUrlFallback)
+                {
+                    var compatUrl = ResolveNextCompatibleUrl(raw, failedUrl, decodeW);
+                    if (!string.IsNullOrWhiteSpace(compatUrl))
+                    {
+                        await LoadIntoTargetAsync(d, raw, decodeW, token, gen, compatUrl, allowUrlFallback: false, ignoreImageCache: true);
+                        return;
+                    }
+                }
             }
-            if (string.IsNullOrWhiteSpace(fallbackUrl)) return;
+            else if (fmt == ImageBytesFormat.Avif || failedLocalPath.EndsWith(".avif", StringComparison.OrdinalIgnoreCase))
+            {
+                MarkAvifUnsupported();
+                TryDeleteCachedFile(failedLocalPath);
+                if (allowUrlFallback)
+                {
+                    var compatUrl = ResolveNextCompatibleUrl(raw, failedUrl, decodeW);
+                    if (!string.IsNullOrWhiteSpace(compatUrl))
+                    {
+                        await LoadIntoTargetAsync(d, raw, decodeW, token, gen, compatUrl, allowUrlFallback: false, ignoreImageCache: true);
+                        return;
+                    }
+                }
+            }
 
-            await LoadIntoTargetAsync(d, raw, decodeW, token, gen, fallbackUrl, allowFallback: false, ignoreImageCache: true);
+            // 2) 文件本身已是原生 JPEG/PNG/GIF/BMP，但 UriSource 解码失败（如 Win10 文件 URI / ICC 色彩配置 / 缩放管线异常）：
+            //    依次尝试 Tier 2（纯内存流 SetSourceAsync）与 Tier 3（BitmapDecoder DoNotColorManage -> WriteableBitmap）。
+            var bytes = knownBytes ?? await ReadFileBytesOffUiAsync(failedLocalPath);
+            if (token.Generation != gen || GetUrl(d) != raw) return;
+            if (bytes is { Length: >= 32 })
+            {
+                var bound = await BindFromBytesFallbackAsync(d, raw, decodeW, token, gen, failedUrl, failedLocalPath, bytes, allowUrlFallback: false);
+                if (bound) return;
+            }
+
+            // 3) 缓存文件本身已截断/损坏：清理后尝试回退到备用 URL 重新下载
+            TryDeleteCachedFile(failedLocalPath);
+            if (allowUrlFallback)
+            {
+                var fallbackUrl = ResolveNextCompatibleUrl(raw, failedUrl, decodeW);
+                if (!string.IsNullOrWhiteSpace(fallbackUrl))
+                {
+                    await LoadIntoTargetAsync(d, raw, decodeW, token, gen, fallbackUrl, allowUrlFallback: false, ignoreImageCache: true);
+                }
+            }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            RecordFailure("recover", failedUrl, $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static string? ResolveNextCompatibleUrl(string raw, string failedUrl, int decodeW)
+    {
+        var compat = NormalizeBiliImageUrlCompatible(raw, decodeW);
+        if (!string.IsNullOrWhiteSpace(compat) && !string.Equals(compat, failedUrl, StringComparison.OrdinalIgnoreCase))
+            return compat;
+        var built = BiliImageUrlHelper.BuildCompatibleFallbackUrl(failedUrl, decodeW);
+        if (!string.IsNullOrWhiteSpace(built) && !string.Equals(built, failedUrl, StringComparison.OrdinalIgnoreCase))
+            return built;
+        return null;
+    }
+
+    private static async Task<bool> BindFromBytesFallbackAsync(
+        DependencyObject d,
+        string raw,
+        int decodeW,
+        LoadToken token,
+        int gen,
+        string url,
+        string? localPath,
+        byte[] bytes,
+        bool allowUrlFallback)
+    {
+        // Tier 2: 通过 InMemoryRandomAccessStream 直接 SetSourceAsync（绕开 file:/// URI 装载与 DecodePixelWidth）
+        try
+        {
+            var bmp = new BitmapImage { CreateOptions = BitmapCreateOptions.IgnoreImageCache };
+            using (var ras = new InMemoryRandomAccessStream())
+            {
+                await ras.WriteAsync(bytes.AsBuffer());
+                ras.Seek(0);
+                await bmp.SetSourceAsync(ras);
+            }
+            if (token.Generation != gen || GetUrl(d) != raw) return true;
+            if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0)
+            {
+                Interlocked.Increment(ref _streamFallbackCount);
+                Interlocked.Increment(ref _loadedCount);
+                ApplySource(d, bmp);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordFailure("decode-stream", url, $"{ex.GetType().Name}: {ex.Message}");
+        }
+
+        if (token.Generation != gen || GetUrl(d) != raw) return true;
+
+        // Tier 3: Windows.Graphics.Imaging.BitmapDecoder (DoNotColorManage) -> WriteableBitmap
+        // 与 SkinGlyphControl 同源，彻底绕开 XAML BitmapImage 解码器与损坏的显示器 ICC 色彩配置文件。
+        try
+        {
+            var wb = await DecodeBytesToWriteableBitmapAsync(bytes);
+            if (token.Generation != gen || GetUrl(d) != raw) return true;
+            if (wb != null)
+            {
+                Interlocked.Increment(ref _writeableFallbackCount);
+                Interlocked.Increment(ref _loadedCount);
+                ApplySource(d, wb);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordFailure("decode-wb", url, $"{ex.GetType().Name}: {ex.Message}");
+        }
+
+        if (allowUrlFallback)
+        {
+            if (!string.IsNullOrEmpty(localPath))
+                TryDeleteCachedFile(localPath);
+            var fallbackUrl = ResolveNextCompatibleUrl(raw, url, decodeW);
+            if (!string.IsNullOrWhiteSpace(fallbackUrl))
+            {
+                await LoadIntoTargetAsync(d, raw, decodeW, token, gen, fallbackUrl, allowUrlFallback: false, ignoreImageCache: true);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 供大图画廊等独立控件在 UriSource 失败或磁盘不可写时复用 Tier 2（内存流）与 Tier 3（WriteableBitmap）解码回退。
+    /// </summary>
+    internal static async Task<(ImageSource? Source, int PixelWidth, int PixelHeight)> TryCreateFallbackSourceAsync(
+        string? localPath,
+        byte[]? rawBytes)
+    {
+        var bytes = rawBytes ?? (!string.IsNullOrEmpty(localPath) ? await ReadFileBytesOffUiAsync(localPath) : null);
+        if (bytes is not { Length: >= 32 }) return (null, 0, 0);
+
+        try
+        {
+            var bmp = new BitmapImage { CreateOptions = BitmapCreateOptions.IgnoreImageCache };
+            using (var ras = new InMemoryRandomAccessStream())
+            {
+                await ras.WriteAsync(bytes.AsBuffer());
+                ras.Seek(0);
+                await bmp.SetSourceAsync(ras);
+            }
+            if (bmp.PixelWidth > 0 && bmp.PixelHeight > 0)
+            {
+                Interlocked.Increment(ref _streamFallbackCount);
+                Interlocked.Increment(ref _loadedCount);
+                return (bmp, bmp.PixelWidth, bmp.PixelHeight);
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordFailure("gallery-stream", localPath ?? "mem", $"{ex.GetType().Name}: {ex.Message}");
+        }
+
+        try
+        {
+            var wb = await DecodeBytesToWriteableBitmapAsync(bytes);
+            if (wb != null)
+            {
+                Interlocked.Increment(ref _writeableFallbackCount);
+                Interlocked.Increment(ref _loadedCount);
+                return (wb, wb.PixelWidth, wb.PixelHeight);
+            }
+        }
+        catch (Exception ex)
+        {
+            RecordFailure("gallery-wb", localPath ?? "mem", $"{ex.GetType().Name}: {ex.Message}");
+        }
+
+        return (null, 0, 0);
+    }
+
+    private static async Task<WriteableBitmap?> DecodeBytesToWriteableBitmapAsync(byte[] bytes)
+    {
+        var decoded = await Task.Run(async () =>
+        {
+            try
+            {
+                using var ras = new InMemoryRandomAccessStream();
+                await ras.WriteAsync(bytes.AsBuffer()).AsTask().ConfigureAwait(false);
+                ras.Seek(0);
+                var decoder = await BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
+                var rawW = decoder.PixelWidth;
+                var rawH = decoder.PixelHeight;
+                if (rawW == 0 || rawH == 0) return ((int W, int H, byte[] Pixels)?)null;
+
+                var transform = new BitmapTransform();
+                var scaledW = rawW;
+                var scaledH = rawH;
+                const uint maxEdge = 2048;
+                if (rawW > maxEdge || rawH > maxEdge)
+                {
+                    var scale = Math.Min((double)maxEdge / rawW, (double)maxEdge / rawH);
+                    scaledW = Math.Max(1u, (uint)Math.Round(rawW * scale));
+                    scaledH = Math.Max(1u, (uint)Math.Round(rawH * scale));
+                    transform.ScaledWidth = scaledW;
+                    transform.ScaledHeight = scaledH;
+                    transform.InterpolationMode = BitmapInterpolationMode.Fant;
+                }
+
+                var swapped = decoder.OrientedPixelWidth != rawW;
+                var outW = (int)(swapped ? scaledH : scaledW);
+                var outH = (int)(swapped ? scaledW : scaledH);
+
+                var pixelData = await decoder.GetPixelDataAsync(
+                    BitmapPixelFormat.Bgra8,
+                    BitmapAlphaMode.Premultiplied,
+                    transform,
+                    ExifOrientationMode.RespectExifOrientation,
+                    ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+                var pixels = pixelData.DetachPixelData();
+                if (pixels.Length != outW * outH * 4)
+                    return null;
+                return (outW, outH, pixels);
+            }
+            catch
+            {
+                return null;
+            }
+        });
+
+        if (decoded == null) return null;
+        var (w, h, px) = decoded.Value;
+        var wb = new WriteableBitmap(w, h);
+        using (var s = wb.PixelBuffer.AsStream())
+        {
+            s.Write(px, 0, px.Length);
+        }
+        wb.Invalidate();
+        return wb;
+    }
+
+    private static Task<byte[]?> ReadFileBytesOffUiAsync(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return Task.FromResult<byte[]?>(null);
+        return Task.Run(() =>
+        {
+            try
+            {
+                return File.Exists(path) ? File.ReadAllBytes(path) : null;
+            }
+            catch
+            {
+                return null;
+            }
+        });
     }
 
     /// <summary>
@@ -456,33 +905,43 @@ public static class WinUiImageCache
 
     public static async Task<string?> EnsureCachedAsync(string url, int decodeWidth)
     {
+        var payload = await EnsureCachedPayloadAsync(url, decodeWidth).ConfigureAwait(false);
+        return payload?.LocalPath;
+    }
+
+    internal static async Task<CachedImagePayload?> EnsureCachedPayloadAsync(string url, int decodeWidth)
+    {
         if (string.IsNullOrWhiteSpace(url)) return null;
-        if (File.Exists(url)) return url;
+        if (File.Exists(url))
+            return new CachedImagePayload(url, null, BiliImageUrlHelper.DetectFileFormat(url));
 
         var filePath = ResolveCacheFilePath(url);
-        var cacheDir = Path.GetDirectoryName(filePath)!;
-        try { Directory.CreateDirectory(cacheDir); } catch { }
-        if (IsUsableCachedFile(filePath)) return filePath;
+        if (IsUsableCachedFile(filePath))
+            return new CachedImagePayload(filePath, null, BiliImageUrlHelper.DetectFileFormat(filePath));
+
+        if (MemoryFallbackCache.TryGetValue(url, out var memBytes))
+            return new CachedImagePayload(null, memBytes, BiliImageUrlHelper.DetectFormat(memBytes));
 
         var task = InFlight.GetOrAdd(url, _ => DownloadToCacheAsync(url, filePath, decodeWidth));
         try
         {
-            return await task;
+            return await task.ConfigureAwait(false);
         }
         finally
         {
             // 按精确 (key, task) 对移除，绝不误删其他并发调用者新创建的在飞任务
-            InFlight.TryRemove(new KeyValuePair<string, Task<string?>>(url, task));
+            InFlight.TryRemove(new KeyValuePair<string, Task<CachedImagePayload?>>(url, task));
         }
     }
 
-    private static async Task<string?> DownloadToCacheAsync(string url, string filePath, int decodeWidth)
+    private static async Task<CachedImagePayload?> DownloadToCacheAsync(string url, string filePath, int decodeWidth)
     {
         await Gate.WaitAsync().ConfigureAwait(false);
         var tmp = AtomicFile.BuildTempPath(filePath);
         try
         {
-            if (IsUsableCachedFile(filePath)) return filePath;
+            if (IsUsableCachedFile(filePath))
+                return new CachedImagePayload(filePath, null, BiliImageUrlHelper.DetectFileFormat(filePath));
 
             var bytes = await DownloadImageBytesAsync(url).ConfigureAwait(false);
             if (bytes == null) return null;
@@ -512,15 +971,37 @@ public static class WinUiImageCache
                 }
 
                 if (!BiliImageUrlHelper.IsSupportedFormat(fmt, SupportsWebp, SupportsAvif))
+                {
+                    Interlocked.Increment(ref _decodeFailCount);
+                    RecordFailure("magic", url, $"unsupported format={fmt}, len={bytes.Length}");
                     return null;
+                }
             }
 
-            await File.WriteAllBytesAsync(tmp, bytes).ConfigureAwait(false);
-            File.Move(tmp, filePath, overwrite: true);
-            MaybePruneDiskCacheInBackground(Path.GetDirectoryName(filePath)!);
-            return filePath;
+            try
+            {
+                var cacheDir = Path.GetDirectoryName(filePath)!;
+                Directory.CreateDirectory(cacheDir);
+                await File.WriteAllBytesAsync(tmp, bytes).ConfigureAwait(false);
+                File.Move(tmp, filePath, overwrite: true);
+                MaybePruneDiskCacheInBackground(cacheDir);
+                return new CachedImagePayload(filePath, null, fmt);
+            }
+            catch (Exception diskEx)
+            {
+                // 磁盘写入失败（如 Defender 文件夹保护 / 杀软锁文件 / 权限异常）绝不丢弃已下载的合法字节：
+                // 存入有界内存兜底缓存并直接返回字节给 UI 流/像素解码，确保封面照常显示。
+                Interlocked.Increment(ref _diskFailCount);
+                RecordFailure("disk", url, $"{diskEx.GetType().Name}: {diskEx.Message}");
+                StoreMemoryFallback(url, bytes);
+                return new CachedImagePayload(null, bytes, fmt);
+            }
         }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            RecordFailure("download", url, $"{ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
         finally
         {
             AtomicFile.TryDelete(tmp);
@@ -528,31 +1009,97 @@ public static class WinUiImageCache
         }
     }
 
+    private static void StoreMemoryFallback(string url, byte[] bytes)
+    {
+        if (MemoryFallbackCache.Count >= MaxMemoryFallbackEntries)
+        {
+            foreach (var key in MemoryFallbackCache.Keys.Take(MaxMemoryFallbackEntries / 3))
+                MemoryFallbackCache.TryRemove(key, out _);
+        }
+        MemoryFallbackCache[url] = bytes;
+    }
+
+    private static bool IsSystemProxyActiveFor(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+            var proxy = HttpClient.DefaultProxy;
+            if (proxy == null || proxy.IsBypassed(uri)) return false;
+            var proxyUri = proxy.GetProxy(uri);
+            return proxyUri != null && !proxyUri.Equals(uri);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static async Task<byte[]?> DownloadImageBytesAsync(string url)
     {
-        for (var attempt = 0; attempt < 2; attempt++)
+        string? lastFail = null;
+
+        // 通道 0：主通道（双栈 Happy Eyeballs + 系统代理）
+        var (bytes0, hardNotFound, err0) = await TryFetchOnceAsync(Http, url, forceHttp11: false).ConfigureAwait(false);
+        if (bytes0 != null) return bytes0;
+        if (hardNotFound) return null;
+        lastFail = err0;
+
+        try { await Task.Delay(120).ConfigureAwait(false); } catch { }
+
+        // 通道 1：干净 HTTP/1.1 回退通道（不走自定义 ConnectCallback，规避部分代理/TUN/HTTP2 兼容性异常）
+        var (bytes1, hardNotFound1, err1) = await TryFetchOnceAsync(FallbackHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
+        if (bytes1 != null) return bytes1;
+        if (hardNotFound1) return null;
+        if (!string.IsNullOrEmpty(err1)) lastFail = err1;
+
+        // 通道 2：仅当系统代理处于激活态且前两路均失败时，自动尝试直连拉图（解决 Clash 分流规则误伤 hdslb.com）
+        if (IsSystemProxyActiveFor(url))
         {
-            try
+            var (bytes2, _, err2) = await TryFetchOnceAsync(NoProxyHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
+            if (bytes2 != null)
             {
-                using var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.NotFound) return null;
-                if (!resp.IsSuccessStatusCode)
-                {
-                    if (attempt == 0) await Task.Delay(120).ConfigureAwait(false);
-                    continue;
-                }
-                var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                if (bytes.Length >= 32) return bytes;
+                Interlocked.Increment(ref _noProxyRecoveryCount);
+                return bytes2;
             }
-            catch
-            {
-                if (attempt == 0)
-                {
-                    try { await Task.Delay(120).ConfigureAwait(false); } catch { }
-                }
-            }
+            if (!string.IsNullOrEmpty(err2)) lastFail = err2;
         }
+
+        Interlocked.Increment(ref _networkFailCount);
+        RecordFailure("net", url, lastFail ?? "download failed");
         return null;
+    }
+
+    private static async Task<(byte[]? Bytes, bool HardNotFound, string? Error)> TryFetchOnceAsync(
+        HttpClient client,
+        string url,
+        bool forceHttp11)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (forceHttp11)
+            {
+                req.Version = HttpVersion.Version11;
+                req.VersionPolicy = HttpVersionPolicy.RequestVersionOrLower;
+            }
+
+            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+                return (null, true, "HTTP 404");
+            if (!resp.IsSuccessStatusCode)
+                return (null, false, $"HTTP {(int)resp.StatusCode}");
+
+            var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            if (bytes.Length >= 32)
+                return (bytes, false, null);
+            return (null, false, $"body too small ({bytes.Length}B)");
+        }
+        catch (Exception ex)
+        {
+            var inner = ex.InnerException != null ? $" -> {ex.InnerException.GetType().Name}: {ex.InnerException.Message}" : "";
+            return (null, false, $"{ex.GetType().Name}: {ex.Message}{inner}");
+        }
     }
 
     private static void MaybePruneDiskCacheInBackground(string cacheDir)
@@ -597,21 +1144,28 @@ public static class WinUiImageCache
         try
         {
             var normalized = NormalizeBiliImageUrl(url, decodeWidth: 0);
-            var cached = await EnsureCachedAsync(normalized).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(cached) || !File.Exists(cached))
+            var payload = await EnsureCachedPayloadAsync(normalized, decodeWidth: 0).ConfigureAwait(false);
+            if (payload == null)
                 return (false, null, "图片下载失败");
 
             var picDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "BiliTouch");
             Directory.CreateDirectory(picDir);
-            var fmt = BiliImageUrlHelper.DetectFileFormat(cached);
+            var fmt = payload.Format != ImageBytesFormat.Unknown
+                ? payload.Format
+                : (!string.IsNullOrEmpty(payload.LocalPath) ? BiliImageUrlHelper.DetectFileFormat(payload.LocalPath) : ImageBytesFormat.Unknown);
             var ext = fmt != ImageBytesFormat.Unknown
                 ? BiliImageUrlHelper.ExtensionForFormat(fmt)
-                : Path.GetExtension(cached);
+                : (!string.IsNullOrEmpty(payload.LocalPath) ? Path.GetExtension(payload.LocalPath) : ".jpg");
             if (string.IsNullOrEmpty(ext)) ext = ".jpg";
             var safePrefix = string.Concat(prefix.Where(ch => !Path.GetInvalidFileNameChars().Contains(ch)));
             if (string.IsNullOrWhiteSpace(safePrefix)) safePrefix = "BiliTouch";
             var dest = Path.Combine(picDir, $"{safePrefix}_{DateTime.Now:yyyyMMdd_HHmmss_fff}{ext}");
-            File.Copy(cached, dest, overwrite: true);
+            if (!string.IsNullOrEmpty(payload.LocalPath) && File.Exists(payload.LocalPath))
+                File.Copy(payload.LocalPath, dest, overwrite: true);
+            else if (payload.Bytes != null)
+                await File.WriteAllBytesAsync(dest, payload.Bytes).ConfigureAwait(false);
+            else
+                return (false, null, "图片数据不可用");
             return (true, dest, null);
         }
         catch (Exception ex)
@@ -640,6 +1194,7 @@ public static class WinUiImageCache
 
     public static long ClearAll()
     {
+        MemoryFallbackCache.Clear();
         try
         {
             var dir = ResolveCacheDir();

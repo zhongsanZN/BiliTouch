@@ -302,20 +302,26 @@ public sealed class WinUiInlineImageGallery : UserControl
 
         // 高清原图加载（decodeWidth=0 保留原尺寸和 GIF 动画；在无 WebP 扩展的系统上自动通过 BFS 转码）
         var normalized = WinUiImageCache.NormalizeBiliImageUrl(url, decodeWidth: 0);
-        var localPath = await WinUiImageCache.EnsureCachedAsync(normalized, decodeWidth: 0);
+        var payload = await WinUiImageCache.EnsureCachedPayloadAsync(normalized, decodeWidth: 0);
         if (gen != _generation) return;
 
-        if (string.IsNullOrEmpty(localPath))
+        if (payload == null)
         {
             _loadingRing.IsActive = false;
             _hintText.Text = "图片加载失败";
             return;
         }
 
-        BindGalleryBitmap(url, localPath, gen, allowFallback: true, ignoreImageCache: false);
+        if (string.IsNullOrEmpty(payload.LocalPath))
+        {
+            await BindGalleryFallbackAsync(payload.LocalPath, payload.Bytes, gen);
+            return;
+        }
+
+        BindGalleryBitmap(url, payload.LocalPath, payload.Bytes, gen, allowFallback: true, ignoreImageCache: false);
     }
 
-    private void BindGalleryBitmap(string rawUrl, string localPath, int gen, bool allowFallback, bool ignoreImageCache)
+    private void BindGalleryBitmap(string rawUrl, string localPath, byte[]? rawBytes, int gen, bool allowFallback, bool ignoreImageCache)
     {
         try
         {
@@ -336,13 +342,17 @@ public sealed class WinUiInlineImageGallery : UserControl
             bmp.ImageFailed += async (_, _) =>
             {
                 if (gen != _generation) return;
+                // 先尝试内存流 / BitmapDecoder WriteableBitmap 原地解码（绕过文件 URI 或 ICC 异常）
+                if (await BindGalleryFallbackAsync(localPath, rawBytes, gen))
+                    return;
+
                 if (allowFallback)
                 {
                     var recovered = await WinUiImageCache.RecoverFailedLocalImageAsync(rawUrl, localPath, decodeWidth: 0);
                     if (gen != _generation) return;
                     if (!string.IsNullOrEmpty(recovered))
                     {
-                        BindGalleryBitmap(rawUrl, recovered, gen, allowFallback: false, ignoreImageCache: true);
+                        BindGalleryBitmap(rawUrl, recovered, null, gen, allowFallback: false, ignoreImageCache: true);
                         return;
                     }
                 }
@@ -357,6 +367,29 @@ public sealed class WinUiInlineImageGallery : UserControl
             _loadingRing.IsActive = false;
             _hintText.Text = "图片加载异常";
         }
+    }
+
+    private async Task<bool> BindGalleryFallbackAsync(string? localPath, byte[]? rawBytes, int gen)
+    {
+        var (src, w, h) = await WinUiImageCache.TryCreateFallbackSourceAsync(localPath, rawBytes);
+        if (gen != _generation) return true;
+        if (src == null)
+        {
+            if (string.IsNullOrEmpty(localPath))
+            {
+                _loadingRing.IsActive = false;
+                _hintText.Text = "图片解码失败";
+            }
+            return false;
+        }
+        _naturalWidth = w;
+        _naturalHeight = h;
+        _image.Source = src;
+        _loadingRing.IsActive = false;
+        _hintHost.Visibility = Visibility.Collapsed;
+        ImageReady?.Invoke();
+        ResetView();
+        return true;
     }
 
     private async Task SaveCurrentAsync()

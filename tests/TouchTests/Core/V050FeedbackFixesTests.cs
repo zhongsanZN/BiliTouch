@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using BiliTouch.Helpers;
+using BiliTouch.Services;
 
 /// <summary>
-/// v0.5.0-fix2 用户反馈三项核心修复回归测试（--v050-fixes，并纳入 --ci）：
-/// 1) Win10 LTSC 2021 无 WIC WebP 扩展时封面/图片不加载：BiliImageUrlHelper 格式规范化、魔数识别与 BFS 兼容转码；
-/// 2) 老式笔记本非精密触控板灵敏度过高：WheelScrollPhysics 线性微增量换算、高频 ±120 软阻尼与灵敏度滑块缩放；
-/// 3) Win 平板「关闭时最小化到托盘」不生效：WindowButtonsControl WM_CLOSE 单一通道、MainWindow CloseOverride 与标准 NOTIFYICONDATAW 契约。
+/// v0.5.0-fix2 / fix3 用户反馈核心修复回归测试（--v050-fixes，并纳入 --ci）：
+/// 1) Win10 全系 / LTSC 2021 封面与图片加载加固：OS Build 策略、VP8+VP8L 双模探针、禁用 DecodePixelType.Logical、
+///    BFS 服务端缩略判定、三级网络/解码兜底与封面图床诊断结论；
+/// 2) Win10 超级岛图标回退防呆守卫：全仓严禁裸写 "Segoe Fluent Icons" 漏配 "Segoe MDL2 Assets"；
+/// 3) 老式笔记本非精密触控板灵敏度过高：WheelScrollPhysics 线性微增量换算、高频 ±120 软阻尼与灵敏度滑块缩放；
+/// 4) Win 平板「关闭时最小化到托盘」不生效：WindowButtonsControl WM_CLOSE 单一通道、MainWindow CloseOverride 与标准 NOTIFYICONDATAW 契约。
 /// </summary>
 internal static class V050FeedbackFixesTests
 {
@@ -14,6 +18,8 @@ internal static class V050FeedbackFixesTests
     {
         TestBiliImageUrlCompatibility(check);
         TestImageMagicDetectionAndFallback(check);
+        TestWin10ImageHardeningAndDiagnostics(check);
+        TestWin10IconFontFallbackGuard(check);
         TestLegacyTouchpadWheelPhysics(check);
         TestWinUiTrayAndCloseContracts(check);
     }
@@ -110,6 +116,86 @@ internal static class V050FeedbackFixesTests
             "Failed @480w.jpg falls back to original .jpg");
     }
 
+    private static void TestWin10ImageHardeningAndDiagnostics(Action<bool, string> check)
+    {
+        // 1. 双模 WebP 探针字节（VP8L 无损 + VP8 有损）均被正确识别为 WebP
+        check(BiliImageUrlHelper.DetectFormat(BiliImageUrlHelper.MinimalValidLossyWebpBytes) == ImageBytesFormat.Webp
+              && BiliImageUrlHelper.MinimalValidLossyWebpBytes.Length == 60,
+            "MinimalValidLossyWebpBytes (60B VP8) recognized as WebP");
+
+        // 2. Win10 Build 策略：17763 / 19044 (LTSC 2021) / 19045 默认关闭 WebP；Win11 22000 / 26100 放行探测
+        check(BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(19044),
+            "Win10 LTSC 2021 (19044) disables WebP by default");
+        check(BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(19045),
+            "Win10 22H2 (19045) disables WebP by default");
+        check(BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(17763),
+            "Win10 LTSC 2019 (17763) disables WebP by default");
+        check(!BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(22000)
+              && !BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(26100)
+              && !BiliImageUrlHelper.ShouldDefaultDisableWebpForOsBuild(0),
+            "Win11 (22000/26100) and unknown build 0 do not force-disable WebP");
+
+        // 3. BFS 服务端已缩略地址判定（免传 DecodePixelWidth，走本地皮肤图同款解码快路）
+        check(BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/archive/demo.jpg@480w.jpg"),
+            "BFS @480w.jpg detected as server-downscaled");
+        check(BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/emote/a.png@160w.png?v=1"),
+            "BFS @160w.png with query detected as server-downscaled");
+        check(BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/archive/demo.jpg@672w_378h_1c.jpg"),
+            "BFS @672w_378h_1c.jpg detected as server-downscaled");
+        check(!BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/archive/demo.jpg"),
+            "Bare BFS original .jpg is not server-downscaled");
+        check(!BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/archive/demo.webp@.jpg"),
+            "BFS transcode-only @.jpg without width is not server-downscaled");
+        check(!BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://i0.hdslb.com/bfs/archive/demo.jpg@2048w.jpg"),
+            "Oversized @2048w.jpg still allows local DecodePixelWidth cap");
+        check(!BiliImageUrlHelper.IsServerDownscaledBfsUrl("https://example.com/a@480w.jpg"),
+            "Non-BFS host is not treated as BFS server-downscaled");
+
+        // 4. 封面图床诊断结论验证
+        var imgFailChecks = new List<DiagnosticCheckItem>
+        {
+            new("net", "本机网络与代理", DiagnosticStatus.Pass, 5, "正常"),
+            new("dns", "DNS", DiagnosticStatus.Pass, 12, "正常"),
+            new("api", "主站 API", DiagnosticStatus.Pass, 45, "正常"),
+            new("spi", "设备指纹", DiagnosticStatus.Pass, 30, "正常"),
+            new("imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, 500, "封面图床连接失败", Suggestion: "检查代理分流"),
+            new("cdn", "视频 CDN", DiagnosticStatus.Pass, 80, "正常")
+        };
+        var imgConclusion = NetworkDiagnosticService.BuildConclusion(imgFailChecks, null);
+        check(imgConclusion.Title == "主站正常 · 封面图床异常",
+            $"Cover CDN failure produces dedicated diagnostic title (actual={imgConclusion.Title})");
+    }
+
+    private static void TestWin10IconFontFallbackGuard(Action<bool, string> check)
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
+        var winUiDir = Path.Combine(repoRoot, "BiliTouch.WinUI");
+        var offenders = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(winUiDir, "*.*", SearchOption.AllDirectories))
+        {
+            if (!(file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
+                file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (line.Contains("Segoe Fluent Icons", StringComparison.OrdinalIgnoreCase) &&
+                    !line.Contains("Segoe MDL2 Assets", StringComparison.OrdinalIgnoreCase))
+                {
+                    offenders.Add($"{Path.GetRelativePath(repoRoot, file)}:{i + 1}");
+                }
+            }
+        }
+        check(offenders.Count == 0,
+            offenders.Count == 0
+                ? "Zero bare 'Segoe Fluent Icons' without 'Segoe MDL2 Assets' fallback across BiliTouch.WinUI"
+                : $"Found bare 'Segoe Fluent Icons' without MDL2 fallback: {string.Join(", ", offenders)}");
+    }
+
     private static void TestLegacyTouchpadWheelPhysics(Action<bool, string> check)
     {
         // 1. 老式高精度触控板（Synaptics/ELAN）连发 15 个 delta=-20（总 -300）：
@@ -176,5 +262,26 @@ internal static class V050FeedbackFixesTests
               && imgCacheSrc.Contains("bmp.ImageFailed +=", StringComparison.Ordinal)
               && imgCacheSrc.Contains("BiliImageUrlHelper.NormalizeImageUrl", StringComparison.Ordinal),
             "WinUiImageCache performs WIC WebP detection, BFS compatible transcoding, and ImageFailed fallback");
+        var usesLogicalDecode = false;
+        foreach (var rawLine in imgCacheSrc.Split('\n'))
+        {
+            var trimmed = rawLine.TrimStart();
+            if (trimmed.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (trimmed.Contains("DecodePixelType.Logical", StringComparison.Ordinal))
+            {
+                usesLogicalDecode = true;
+                break;
+            }
+        }
+        check(!usesLogicalDecode,
+            "WinUiImageCache never uses DecodePixelType.Logical (prevents Win10 unpackaged WinUI 3 decode failure)");
+        check(imgCacheSrc.Contains("ShouldDefaultDisableWebpForOsBuild", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("MinimalValidLossyWebpBytes", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("SetSourceAsync", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("WriteableBitmap", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("ColorManagementMode.DoNotColorManage", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("UseProxy = false", StringComparison.Ordinal)
+              && imgCacheSrc.Contains("GetDiagnosticSummary", StringComparison.Ordinal),
+            "WinUiImageCache includes Win10 WebP policy, dual VP8/VP8L probe, stream+WriteableBitmap fallbacks, no-proxy fallback, and diagnostics");
     }
 }
