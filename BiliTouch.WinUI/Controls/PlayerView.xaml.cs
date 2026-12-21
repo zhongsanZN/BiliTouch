@@ -551,6 +551,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _engine.ErrorOccurred += OnErrorOccurred;
             _engine.EndReached += OnEndReached;
             _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
+            _autoPlayNext = CoreSvc.Settings.AutoPlayNext;
+            _engine.SetLoopFile(CoreSvc.Settings.LoopFile);
             ApplyEnhancementFromSettings();
             _engine.Danmaku.ApplySettings(CoreSvc.Settings);
             UpdateDanmakuIconVisual();
@@ -3463,6 +3465,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private void SavePlayEndModeToSettings()
+    {
+        CoreSvc.Settings.AutoPlayNext = _autoPlayNext;
+        CoreSvc.Settings.LoopFile = _engine?.IsLooping == true;
+        CoreSvc.Settings.Save();
+    }
+
     private void OnEndReached() => PlayNextEpisode(forceAdvance: false);
 
     private void PlayNextEpisode(bool forceAdvance)
@@ -5856,12 +5865,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             _autoPlayNext = true;
             _engine?.SetLoopFile(false);
+            SavePlayEndModeToSettings();
             ShowHud("播完行为：自动连播下一集", "\uE893");
         };
         var modeLoop = new ToggleMenuFlyoutItem { Text = "单集循环 / 洗脑循环 (L)", IsChecked = isLoopNow };
         modeLoop.Click += (_, _) =>
         {
             _engine?.SetLoopFile(true);
+            SavePlayEndModeToSettings();
             ShowHud("播完行为：单集循环", "\uE8EE");
         };
         var modeStop = new ToggleMenuFlyoutItem { Text = "播完暂停", IsChecked = !isLoopNow && !_autoPlayNext };
@@ -5869,6 +5880,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             _autoPlayNext = false;
             _engine?.SetLoopFile(false);
+            SavePlayEndModeToSettings();
             ShowHud("播完行为：播完暂停", "\uE769");
         };
         endModeSub.Items.Add(modeAutoNext);
@@ -6582,6 +6594,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 {
                     var nextLoop = !_engine.IsLooping;
                     _engine.SetLoopFile(nextLoop);
+                    SavePlayEndModeToSettings();
                     ShowHud(nextLoop ? "已开启单集循环" : "已关闭单集循环", "\uE8EE");
                 }
                 e.Handled = true;

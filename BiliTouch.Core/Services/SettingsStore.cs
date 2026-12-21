@@ -554,6 +554,10 @@ public class SettingsStore
     /// ★ 与 <see cref="Models.AppSettings.PlayerVolume"/> 是读写契约, 两处必须一致。
     /// </summary>
     public int PlayerVolume { get; set; } = 80;
+    /// <summary>播完是否自动连播下一集(false = 播完暂停)。与 Models.AppSettings.AutoPlayNext 是读写契约。</summary>
+    public bool AutoPlayNext { get; set; } = true;
+    /// <summary>是否开启单集循环。与 Models.AppSettings.LoopFile 是读写契约。</summary>
+    public bool LoopFile { get; set; }
 
     /// <summary>
     /// LibVLC 的网络缓冲(毫秒)。
@@ -937,6 +941,8 @@ public class SettingsStore
 
         // 音量继承: 老配置没这个字段 ⇒ 保持默认 80。越界值夹回 0~100。
         PlayerVolume = Math.Clamp(s.PlayerVolume, 0, 100);
+        AutoPlayNext = s.AutoPlayNext;
+        LoopFile = s.LoopFile;
 
         // 网络缓冲: 老配置缺字段 ⇒ AppSettings 的初始化值 1000(与旧版一致)。
         // ★ 这里仍要夹取: 手改配置可能塞进 0(等于关掉缓冲)或十万(白占内存)。
@@ -1158,6 +1164,8 @@ public class SettingsStore
         DisclaimerAccepted = DisclaimerAccepted,
         DisclaimerVersion = AcceptedDisclaimerVersion,
         PlayerVolume = PlayerVolume,
+        AutoPlayNext = AutoPlayNext,
+        LoopFile = LoopFile,
         NetworkCachingMs = NetworkCachingMs,
         AutoBufferPolicy = AutoBufferPolicy,
         LastSearchKind = (int)SearchKind,

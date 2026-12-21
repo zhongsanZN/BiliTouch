@@ -1580,6 +1580,10 @@ public class AppSettings
     /// ★ 与 Services/SettingsStore.cs 的同名属性是**读写契约**, 两处必须一致。
     /// </summary>
     public int PlayerVolume { get; set; } = 80;
+    /// <summary>播完是否自动连播下一集(false = 播完暂停)。默认 true; 老配置缺字段时保持默认。</summary>
+    public bool AutoPlayNext { get; set; } = true;
+    /// <summary>是否开启单集循环(播完行为：单集循环)。默认 false。</summary>
+    public bool LoopFile { get; set; }
 
     /// <summary>
     /// LibVLC 网络缓冲(毫秒)。控制流式播放的预读深度: 越小越省内存, 越大越抗网络抖动。
