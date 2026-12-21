@@ -5412,6 +5412,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     }
 
     private long _lastTouchInputTick;
+    private long _twoFingerTapStartTick;
+    private bool _twoFingerTapMoved;
     private Windows.Foundation.Point _lastMouseMovePt;
 
     private void OnControlBarPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -5565,6 +5567,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeTouches[e.Pointer.PointerId] = pt.Position;
         if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 1)
             _capturedTouchPointer = e.Pointer;
+        if (_activeTouches.Count == 2)
+        {
+            _twoFingerTapStartTick = Environment.TickCount64;
+            _twoFingerTapMoved = false;
+        }
+        else if (_activeTouches.Count > 2) _twoFingerTapMoved = true;
 
         if (_activeTouches.Count >= 2)
         {
@@ -5621,6 +5629,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.ContainsKey(e.Pointer.PointerId)) return;
         var pt = e.GetCurrentPoint(VideoStage).Position;
+        if (_twoFingerTapStartTick > 0)
+        {
+            var old = _activeTouches[e.Pointer.PointerId];
+            var mdx = pt.X - old.X; var mdy = pt.Y - old.Y;
+            if (mdx * mdx + mdy * mdy > 400) _twoFingerTapMoved = true;
+        }
         _activeTouches[e.Pointer.PointerId] = pt;
 
         if (_activeTouches.Count >= 2)
@@ -5708,6 +5722,17 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
         try { VideoStage.ReleasePointerCapture(e.Pointer); } catch { }
+        if (_activeTouches.Count == 0 && _twoFingerTapStartTick > 0)
+        {
+            var isShortTap = Environment.TickCount64 - _twoFingerTapStartTick <= 700;
+            _twoFingerTapStartTick = 0;
+            if (!_twoFingerTapMoved && isShortTap)
+            {
+                // 触控板双指短按（不移动）：WinUI 对触控板双指只发两次 Touch 按下/抬起、不产生 RightTapped；
+                // 这里直接弹右键菜单，实现「双指点击视频 = 右键」。
+                ShowStageContextMenu(e.GetCurrentPoint(VideoStage).Position);
+            }
+        }
         if (_activeTouches.Count < 2) _pinchActive = false;
         if (_pinchSessionLocked)
         {
@@ -5774,6 +5799,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStagePointerCanceled(object sender, PointerRoutedEventArgs e)
     {
         _activeTouches.Remove(e.Pointer.PointerId);
+        if (_activeTouches.Count == 0) { _twoFingerTapStartTick = 0; _twoFingerTapMoved = true; }
         if (_activeTouches.Count < 2) _pinchActive = false;
         if (_activeTouches.Count == 0) { _pinchSessionLocked = false; _pinchTriggered = false; }
         _mouseLeftDown = false;
@@ -5789,6 +5815,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _pinchActive = false;
             _pinchSessionLocked = false;
             _pinchTriggered = false;
+            _twoFingerTapStartTick = 0;
             CancelSingleTouchGesture();
         }
     }
@@ -5830,16 +5857,22 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (e.Handled || _disposed || IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
         // 触屏长按用于 2x 倍速快进，Windows 会将其合成为 PointerDeviceType.Touch 的 RightTapped（及偶发尾随合成右键）；
-        // 必须拦截丢弃触屏触发，仅放行触控板双指点按 / 鼠标右键 / 触控笔侧键右键，彻底杜绝触屏长按加速后误弹菜单！
+        // 必须拦截丢弃触屏触发，仅放行鼠标右键 / 触控笔侧键右键。
+        // 触控板双指点按在 WinUI 里只来两次 Touch 按下/抬起、不会产生 RightTapped，由 OnStagePointerReleased 自己识别并调用本菜单。
+        var nowTick = Environment.TickCount64;
         if (e.PointerDeviceType == PointerDeviceType.Touch
             || _holdSpeedActive
-            || Environment.TickCount64 - _lastTouchInputTick < 700)
+            || nowTick - _lastTouchInputTick < 700)
         {
             e.Handled = true;
             return;
         }
         e.Handled = true;
+        ShowStageContextMenu(e.GetPosition(VideoStage));
+    }
 
+    private void ShowStageContextMenu(Windows.Foundation.Point pos)
+    {
         var menu = new MenuFlyout();
 
         var isPlaying = _engine != null && PlaybackStateResolver.ShouldShowPauseIcon(_engine.State, _engine.IsPausedByUser);
@@ -6046,7 +6079,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         menu.Items.Add(helpItem);
 
         BindControlBarFlyout(menu);
-        menu.ShowAt(VideoStage, new FlyoutShowOptions { Position = e.GetPosition(VideoStage) });
+        menu.ShowAt(VideoStage, new FlyoutShowOptions { Position = pos });
     }
 
     private string? GetCurrentShareUrl()
