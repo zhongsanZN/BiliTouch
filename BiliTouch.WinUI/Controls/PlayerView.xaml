@@ -408,6 +408,18 @@
                                         ValueChanged="OnSeekSliderChanged"
                                         SizeChanged="OnSeekSliderSizeChanged" />
                                 <Canvas x:Name="SponsorMarks" IsHitTestVisible="False" Height="4" VerticalAlignment="Center" />
+                                <Button x:Name="BtnResumeFromStart"
+                                        Visibility="Collapsed"
+                                        Content="从头播放"
+                                        Style="{StaticResource BiliPlayerTextBtnStyle}"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Top"
+                                        FontSize="11" MinWidth="0" MinHeight="24" Padding="8,2"
+                                        Click="OnResumeFromStartClick">
+                                    <Button.RenderTransform>
+                                        <TranslateTransform Y="-30" />
+                                    </Button.RenderTransform>
+                                </Button>
                             </Grid>
 
                             <Grid ColumnSpacing="6">

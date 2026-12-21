@@ -150,6 +150,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private bool _isPip;
     private bool _isPinnedTop;
     private bool _autoPlayNext = true;
+    private double _resumeHintSec;
+    private double _streamOpenedAtSec;
     private WinUiSmtcBridge? _smtc;
     private bool _updatingSlider;
     private bool _seekingByDrag;
@@ -703,6 +705,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_disposed) return;
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
+        HideResumeHint();
 
         var alreadyPrebound = skipInternalMorph && !string.IsNullOrWhiteSpace(bvid)
             && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
@@ -800,8 +803,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     }
                     EnsureEngineInitialized();
                     if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
-                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+                    var fallbackResumeSec = await QueryResumeSecAsync(_activeBvid, _activeCid, _activeAid, _activeEpId, 0);
                     if (_disposed || sessionGen != _playbackSessionGen) return;
+                    _resumeHintSec = fallbackResumeSec;
+                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, fallbackResumeSec, sessionGen);
+                    if (_disposed || sessionGen != _playbackSessionGen) return;
+                    UpdateResumeHint();
                     if (_activeCid > 0)
                         _ = LoadDanmakuAsync(_activeBvid, _activeCid, 0, sessionGen);
                     return;
@@ -840,8 +847,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 BindDetailMetadata(detail);
             _preboundDetailBvid = "";
 
-            await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+            var resumeSec = await QueryResumeSecAsync(_activeBvid, _activeCid, detail.Aid, _activeEpId,
+                activePage is { DurationSec: > 0 } ? activePage.DurationSec : detail.DurationSec);
             if (_disposed || sessionGen != _playbackSessionGen) return;
+            _resumeHintSec = resumeSec;
+            await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, resumeSec, sessionGen);
+            if (_disposed || sessionGen != _playbackSessionGen) return;
+            UpdateResumeHint();
 
             _ = LoadDanmakuAsync(_activeBvid, _activeCid, detail.DurationSec, sessionGen);
             _ = LoadInteractionStateAsync(detail, sessionGen);
@@ -875,6 +887,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeAid = 0;
         _activeEpId = 0;
         _activeRedirectUrl = "";
+        HideResumeHint();
         ClearStreamFailoverState();
         _detail = null;
         _seasonEpisodes = null;
@@ -940,6 +953,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeCid = entry.Cid;
         _activeEpId = 0;
         _activeRedirectUrl = "";
+        HideResumeHint();
         ClearStreamFailoverState();
         _seasonEpisodes = null;
         _subtitleTracks.Clear();
@@ -1068,6 +1082,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeStreamBackupIndex = 0;
         _activeStreamTotalBackups = Math.Max(_activeStreamBackups.Count, _activeAudioBackups.Count);
         _activeStreamStartSec = startSec;
+        _streamOpenedAtSec = startSec;
         _activeStreamSessionGen = sessionGen;
         _activeStreamMyGen = myStreamGen;
         _activeStreamReferer = isPgc
@@ -1258,7 +1273,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         catch { }
     }
 
-    private void OnSeekSliderSizeChanged(object sender, SizeChangedEventArgs e) => RenderSponsorMarks();
+    private void OnSeekSliderSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        RenderSponsorMarks();
+        UpdateResumeHint();
+    }
 
     private void RenderSponsorMarks()
     {
@@ -1492,6 +1511,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
         var sessionGen = _playbackSessionGen;
+        HideResumeHint();
         _activeCid = part.Cid;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
@@ -3142,6 +3162,86 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _updatingSlider = false;
     }
 
+    /// <summary>
+    /// 用户主动跳转（拖进度条 / 「从头播放」/ 手势 seek）。
+    /// 以非零位置打开的流（续播 / 切清晰度 / 回跳重开）里，mpv 的外挂音轨不支持往回 seek：
+    /// 回跳后音频仍停在旧位置，几秒后音频 PTS 跳变会让 mpv 重置播放、画面被拉回旧位置。
+    /// 这种状态下往回跳改为重新打开当前流并定位到目标位置，避开该 mpv 行为；其余情况仍直接 seek。
+    /// </summary>
+    private void SeekToUserPosition(double sec)
+    {
+        if (_engine == null) return;
+        if (sec + 1.0 < _engine.Position.TotalSeconds && _streamOpenedAtSec > 0.5
+            && !string.IsNullOrEmpty(_activeVideoUrl))
+        {
+            _ = ReopenStreamAtAsync(sec);
+            return;
+        }
+        _engine.Seek(TimeSpan.FromSeconds(sec));
+        _engine.Danmaku.ResetClock(sec);
+    }
+
+    private async Task ReopenStreamAtAsync(double sec)
+    {
+        var eng = _engine;
+        if (eng == null || string.IsNullOrEmpty(_activeVideoUrl)) return;
+        _streamOpenedAtSec = sec;
+        try
+        {
+            await eng.OpenAsync(new MediaSourceRequest
+            {
+                VideoUri = _activeVideoUrl!,
+                AudioUri = _activeAudioUrl,
+                Title = _detail?.Title ?? (!string.IsNullOrWhiteSpace(_activeBvid) ? _activeBvid : $"ep{_activeEpId}"),
+                Referer = _activeStreamReferer,
+                UserAgent = HttpDefaults.UserAgent,
+                InitialVolume = CoreSvc.Settings.PlayerVolume,
+                InitialMuted = eng.IsMuted,
+                InitialRate = eng.PlaybackRate,
+                StartPositionSeconds = sec
+            });
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+    }
+
+    /// <summary>查询云端历史进度（秒）。未登录 / 太短 / 已接近播完都返回 0（从头播）。</summary>
+    private async Task<double> QueryResumeSecAsync(string bvid, long cid, long aid, long epId, int durationSec)
+    {
+        if (!CoreSvc.Session.HasLogin || cid <= 0) return 0;
+        var sec = await CoreSvc.Api.GetResumeSecondsAsync(bvid, cid, aid, epId);
+        if (sec < 3) return 0;
+        if (durationSec > 0 && sec >= durationSec - 3) return 0;
+        return sec;
+    }
+
+    private void HideResumeHint()
+    {
+        _resumeHintSec = 0;
+        if (BtnResumeFromStart != null)
+            BtnResumeFromStart.Visibility = Visibility.Collapsed;
+    }
+
+    private void UpdateResumeHint()
+    {
+        if (_resumeHintSec <= 0)
+        {
+            BtnResumeFromStart.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BtnResumeFromStart.Visibility = Visibility.Visible;
+        var w = SeekSlider.ActualWidth;
+        var dur = SeekSlider.Maximum;
+        var bw = BtnResumeFromStart.ActualWidth > 0 ? BtnResumeFromStart.ActualWidth : 64;
+        var x = dur > 0 ? _resumeHintSec / dur * w : 0;
+        BtnResumeFromStart.Margin = new Thickness(Math.Clamp(x - bw / 2, 0, Math.Max(0, w - bw)), 0, 0, 0);
+    }
+
+    private void OnResumeFromStartClick(object sender, RoutedEventArgs e)
+    {
+        HideResumeHint();
+        SeekToUserPosition(0);
+    }
+
     private void OnDurationChanged(TimeSpan dur)
     {
         _updatingSlider = true;
@@ -3150,6 +3250,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
         _updatingSlider = false;
         RenderSponsorMarks();
+        UpdateResumeHint();
     }
 
     private void OnStateChanged(PlaybackState state)
@@ -3367,6 +3468,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void PlayNextEpisode(bool forceAdvance)
     {
         if (_disposed) return;
+        HideResumeHint();
         if (!forceAdvance && !_autoPlayNext)
         {
             EndOverlay.Visibility = Visibility.Visible;
@@ -3419,15 +3521,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
         }
-        _engine?.Seek(TimeSpan.Zero);
-        _engine?.Danmaku.ResetClock(0);
+        SeekToUserPosition(0);
     }
 
     private void OnReplayClick(object sender, RoutedEventArgs e)
     {
         EndOverlay.Visibility = Visibility.Collapsed;
-        _engine?.Seek(TimeSpan.Zero);
-        _engine?.Danmaku.ResetClock(0);
+        SeekToUserPosition(0);
         _engine?.Play();
     }
 
@@ -3446,8 +3546,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         else
         {
             _seekingByDrag = false;
-            _engine?.Seek(TimeSpan.FromSeconds(e.NewValue));
-            _engine?.Danmaku.ResetClock(e.NewValue);
+            HideResumeHint();
+            SeekToUserPosition(e.NewValue);
         }
     }
 
@@ -3455,8 +3555,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (!_seekingByDrag) return;
         _seekingByDrag = false;
-        _engine?.Seek(TimeSpan.FromSeconds(SeekSlider.Value));
-        _engine?.Danmaku.ResetClock(SeekSlider.Value);
+        HideResumeHint();
+        SeekToUserPosition(SeekSlider.Value);
     }
 
     // ---- 弹幕开关与完整弹幕设置 ----
@@ -5629,8 +5729,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             {
                 var durMs = (long)Math.Max(1000, SeekSlider.Maximum * 1000);
                 var targetSec = _touchSession.SeekTarget(_touchStartPosMs, durMs) / 1000.0;
-                _engine?.Seek(TimeSpan.FromSeconds(targetSec));
-                _engine?.Danmaku.ResetClock(targetSec);
+                HideResumeHint();
+                SeekToUserPosition(targetSec);
             }
             else if (action is PlayerTouchAction.Volume or PlayerTouchAction.Brightness)
             {
@@ -6276,8 +6376,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (commit && Math.Abs(_ptpVideoProgress) > 0.0001 && SeekSlider.Maximum > 1)
         {
             var sec = _ptpVideoTargetMs / 1000.0;
-            _engine?.Seek(TimeSpan.FromSeconds(sec));
-            _engine?.Danmaku.ResetClock(sec);
+            HideResumeHint();
+            SeekToUserPosition(sec);
         }
     }
 
@@ -6704,6 +6804,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeCid = 0;
         _activeEpId = 0;
         _activeRedirectUrl = "";
+        HideResumeHint();
         ClearStreamFailoverState();
         HideErrorOverlay();
         _detectedVideoWidth = 0;

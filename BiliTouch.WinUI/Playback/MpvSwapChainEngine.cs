@@ -250,6 +250,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private bool _isPaused;
     private bool _isBuffering;
     private bool _isSeeking;
+    private double _pendingOpenSeekSec;
     private bool _isIdle = true;
     private volatile bool _isOpening;
     private volatile bool _fileLoaded;
@@ -638,14 +639,11 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             SetMutedLocked(request.InitialMuted);
             SetRateLocked(request.InitialRate);
 
-            if (request.StartPositionSeconds > 0.5)
-            {
-                LibMpvNative.mpv_set_property_string(_mpv, "start", request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
-            }
+            // 起播定位不再使用 mpv 的 start 选项：start 会被外部音轨文件一并继承，
+            // 用户之后回拖进度条/点「从头播放」时音频 PTS 会跳回旧位置，触发 mpv 重置播放并跳回续播点。
+            // 改为文件加载完成后由引擎发一次绝对 seek，定位只生效一次。
+            _pendingOpenSeekSec = request.StartPositionSeconds > 0.5 ? request.StartPositionSeconds : 0;
+            LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
 
             if (IslandAudioOnly)
             {
@@ -831,6 +829,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _isOpening = false;
             _isBuffering = false;
             _isSeeking = false;
+            _pendingOpenSeekSec = 0;
             _isPaused = false;
             _isIdle = true;
             _awaitingFirstFramePauseGate = false;
@@ -2843,6 +2842,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     case LibMpvNative.MPV_EVENT_FILE_LOADED:
                         _isOpening = false;
                         _fileLoaded = true;
+                        if (_pendingOpenSeekSec > 0.5)
+                        {
+                            var startSec = _pendingOpenSeekSec;
+                            _pendingOpenSeekSec = 0;
+                            lock (_mpvLock)
+                                LibMpvNative.Command(_mpv, "seek", startSec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "absolute");
+                        }
                         _eofReached = false;
                         Interlocked.Exchange(ref _eofNotified, 0);
                         EnsureExternalAudioAttached();
