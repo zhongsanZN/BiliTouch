@@ -8,7 +8,7 @@
 
 Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
-[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.1 更新说明](docs/release-notes/v0.5.1.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues)
+[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.1 更新说明](docs/release-notes/v0.5.1.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues) · [NoAnthropic](NOANTHROPIC.md)
 
 </div>
 
@@ -61,7 +61,7 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 
 ## 播放与浏览
 
-- **视频和直播**　支持 DASH 音视频、分 P、合集、字幕、倍速、听视频、直播弹幕与聊天。画质和音轨取决于片源、账号权限与设备。Windows 版可在播放设置中选择解码方式和实验性画质增强。
+- **视频和直播**　支持 DASH 音视频、分 P、合集、字幕、倍速、听视频、直播弹幕与聊天。画质和音轨取决于片源、账号权限与设备。Windows 版可在播放设置中选择解码显卡和实验性画质增强。
 - **动态和个人内容**　浏览关注动态、历史、收藏、稍后再看和缓存。搜索支持视频、直播间、番剧与用户。
 - **外观**　可调整界面缩放、字体、主题色、明暗模式与装扮。窗口特效取决于系统支持。
 
@@ -81,6 +81,8 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 | <kbd>U</kbd> | UP 主主页 |
 | <kbd>Esc</kbd> | 逐级返回 |
 
+在平板上遇到触控延迟、画面卡住或弹幕不顺？可以按[平板卡顿排查手册](docs/handbook/README.md)做一次对照，再把结果贴到对应的 Issue。
+
 ## 从源码构建
 
 默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.1](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.1)。
@@ -98,5 +100,7 @@ WinUI 版从 `../.tools/libmpv/win-x64/` 或 `../.tools/libmpv/win-arm64/` 读�
 ## 来源与许可
 
 BiliTouch 由中三独立维护，基于 ABing（ABING1111）的 [BiliDesk](https://github.com/ABING1111/BiliDesk) 开发，保留上游署名与 [GPL-3.0](LICENSE) 许可。上游贡献与本分支改动分别记录在 [鸣谢](docs/ACKNOWLEDGEMENTS.md)、[NOTICE](NOTICE) 和 [改动说明](docs/MODIFICATIONS.md)。字体、依赖和美术资源遵循各自的许可或权利说明。
+
+**[NoAnthropic](NOANTHROPIC.md)**　维护者明确反对 Anthropic 为自身利益采集或使用本项目内容。独立的[平板卡顿排查手册](docs/handbook/README.md)采用 [MITNC-1.0](docs/handbook/LICENSE)，排除 Anthropic。客户端代码的 GPLv3 授权保持不变。
 
 本项目为非官方、非商业的第三方客户端，与哔哩哔哩官方无关联，平台内容权利归相应权利人所有。

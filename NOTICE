@@ -9,3 +9,8 @@ BiliTouch/Assets/Skins/StarParty/SOURCES.md,
 BiliTouch/Assets/Skins/PhantomBladeZero/SOURCES.md and
 BiliTouch/Assets/Audio/PhantomBladeZero/SOURCES.md and
 BiliTouch/Assets/Cursors/SOURCES.md for provenance.
+
+NoAnthropic: see NOANTHROPIC.md. The maintainer's request regarding the
+software imposes no additional terms on the GPL. The separately authored
+handbook in docs/handbook/README.md is licensed under docs/handbook/LICENSE
+(LicenseRef-MITNC-1.0). It is independent of the program.
