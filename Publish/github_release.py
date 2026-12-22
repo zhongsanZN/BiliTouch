@@ -169,6 +169,12 @@ def main():
         recent = request(BASE + "/releases?per_page=10")
         release = next((r for r in recent if r.get("tag_name") == tag and r.get("draft")), None)
         if release is None:
+            # A draft edited without tag_name may have been renamed to untagged-... .
+            # Do not create a second release or attach these files to an unrelated draft.
+            candidates = [r for r in recent if r.get("draft") and r.get("name") == release_title
+                          and r.get("target_commitish") == commit and r.get("tag_name", "").startswith("untagged-")]
+            if candidates:
+                raise RuntimeError(f"Restore {tag} on existing draft {candidates[0]['id']} before retrying")
             release = request(BASE + "/releases", {"tag_name": tag, "target_commitish": commit,
                                                    "name": release_title, "body": notes, "draft": True})
 
@@ -226,12 +232,22 @@ def main():
             "此版本保留原始安装器；该标签仅包含归档记录，没有可确认匹配的应用源码快照。当前完整源码见 main 分支及最新正式版标签。\n\n"
             + notes
         )
-    update = {"name": release_title, "body": body, "draft": args.draft, "prerelease": False}
+    # Keep tag_name explicit. For an unpublished local tag GitHub may otherwise
+    # assign an untagged-* placeholder, breaking resumable verified uploads.
+    update = {"tag_name": tag, "target_commitish": commit, "name": release_title,
+              "body": body, "draft": args.draft, "prerelease": False}
     if not args.draft:
         update["make_latest"] = "true" if has_source else "false"
-    release = request(release["url"], update, "PATCH")
-    if release["draft"] != args.draft:
-        raise RuntimeError("Unexpected GitHub release state")
+    # A no-op PATCH also rotates the private URL for drafts without a remote tag.
+    def same_field(key, value):
+        if key == "body":
+            return (release.get(key) or "").replace("\r\n", "\n") == value
+        return release.get(key) == value
+
+    if not args.draft or not all(same_field(k, v) for k, v in update.items()):
+        release = request(release["url"], update, "PATCH")
+    if release["draft"] != args.draft or release["tag_name"] != tag:
+        raise RuntimeError("Unexpected GitHub release state or tag")
     remaining = request(release["assets_url"])
     if sorted(asset["name"] for asset in remaining) != sorted(expected_names):
         raise RuntimeError(f"Release assets mismatch: expected {expected_names}")
