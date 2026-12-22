@@ -1,0 +1,186 @@
+<Project Sdk="Uno.Sdk/7.0.22">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>BiliTouch.WinUI</RootNamespace>
+    <AssemblyName>BiliTouch</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UnoSingleProject>true</UnoSingleProject>
+    <UnoFeatures>Skia;WebView</UnoFeatures>
+    <UnoDisableHotReload>true</UnoDisableHotReload>
+    <UnoImplicitUsings>false</UnoImplicitUsings>
+    <Version>0.5.1</Version>
+    <Product>BiliTouch</Product>
+    <DefaultItemExcludes>$(DefaultItemExcludes);CoreLinux\**</DefaultItemExcludes>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);Uno0001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.IO" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Net.Http" />
+    <Using Include="System.Threading" />
+    <Using Include="System.Threading.Tasks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="CoreLinux\BiliTouch.Core.Linux.csproj" />
+  </ItemGroup>
+
+  <!-- 100% 零修改原版 BiliTouch.WinUI：直接链接 32/33 原版 XAML 与绝大部分原版 C# 源码 -->
+  <ItemGroup>
+    <ApplicationDefinition Include="..\BiliTouch.WinUI\App.xaml" Link="App.xaml" />
+    <Page Include="..\BiliTouch.WinUI\**\*.xaml"
+          Exclude="..\BiliTouch.WinUI\App.xaml;..\BiliTouch.WinUI\Controls\SkinSurfaceControl.xaml;..\BiliTouch.WinUI\bin\**;..\BiliTouch.WinUI\obj\**"
+          Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\BiliTouch.WinUI\**\*.cs"
+             Exclude="..\BiliTouch.WinUI\Controls\SkinSurfaceControl.xaml.cs;
+                      ..\BiliTouch.WinUI\Controls\PhantomHomeLogoControl.cs;
+                      ..\BiliTouch.WinUI\Controls\SkinGlyphControl.cs;
+                      ..\BiliTouch.WinUI\Controls\WindowButtonsControl.xaml.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiImageCache.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiDesktopTint.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiThemeManager.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiTrayService.cs;
+                      ..\BiliTouch.WinUI\Windows\TrayMenuWindow.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiThemeAudio.cs;
+                      ..\BiliTouch.WinUI\Services\WinUiVisualAudit.cs;
+                      ..\BiliTouch.WinUI\Helpers\WindowChromeHelper.cs;
+                      ..\BiliTouch.WinUI\Helpers\WinUiSmtcBridge.cs;
+                      ..\BiliTouch.WinUI\Helpers\WinUiAudioDiagnostics.cs;
+                      ..\BiliTouch.WinUI\Helpers\WinUiDisplayColorHelper.cs;
+                      ..\BiliTouch.WinUI\Helpers\CardLoadScope.cs;
+                      ..\BiliTouch.WinUI\Helpers\Touch\WinUiPrecisionTouchpadInput.cs;
+                      ..\BiliTouch.WinUI\Helpers\Touch\WinUiWheelScroll.cs;
+                      ..\BiliTouch.WinUI\Helpers\Touch\WinUiEdgeBackGesture.cs;
+                      ..\BiliTouch.WinUI\Playback\LibMpvNative.cs;
+                      ..\BiliTouch.WinUI\Playback\D3D11DanmakuCompositor.cs;
+                      ..\BiliTouch.WinUI\Playback\MpvSwapChainEngine.cs;
+                      ..\BiliTouch.WinUI\Pages\SettingsPage.xaml.cs;
+                      ..\BiliTouch.WinUI\Helpers\DanmakuComposerHelper.cs;
+                      ..\BiliTouch.WinUI\Controls\PlayerView.IslandPull.cs;
+                      ..\BiliTouch.WinUI\Controls\PlayerView.xaml.cs;
+                      ..\BiliTouch.WinUI\Controls\VideoCardControl.xaml.cs;
+                      ..\BiliTouch.WinUI\Helpers\VideoCardPress.cs;
+                      ..\BiliTouch.WinUI\Helpers\VideoCardActions.cs;
+                      ..\BiliTouch.WinUI\Helpers\WinUiMiddleClickAutoscroll.cs;
+                      ..\BiliTouch.WinUI\bin\**;
+                      ..\BiliTouch.WinUI\obj\**"
+             Link="%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- 自动为少数 Uno/Linux 兼容补丁文件生成编译期副本（零污染原仓库，每次 Windows 更新自动同步） -->
+  <Target Name="GenerateUnoDisambiguatedSources" BeforeTargets="CoreCompile;BeforeCompile">
+    <PropertyGroup>
+      <_PatchedDir>$(IntermediateOutputPath)uno-patched\</_PatchedDir>
+
+      <_SettingsSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Pages\SettingsPage.xaml.cs</_SettingsSrc>
+      <_SettingsDst>$(_PatchedDir)SettingsPage.xaml.cs</_SettingsDst>
+
+      <_DanmakuSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Helpers\DanmakuComposerHelper.cs</_DanmakuSrc>
+      <_DanmakuDst>$(_PatchedDir)DanmakuComposerHelper.cs</_DanmakuDst>
+
+      <_IslandPullSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Controls\PlayerView.IslandPull.cs</_IslandPullSrc>
+      <_IslandPullDst>$(_PatchedDir)PlayerView.IslandPull.cs</_IslandPullDst>
+
+      <_VideoCardPressSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Helpers\VideoCardPress.cs</_VideoCardPressSrc>
+      <_VideoCardPressDst>$(_PatchedDir)VideoCardPress.cs</_VideoCardPressDst>
+
+      <_VideoCardActionsSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Helpers\VideoCardActions.cs</_VideoCardActionsSrc>
+      <_VideoCardActionsDst>$(_PatchedDir)VideoCardActions.cs</_VideoCardActionsDst>
+
+      <_MiddleClickSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Helpers\WinUiMiddleClickAutoscroll.cs</_MiddleClickSrc>
+      <_MiddleClickDst>$(_PatchedDir)WinUiMiddleClickAutoscroll.cs</_MiddleClickDst>
+
+      <_VideoCardCtrlSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Controls\VideoCardControl.xaml.cs</_VideoCardCtrlSrc>
+      <_VideoCardCtrlDst>$(_PatchedDir)VideoCardControl.xaml.cs</_VideoCardCtrlDst>
+
+      <_PlayerViewSrc>$(MSBuildProjectDirectory)\..\BiliTouch.WinUI\Controls\PlayerView.xaml.cs</_PlayerViewSrc>
+      <_PlayerViewDst>$(_PatchedDir)PlayerView.xaml.cs</_PlayerViewDst>
+    </PropertyGroup>
+    <MakeDir Directories="$(_PatchedDir)" />
+
+    <!-- 1. SettingsPage: BackdropMaterial 消歧 + Linux 文案/ComboBox 宽度适配 -->
+    <WriteLinesToFile
+      File="$(_SettingsDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_SettingsSrc)').Replace('namespace BiliTouch.WinUI.Pages;', 'using BackdropMaterial = BiliTouch.Models.BackdropMaterial;%0Anamespace BiliTouch.WinUI.Pages;').Replace('LoadSettingsIntoUi();', 'LoadSettingsIntoUi(); BiliTouch.WinUI.Helpers.LinuxMotionHelper.AdaptSettingsPageForLinux(this);'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 2. DanmakuComposerHelper: WrapPanel 消歧 -->
+    <WriteLinesToFile
+      File="$(_DanmakuDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_DanmakuSrc)').Replace('namespace BiliTouch.WinUI.Helpers;', 'using WrapPanel = BiliTouch.WinUI.Controls.WrapPanel;%0Anamespace BiliTouch.WinUI.Helpers;'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 3. PlayerView.IslandPull: Registry PlatformNotSupportedException + 规避 Uno X11 touchId 位掩码误报右键 -->
+    <WriteLinesToFile
+      File="$(_IslandPullDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_IslandPullSrc)').Replace('System.IO.IOException)', 'System.IO.IOException or PlatformNotSupportedException)').Replace('if (pt.Properties.IsRightButtonPressed || !pt.IsInContact', 'if ((e.Pointer.PointerDeviceType == PointerDeviceType.Mouse &amp;&amp; pt.Properties.IsRightButtonPressed) || !pt.IsInContact'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 4. VideoCardPress: 修复 Uno CancelDirectManipulations 抛 NotImplementedException 导致触屏长按卡片失效 + 规避 touchId 位掩码误报右键 -->
+    <WriteLinesToFile
+      File="$(_VideoCardPressDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_VideoCardPressSrc)').Replace('if (!pt.IsInContact || pt.Properties.IsRightButtonPressed ||', 'if (!pt.IsInContact || (e.Pointer.PointerDeviceType==PointerDeviceType.Mouse &amp;&amp; pt.Properties.IsRightButtonPressed) ||').Replace('catch (System.Runtime.InteropServices.COMException) { Cancel(); return; }', 'catch (Exception) { }'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 5. VideoCardActions: 修复 Uno Flyout.ShowAt(Position) 默认 Placement=Top 导致 250% DPI 右键菜单上偏 ~300px -->
+    <WriteLinesToFile
+      File="$(_VideoCardActionsDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_VideoCardActionsSrc)').Replace('flyout.ShowAt(anchor,new FlyoutShowOptions { Position=pt });', 'flyout.ShowAt(anchor,new FlyoutShowOptions { Position=pt, Placement=FlyoutPlacementMode.BottomEdgeAlignedLeft });'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 6. WinUiMiddleClickAutoscroll: 仅对真实鼠标中键生效，防止 Uno X11 touchId%32==2 误触发中键滚屏 -->
+    <WriteLinesToFile
+      File="$(_MiddleClickDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_MiddleClickSrc)').Replace('if (!props.IsMiddleButtonPressed) return;', 'if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse || !props.IsMiddleButtonPressed) return;'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 7. VideoCardControl: 补齐 Linux Skia 120Hz 隐式悬停放大、角标淡入淡出、封面 ⋯ 悬停显隐与按压回弹 -->
+    <WriteLinesToFile
+      File="$(_VideoCardCtrlDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_VideoCardCtrlSrc)').Replace('RootPanel.Scale = Vector3.One;%0A        CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', 'LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 140);%0A        LinuxMotionHelper.AnimateScale(CoverImg, 1.0, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 0.72, 160);').Replace('CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', 'LinuxMotionHelper.SnapScale(CoverImg, 1.0);%0A        LinuxMotionHelper.SnapScale(RootPanel, 1.0);%0A        LinuxMotionHelper.SnapOpacity(StatsBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(DurationBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(MoreBtn, 0.72);').Replace('CoverImg.Scale = new Vector3(1.04f, 1.04f, 1f);%0A        StatsBadge.Opacity = 0;%0A        DurationBadge.Opacity = 0;', 'LinuxMotionHelper.AnimateScale(CoverImg, 1.045, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 1.0, 140);').Replace('RootPanel.Scale = new Vector3(0.972f, 0.972f, 1f);', 'LinuxMotionHelper.AnimateScale(RootPanel, 0.972, 110);').Replace('private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>%0A        RootPanel.Scale = Vector3.One;', 'private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>%0A        LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 150);'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <!-- 8. PlayerView: 补齐 Linux Skia 播控栏 190ms 平滑淡入淡出 -->
+    <WriteLinesToFile
+      File="$(_PlayerViewDst)"
+      Lines="$([System.IO.File]::ReadAllText('$(_PlayerViewSrc)').Replace('ControlBar.Opacity = visible ? 1.0 : 0.0;', 'BiliTouch.WinUI.Helpers.LinuxMotionHelper.AnimateOpacity(ControlBar, visible ? 1.0 : 0.0, 190);'))"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+
+    <ItemGroup>
+      <Compile Include="$(_SettingsDst)" />
+      <Compile Include="$(_DanmakuDst)" />
+      <Compile Include="$(_IslandPullDst)" />
+      <Compile Include="$(_VideoCardPressDst)" />
+      <Compile Include="$(_VideoCardActionsDst)" />
+      <Compile Include="$(_MiddleClickDst)" />
+      <Compile Include="$(_VideoCardCtrlDst)" />
+      <Compile Include="$(_PlayerViewDst)" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <Content Include="..\BiliTouch\Assets\app.png" Link="Assets\app.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\**\*.png" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\**\*.jpg" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Skins\PhantomBladeZero\HomeLogo.xaml" Link="Assets\Skins\PhantomBladeZero\HomeLogo.xaml" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\Audio\**\*.wav" Link="Assets\Audio\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

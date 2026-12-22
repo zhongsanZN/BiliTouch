@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using System.Linq;
 using System.Threading.Tasks;
 using BiliTouch.Models;
+using BiliTouch.Utils;
 using BiliTouch.Services;
 using BiliTouch.WinUI.AppWindows;
 using BiliTouch.WinUI.Controls;
@@ -61,6 +63,7 @@ public sealed partial class MainWindow : Window
         WindowButtons.AttachWindow(this);
         WinUiSeamlessTransition.RegisterMainWindow(this);
         InitIslands();
+        RefreshLibraryPins();
         WinUiThemeManager.RegisterWindow(this);
         WinUiScale.Register(UiScaleHost);
         WinUiScale.ScaleChanged += OnUiScaleChanged;
@@ -150,6 +153,10 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    internal PlayerWindow? TrayPlayer => _playerWindow is { IsReusableHidden: false, IsClosingSeamless: false } p ? p : null;
+    internal void OpenTraySearch() { SelectNav(0); _homePage.FocusIslandSearch(); }
+    internal void OpenTrayLater() { SelectNav(2); _minePage?.SelectTab(3); }
+
     private bool TryMinimizeToTrayOnClose()
     {
         if (App.IsAutomatedMode || WinUiTrayService.Instance.IsExiting || !CoreSvc.Settings.CloseToTray)
@@ -229,6 +236,12 @@ public sealed partial class MainWindow : Window
 
         if (e.Key == Windows.System.VirtualKey.Escape)
         {
+            if (_guideIndex >= 0 && _cancel == null)
+            {
+                EndGuide();
+                e.Handled = true;
+                return;
+            }
             if (PartitionPanel.Visibility == Visibility.Visible)
             {
                 HidePartitionPanel();
@@ -368,7 +381,37 @@ public sealed partial class MainWindow : Window
 
     private int _openVideoGen;
 
-    private async void OpenVideo(string bvid, string? title, long cid, long epId)
+    internal async Task OpenNotificationAsync(MessageNotification item)
+    {
+        try
+        {
+            if (item.ReplyId > 0)
+            {
+                var dynamicId = UrlParser.ExtractOpusId(item.Url) ?? UrlParser.ExtractDynamicId(item.Url);
+                if (!string.IsNullOrEmpty(dynamicId))
+                {
+                    PushEmbeddedPage("动态详情", new DynamicDetailPage(new DynamicItem
+                        { Id = dynamicId, DetailUrl = item.Url }, item));
+                    return;
+                }
+                var bvid = UrlParser.ExtractBvid(item.Url);
+                if (string.IsNullOrEmpty(bvid) && UrlParser.ExtractAvid(item.Url) is long aid && aid > 0)
+                {
+                    var resolved = await CoreSvc.Api.ResolveAidToBvidAsync(aid);
+                    if (resolved.ok) bvid = resolved.bvid;
+                }
+                if (!string.IsNullOrEmpty(bvid))
+                {
+                    OpenVideo(bvid, item.TargetTitle, 0, 0, item);
+                    return;
+                }
+            }
+            await BiliLinkRouter.TryOpenAsync(item.Url, item.TargetTitle, fallbackBrowser: true);
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("暂时无法打开这条消息"); }
+    }
+
+    private async void OpenVideo(string bvid, string? title, long cid, long epId, MessageNotification? notice = null)
     {
         var openGen = ++_openVideoGen;
         // Keep all three tasks if the new video cannot even resolve its metadata.
@@ -384,7 +427,12 @@ public sealed partial class MainWindow : Window
             }
             catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("加载失败，已保留原任务"); return; }
         }
-        if (!IsTabletPortrait && !Reserve(bvid)) return;
+        var parked = notice == null ? null : _islands.Find(t => t.Key == bvid)?.Window;
+        if (!IsTabletPortrait && !Reserve(bvid))
+        {
+            if (parked != null && notice != null) await parked.IslandPlayer.FocusNotificationAsync(notice);
+            return;
+        }
         var pending = WinUiSeamlessTransition.PeekPending(bvid);
 
         if (IsTabletPortrait)
@@ -418,7 +466,7 @@ public sealed partial class MainWindow : Window
                         var p = EnsureEmbeddedPlayer();
                         EmbeddedPlayerHost.Visibility = Visibility.Visible;
                         p.PlaySeamlessRevealSideGlide();
-                        _ = p.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true);
+                        _ = p.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice);
                         DismissAfterTwoFrames(dismissOverlay);
                     });
                 return;
@@ -426,7 +474,7 @@ public sealed partial class MainWindow : Window
 
             var pDirect = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
-            _ = pDirect.PlayBvidAsync(bvid, title, cid, epId);
+            _ = pDirect.PlayBvidAsync(bvid, title, cid, epId, notice: notice);
             return;
         }
 
@@ -549,7 +597,7 @@ public sealed partial class MainWindow : Window
                             win.ApplyPreloadedDetailWhileCloaked(detailTask.Result.data);
                         revealed = true;
                         win.RevealAtomicallyAfterPreRender();
-                        _ = win.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true);
+                        _ = win.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice);
                         DismissAfterTwoFrames(dismissOverlay);
                     }
 
@@ -571,7 +619,7 @@ public sealed partial class MainWindow : Window
         }
 
         var directWin = EnsureDesktopPlayerWindow(activate: true);
-        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail);
+        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice);
     }
 
     private static void DismissAfterTwoFrames(Action dismiss)
@@ -692,6 +740,52 @@ public sealed partial class MainWindow : Window
     public async Task RunStageAAuditAsync(string outDir)
     {
         Directory.CreateDirectory(outDir);
+#if WINDOWS
+        if (Environment.GetEnvironmentVariable("BILITOUCH_TRAY_AUDIT") == "1")
+        {
+            var tray = WinUiTrayService.Instance;
+            tray.Attach(this);
+            try
+            {
+                var report = Path.Combine(outDir, "tray.txt");
+                void Check(bool ok, string label)
+                {
+                    File.AppendAllText(report, $"{label} {ok}\n");
+                    if (!ok) throw new InvalidOperationException(label);
+                }
+                Check(tray.Registered, $"Shell icon {tray.IconPixels}px");
+                foreach (var dark in new[] { false, true })
+                {
+                    WinUiThemeManager.SetThemeMode(dark ? AppTheme.Dark : AppTheme.Light);
+                    if (dark) tray.MinimizeToTray();
+                    await Task.Delay(250);
+                    Check(AppWindow.IsVisible != dark, "Owner visibility");
+                    tray.OpenMenu(710, 700, true);
+                    await Task.Delay(480);
+                    Check(tray.Menu?.AppWindow.IsVisible == true, "Tray menu visible");
+                    var root = (FrameworkElement)tray.Menu!.Content;
+                    await WinUiVisualAudit.CaptureElementPngAsync(root, Path.Combine(outDir, dark ? "dark.png" : "light.png"));
+                    tray.Menu.Dismiss();
+                    Check(!tray.Menu.AppWindow.IsVisible, "Dismiss");
+                    Check(AppWindow.IsVisible != dark, "Dismiss preserves owner visibility");
+                    tray.RestoreFromTray();
+                    Check(AppWindow.IsVisible, "Restore");
+                }
+            }
+            finally { tray.Dispose(); }
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_DM_BENCH") is { Length: > 0 } video && File.Exists(video))
+        {
+            WindowChromeHelper.ResizeClientDip(this, 1120, 720);
+            var player = EnsureEmbeddedPlayer();
+            EmbeddedPlayerHost.Visibility = Visibility.Visible;
+            await Task.Delay(550);
+            await player.MeasureDanmakuAsync(video, outDir);
+            CloseEmbeddedPlayer();
+            return;
+        }
+#endif
         if (Environment.GetEnvironmentVariable("BILITOUCH_ISLAND_PROBE") is { Length: > 0 } clip)
         {
             await ProbeIslands(outDir,clip);
@@ -709,6 +803,142 @@ public sealed partial class MainWindow : Window
             var (pw, ph) = await WinUiVisualAudit.CaptureElementPngAsync(UiScaleHost, Path.Combine(outDir, fileName));
             File.AppendAllText(Path.Combine(outDir, "manifest.txt"),
                 $"{fileName}: {pw}x{ph} (DIP={RootGrid.ActualWidth:F0}x{RootGrid.ActualHeight:F0}, uiScale={WinUiScale.Percent}%, dpi={WindowChromeHelper.GetDpiScale(this):F2})\r\n");
+        }
+
+        if (Environment.GetEnvironmentVariable("BILITOUCH_051_PROBE") == "1")
+        {
+            WelcomeCard.Visibility = Visibility.Visible;
+            SetLibraryPin(1, true);
+            SetLibraryPin(2, true);
+            await ResizeDipAndCapture(1120, 710, "welcome.png", 800);
+            WelcomeCard.Visibility = Visibility.Collapsed;
+            if (Environment.GetEnvironmentVariable("BILITOUCH_051_POINTER") == "1")
+            {
+                async Task Observe(string name, FrameworkElement control)
+                {
+                    var bounds = control.TransformToVisual(UiScaleHost).TransformBounds(new Windows.Foundation.Rect(0,0,control.ActualWidth,control.ActualHeight));
+                    var lane = IslandLane.TransformToVisual(UiScaleHost).TransformBounds(new Windows.Foundation.Rect(0,0,IslandLane.ActualWidth,IslandLane.ActualHeight));
+                    File.WriteAllText(Path.Combine(outDir, name+".start"), FormattableString.Invariant(
+                        $"{(bounds.X+bounds.Width/2)/UiScaleHost.ActualWidth} {(bounds.Y+bounds.Height/2)/UiScaleHost.ActualHeight} {(lane.X+lane.Width/2)/UiScaleHost.ActualWidth} {(lane.Y+lane.Height/2)/UiScaleHost.ActualHeight}"));
+                    for (int j=0; j<100 && _islands.Count==0; ++j) await Task.Delay(40);
+                    await ResizeDipAndCapture(1120,710,name+".png",350);
+                    File.AppendAllText(Path.Combine(outDir,"manifest.txt"), $"{name} = {_islands.FirstOrDefault()?.Key}, drag={_drag?.Key}\n");
+                    _cancel?.Invoke();
+                    _islands.Clear();
+                    RenderIslands();
+                }
+                await Observe("follow", NavFollow);
+                await Observe("search", _homePage.SearchInputElement);
+                await ShowGuideAsync();
+                await ShowGuideStepAsync(Tour.Length-1);
+                await Task.Delay(400);
+                await Observe("tutorial", _homePage.SearchInputElement);
+                EndGuide();
+                return;
+            }
+            void CheckGuideAlignment()
+            {
+                var position = _guideTarget!.TransformToVisual(GuideOverlay).TransformPoint(default);
+                double x = Canvas.GetLeft(GuideRing), y = Canvas.GetTop(GuideRing);
+                double cardY = Canvas.GetTop(GuideCard);
+                File.AppendAllText(Path.Combine(outDir, "manifest.txt"),
+                    $"step {_guideIndex + 1} target {position.X:F1},{position.Y:F1} mask {x:F1},{y:F1} card {cardY:F1} scroll {_guideScroll?.VerticalOffset:F1}\n");
+                if (GuideRing.Visibility != Visibility.Visible ||
+                    Math.Abs(position.X - x - 10) > 2 || Math.Abs(position.Y - y - 10) > 2 ||
+                    (cardY < y + GuideRing.Height && cardY + GuideCard.ActualHeight > y) ||
+                    (_guideScroll != null && position.Y + 1 < _settingsPage!.GuideViewport.TransformToVisual(
+                        GuideOverlay).TransformPoint(default).Y))
+                    throw new InvalidOperationException($"Spotlight misplaced at step {_guideIndex + 1}");
+            }
+            await ShowGuideAsync();
+            for (int i = 0; i < Tour.Length; ++i)
+            {
+                if (i > 0) await ShowGuideStepAsync(i);
+                await ResizeDipAndCapture(1120, 710, $"guide-{i+1}.png", 420);
+                CheckGuideAlignment();
+            }
+            await AuditIslandDropAsync(outDir, SearchTask(""), 1);
+            await ResizeDipAndCapture(1120, 710, "guide-success.png", 300);
+            EndGuide();
+            await AuditIslandDropAsync(outDir, new IslandTask("nav:动态", "动态") { Page=IslandPage.Dynamic, Navigate=()=>SelectNav(1) }, 0);
+            await AuditIslandDropAsync(outDir, SearchTask("星轨"), 2);
+            await ResizeDipAndCapture(1120, 710, "drop.png", 350);
+            _islands.Clear();
+            RenderIslands();
+            OpenMessagesPage();
+            _messagesPage!.LoadAuditPreview();
+            var unread = CoreMessageUnreadService.Instance;
+            unread.Apply(new(0,2,1,5));
+            await ResizeDipAndCapture(1120,710,"unread.png");
+            unread.AcknowledgeFeed(2);
+            if (unread.LikeCount != 0 || unread.Total != 3) throw new InvalidOperationException("Unread channel mismatch");
+            _messagesPage.ActivateInbox();
+            await ResizeDipAndCapture(1120,710,"read.png");
+            unread.Apply(new(0,0,0,0));
+            SelectNav(3);
+            _settingsPage!.SelectTab(1);
+            await ResizeDipAndCapture(1120, 710, "settings.png");
+            WinUiThemeManager.SetThemeMode(AppTheme.Dark);
+            await ShowGuideAsync();
+            await ShowGuideStepAsync(3);
+            await ResizeDipAndCapture(890, 570, "guide-dark.png", 500);
+            CheckGuideAlignment();
+            await ShowGuideStepAsync(2);
+            await ResizeDipAndCapture(890, 570, "guide-back.png", 420);
+            CheckGuideAlignment();
+            EndGuide();
+            WinUiThemeManager.SetThemeMode(AppTheme.Light);
+            var player = new PlayerView();
+            MainContentGrid.Children.Add(player);
+            try
+            {
+                await Task.Delay(300);
+                player.SetLayoutForAudit(false);
+                var tab = (RadioButton)player.FindName("SideTabComments");
+                var intro = (StackPanel)player.FindName("IntroContentStack");
+                var meta = (StackPanel)player.FindName("SideMetadata");
+                if (!intro.Children.Contains(meta)) throw new InvalidOperationException("Split metadata not scrollable");
+                foreach (var n in new long?[] { 127, 0, null, 38 })
+                {
+                    player.ApplyPreloadedDetailWhileCloaked(new VideoDetail { Title = "BiliTouch · 互动演示", Owner = "中三", ReplyTotal = n });
+                    if (tab.Content?.ToString() != (n.HasValue ? $"评论 {n}" : "评论"))
+                        throw new InvalidOperationException("Stale comment label " + tab.Content);
+                }
+                await ResizeDipAndCapture(1120, 710, "intro.png");
+                Windows.Foundation.Point At(string elementName)
+                {
+                    var box = (FrameworkElement)player.FindName(elementName);
+                    var pos = box.TransformToVisual((UIElement)Content).TransformPoint(
+                        new Windows.Foundation.Point(box.ActualWidth / 2, box.ActualHeight * 0.72));
+                    var dpi = WindowChromeHelper.GetDpiScale(this);
+                    return new Windows.Foundation.Point(AppWindow.Position.X + pos.X * dpi, AppWindow.Position.Y + pos.Y * dpi);
+                }
+                CoreSvc.Settings.PlayerTouchpadWebStyle = true;
+                player.HandleLegacyHorizontalWheel(this, 120, At("VideoStage"));
+                await Task.Delay(400);
+                if (tab.IsChecked == true) throw new InvalidOperationException("Disabled video swipe changed sidebar");
+                player.HandleLegacyHorizontalWheel(this, 120, At("SidePanelHost"));
+                await Task.Delay(500);
+                if (tab.IsChecked != true) throw new InvalidOperationException("Side wheel missed comments");
+                CoreSvc.Settings.PlayerTouchpadWebStyle = false;
+                await ResizeDipAndCapture(1120, 710, "comments.png");
+                await player.AuditCommentFocusAsync();
+                await ResizeDipAndCapture(1120,710,"thread.png");
+                player.SetLayoutForAudit(true);
+                if (intro.Children.Contains(meta)) throw new InvalidOperationException("Metadata lost on layout switch");
+                player.SetLayoutForAudit(false);
+                if (Environment.GetEnvironmentVariable("BILITOUCH_051_CLIP") is { Length: > 0 } local && File.Exists(local))
+                {
+                    var result = await player.RunSmokeProbeAsync(local);
+                    File.WriteAllText(Path.Combine(outDir, "playback.json"), System.Text.Json.JsonSerializer.Serialize(result));
+                    if (!result.Passed) throw new InvalidOperationException(result.Error ?? "Playback probe failed");
+                }
+                player.ResetForReuse();
+                if (tab.Content?.ToString() != "评论") throw new InvalidOperationException("Stale reuse label");
+            }
+            finally { MainContentGrid.Children.Remove(player); player.Dispose(); }
+            File.AppendAllText(Path.Combine(outDir, "manifest.txt"), "PASS guide, pins, split/web, wheel regions, count 127/0/unknown/38, reset");
+            return;
         }
 
         // 01 Light Desktop 1280x800（稍等首屏推荐封面解码落盘）
@@ -1109,6 +1339,7 @@ public sealed partial class MainWindow : Window
         HidePartitionPanel();
         ClearEmbeddedPages();
         ShowTopLevelPage(_messagesPage ??= new MessagesPage());
+        _messagesPage.ActivateInbox();
         SyncNavCheckedStates();
         MoveNavIndicators(animate: false);
         if (prevNav is 0 or 5) UpdateDragRectangles();
@@ -1478,7 +1709,7 @@ public sealed partial class MainWindow : Window
     private void OnStarPartyWebsiteClick(object sender, RoutedEventArgs e) => OpenStarPartyPage();
 
     /// <summary>
-    /// 统一顺序串联首次启动免责声明拦截与 v0.4.0 架构升级迁移提示，避免多个 ContentDialog 互相冲突。
+    /// 先完成免责声明，再显示入门卡并启动更新检查，避免多个 ContentDialog 互相冲突。
     /// </summary>
     private async Task RunStartupPromptsAsync()
     {
@@ -1496,9 +1727,11 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        // 2. 从 v0.3.x 首次跨版本升级至 v0.4.0：展示架构升级说明、自动备份结果与一键回退指引
-        if (MigrationBackupService.LastStartupResult.ShouldShowMigrationPrompt)
-            await ShowV040MigrationPromptAsync(manualPreview: false);
+        if (App.IsFreshProfile) WelcomeCard.Visibility = Visibility.Visible;
+        else if (MigrationBackupService.LastStartupResult.CreatedBackup != null)
+            ShowToast("已备份升级前的资料，可在设置 → 关于中查看");
+        if (OperatingSystem.IsWindows() && CoreSvc.Settings.AutoCheckUpdate && Application.Current is App app)
+            _ = app.SilentCheckUpdateAsync();
     }
 
     private async Task<bool> ShowFirstRunDisclaimerAsync()
@@ -1692,74 +1925,8 @@ public sealed partial class MainWindow : Window
         cts.Cancel();
         if (res == ContentDialogResult.Secondary && allowSkip)
         {
-            CoreSvc.Settings.SetSkippedVersion(info.Version.ToString());
+            CoreSvc.Settings.SetSkippedVersion(info.TagName.TrimStart('v', 'V'));
             ShowToast($"已跳过版本 {info.TagName}，自动检查将不再提醒");
-        }
-    }
-
-    /// <summary>
-    /// v0.4.0 重大跨版本升级用户迁移提示弹窗：告知核心架构变更、自动备份结果与「设置 → 关于」一键自选回退入口。
-    /// </summary>
-    public async Task ShowV040MigrationPromptAsync(bool manualPreview = false)
-    {
-        if (!manualPreview) await Task.Delay(450);
-        if (RootGrid.XamlRoot == null) return;
-
-        var startup = MigrationBackupService.LastStartupResult;
-        var backup = startup.CreatedBackup ?? MigrationBackupService.GetLatestPreMigrationBackup();
-        var backupLine = backup != null
-            ? $"已自动完整备份升级前配置：{backup.BackupId}（共 {backup.Files.Count} 个配置文件，位置：%LOCALAPPDATA%\\BiliTouch\\backups）"
-            : "你可以在「设置 → 关于 → 数据迁移与配置备份」中随时创建或还原配置快照。";
-
-        var body = new StackPanel { Spacing = 10, MaxWidth = 480 };
-        body.Children.Add(new TextBlock
-        {
-            Text = "BiliTouch 0.4.0 是一次跨架构大版本升级：全新原生 WinUI 3 界面、libmpv D3D11 零拷贝硬解、Win2D 120Hz 硬件弹幕、全面重制的触控手势与一镜到底动效。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 13.5,
-            LineHeight = 20
-        });
-        body.Children.Add(new Border
-        {
-            Padding = new Thickness(12, 10, 12, 10),
-            CornerRadius = new CornerRadius(8),
-            Background = Application.Current.Resources["BiliAccentSoftFillBrush"] as Brush,
-            Child = new TextBlock
-            {
-                Text = backupLine,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 12.5,
-                LineHeight = 18,
-                Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush
-            }
-        });
-        body.Children.Add(new TextBlock
-        {
-            Text = "如升级后出现设备兼容问题，或更习惯旧版体验，可随时前往「设置 → 关于 → 版本回退」自选任意历史版本（如 v0.3.16）一键下载安装，并自动还原升级前备份配置。",
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 12.5,
-            LineHeight = 19,
-            Foreground = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush
-        });
-
-        var dlg = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = $"欢迎升级至 BiliTouch {App.VersionText}",
-            Content = body,
-            PrimaryButtonText = "开始体验 v0.4.0",
-            SecondaryButtonText = "查看备份与回退设置",
-            DefaultButton = ContentDialogButton.Primary
-        };
-
-        var result = await WinUiDialogService.ShowAsync(dlg, RootGrid.XamlRoot);
-        if (!manualPreview)
-            MigrationBackupService.MarkMigrationPromptDismissed(App.VersionText);
-
-        if (result == ContentDialogResult.Secondary)
-        {
-            SelectNav(3);
-            _settingsPage?.SelectTab(3);
         }
     }
 
@@ -1802,11 +1969,11 @@ public sealed partial class MainWindow : Window
         _widthClass = nextWidthClass;
         WinUiResponsive.UpdateState(_posture, _widthClass);
 
+        var minW = (mode != TabletMode.Off || IsTabletPortrait) ? TabletPortraitMinWidth : DesktopMinWidth;
+        WindowChromeHelper.SetMinDipSize(this, minW, WindowMinHeight);
         if (postureChanged)
         {
             var tablet = IsTabletPortrait;
-            var minW = (mode != TabletMode.Off || tablet) ? TabletPortraitMinWidth : DesktopMinWidth;
-            WindowChromeHelper.SetMinDipSize(this, minW, WindowMinHeight);
 
             NavRail.Visibility = tablet ? Visibility.Collapsed : Visibility.Visible;
             BottomNavBar.Visibility = tablet ? Visibility.Visible : Visibility.Collapsed;

@@ -110,7 +110,16 @@ public sealed class CoreMessageUnreadService : ObservableObject, IDisposable
         }
     }
 
-    private void Apply(MessageUnreadSnapshot snap)
+    // Invalidate polls started before the successful first page. Private messages
+    // are acknowledged by sequence only after opening the individual conversation.
+    public void AcknowledgeFeed(int tab)
+    {
+        if (tab is not (1 or 2)) return;
+        Interlocked.Increment(ref _generation);
+        Apply(tab == 1 ? new(null, 0, 0, null) : new(null, null, null, 0));
+    }
+
+    internal void Apply(MessageUnreadSnapshot snap)
     {
         var before = (_private, _reply, _at, _like);
         _private = Math.Max(0, snap.Private ?? _private);

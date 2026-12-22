@@ -76,6 +76,7 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
+        IslandMotion.Attach(SearchInputHost, () => App.MainWindow?.SearchTask(SearchKeywordBox.Text));
 
         MyBangumiRepeater.ItemsSource = _myBangumi;
         BangumiRecommendRepeater.ItemsSource = _bangumiRecommend;
@@ -95,6 +96,14 @@ public sealed partial class HomePage : Page
         RankingWall.RetryRequested += () => _ = LoadRankingAsync();
         RankingWall.ScrollOffsetChanged += offset => { if (_activeTab == 2) UpdateBackToTop(offset); };
 
+        CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() =>
+        {
+            ++_onAirGeneration;
+            OnAirItems.Children.Clear();
+            OnAirRow.Visibility = Visibility.Collapsed;
+            if (_activeTab == 3) _ = LoadOnAirAsync();
+            else _tabLoaded[3] = false;
+        });
         LiveWall.LoadMoreRequested += () => _ = LoadLiveAsync(reset: false);
         LiveWall.RetryRequested += () => _ = LoadLiveAsync(reset: true);
         LiveWall.ScrollOffsetChanged += offset => { if (_activeTab == 3) UpdateBackToTop(offset); };
@@ -104,7 +113,7 @@ public sealed partial class HomePage : Page
         // 全站触控手势核心：5 标签页跟手横滑 + 精密触控板双指切页 + 顶部下拉刷新
         _tabSwipe = WinUiHorizontalSwipe.Install(
             TabHost,
-            new UIElement[] { RecommendWall, PopularWall, RankingWall, LiveWall, BangumiScroll },
+            new UIElement[] { RecommendWall, PopularWall, RankingWall, LivePage, BangumiScroll },
             () => _activeTab,
             SelectTab,
             TabsRow,
@@ -280,7 +289,7 @@ public sealed partial class HomePage : Page
             RecommendWall.Visibility = _activeTab == 0 ? Visibility.Visible : Visibility.Collapsed;
             PopularWall.Visibility = _activeTab == 1 ? Visibility.Visible : Visibility.Collapsed;
             RankingWall.Visibility = _activeTab == 2 ? Visibility.Visible : Visibility.Collapsed;
-            LiveWall.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
+            LivePage.Visibility = _activeTab == 3 ? Visibility.Visible : Visibility.Collapsed;
             BangumiScroll.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -479,6 +488,34 @@ public sealed partial class HomePage : Page
     private bool _liveHasMore = true;
     private int _liveGen;
 
+    private int _onAirGeneration;
+    private async Task LoadOnAirAsync()
+    {
+        var generation = ++_onAirGeneration;
+        var account = CoreSvc.Session.Current.DedeUserID;
+        if (!CoreSvc.Session.HasLogin) return;
+        try
+        {
+            var (ok, _, lives) = await CoreSvc.Api.GetFollowingLiveAsync();
+            if (generation != _onAirGeneration || account != CoreSvc.Session.Current.DedeUserID) return;
+            OnAirItems.Children.Clear();
+            OnAirRow.Visibility = Visibility.Collapsed;
+            if (!ok || lives == null) return;
+            var seen = new HashSet<long>();
+            foreach (var live in lives)
+            {
+                if (live.RoomId <= 0 || !seen.Add(live.RoomId)) continue;
+                var chip = new Button { MinHeight = 44, CornerRadius = new CornerRadius(22), Padding = new Thickness(14, 6, 14, 6),
+                    Content = new TextBlock { Text = live.Author, MaxWidth = 132, TextTrimming = TextTrimming.CharacterEllipsis } };
+                ToolTipService.SetToolTip(chip, live.Title);
+                chip.Click += (_, _) => AppShell.OpenLiveRoom(live.RoomId, live.Title);
+                OnAirItems.Children.Add(chip);
+            }
+            if (seen.Count > 0) OnAirRow.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+    }
+
     private async Task LoadLiveAsync(bool reset)
     {
         if (!reset && !_liveHasMore) return;
@@ -487,6 +524,7 @@ public sealed partial class HomePage : Page
         {
             _livePage = 1;
             _liveHasMore = true;
+            _ = LoadOnAirAsync();
             LiveWall.ShowLoading("加载中…");
         }
         else
@@ -696,6 +734,12 @@ public sealed partial class HomePage : Page
     }
 
     public bool IsSearchOverlayOpen => _searchOpen;
+
+    internal void FocusIslandSearch()
+    {
+        _ = OpenSearchOverlayAsync();
+        FocusSearchBoxExplicitly();
+    }
 
     public async Task OpenSearchOverlayAsync()
     {

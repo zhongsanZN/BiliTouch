@@ -121,7 +121,41 @@ public sealed partial class MessagesPage : Page
         _swipe?.CancelImmediate();
     }
 
-    private void OnUnreadChanged() => CoreHost.PostToUi(UpdateTabTitles);
+    private int _sessionsGeneration;
+    private bool _sessionsLoading;
+    private readonly int[] _lastUnread = new int[4];
+
+    private static int Unread(int tab)
+    {
+        var u = CoreMessageUnreadService.Instance;
+        return tab switch { 0 => u.PrivateCount, 1 => u.ReplyCount, 2 => u.LikeCount, _ => 0 };
+    }
+
+    internal void ActivateInbox()
+    {
+        EnsureAccountFresh();
+        UpdateTabTitles();
+        int tab = _activeTab;
+        if (Unread(tab) == 0)
+            foreach (var n in new[] { 1, 2, 0 })
+                if (Unread(n) > 0) { tab = n; break; }
+        SelectTab(tab);
+        if (!CoreMessageUnreadService.Instance.HasUnread)
+            _ = CoreMessageUnreadService.Instance.RefreshAsync(true);
+    }
+
+    private void OnUnreadChanged() => CoreHost.PostToUi(() =>
+    {
+        bool incoming = Unread(_activeTab) > _lastUnread[_activeTab];
+        UpdateTabTitles();
+        if (incoming && IsLoaded && Visibility == Visibility.Visible)
+            _ = EnsureChannelLoadedAsync(_activeTab, force: false);
+    });
+
+    private void OnChannelClick(object sender, RoutedEventArgs args)
+    {
+        if (Unread(_activeTab) > 0) _ = EnsureChannelLoadedAsync(_activeTab, force: false);
+    }
 
     private void EnsureAccountFresh()
     {
@@ -129,7 +163,9 @@ public sealed partial class MessagesPage : Page
         var key = $"{CoreSvc.Session.Current.DedeUserID}:{CoreSvc.Session.HasLogin}";
         if (key == _accountKey) return;
         _accountKey = key;
-        _sessionsLoaded = false;
+        _sessionsLoaded = _sessionsLoading = false;
+        ++_sessionsGeneration;
+        for (int n = 0; n < _channelLoadGen.Length; n++) ++_channelLoadGen[n];
         _activeSession = null;
         _sessions.Clear();
         _sessionRows.Clear();
@@ -167,11 +203,17 @@ public sealed partial class MessagesPage : Page
 
     private void UpdateTabTitles()
     {
-        var u = CoreMessageUnreadService.Instance;
-        TabPrivate.Content = u.PrivateTitle;
-        TabReply.Content = u.ReplyTitle;
-        TabLike.Content = u.LikeTitle;
-        TabFans.Content = "新增粉丝";
+        void Badge(int tab, Border badge, TextBlock label, RadioButton button, string title)
+        {
+            int count = _lastUnread[tab] = Unread(tab);
+            label.Text = count > 99 ? "99+" : count.ToString();
+            badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, count > 0 ? $"{title}，{count} 条未读" : title);
+        }
+        Badge(0, PrivateBadge, PrivateBadgeCount, TabPrivate, "私信");
+        Badge(1, ReplyBadge, ReplyBadgeCount, TabReply, "回复与@");
+        Badge(2, LikeBadge, LikeBadgeCount, TabLike, "收到的喜欢");
+        TabsRow.UpdateLayout();
         MoveTabIndicator(animate: false);
     }
 
@@ -263,13 +305,13 @@ public sealed partial class MessagesPage : Page
 
         if (tabIndex == 0)
         {
-            if (!_sessionsLoaded || force)
+            if (!_sessionsLoading && (!_sessionsLoaded || force || Unread(0) > 0))
                 await LoadSessionsAsync();
         }
         else
         {
             var state = _channelStates[tabIndex];
-            if (!state.Loaded || force)
+            if (!state.Loading && (!state.Loaded || force || Unread(tabIndex) > 0))
                 await LoadNotificationsAsync(tabIndex, loadMore: false);
         }
     }
@@ -279,6 +321,8 @@ public sealed partial class MessagesPage : Page
     private async Task LoadSessionsAsync()
     {
         SetError(null);
+        var generation = ++_sessionsGeneration;
+        _sessionsLoading = true;
         SessionLoading.IsActive = true;
         SessionLoading.Visibility = Visibility.Visible;
         SessionEmptyText.Visibility = Visibility.Collapsed;
@@ -286,6 +330,7 @@ public sealed partial class MessagesPage : Page
         {
             // 修复致命参数顺序 Bug：第一个参数是 sessionType=1，第二个参数才是 size=50！
             var (ok, err, list) = await CoreSvc.Api.GetMsgSessionsAsync(sessionType: 1, size: 50);
+            if (generation != _sessionsGeneration) return;
             if (!ok || list == null)
             {
                 SetError(err ?? "加载私信会话失败");
@@ -308,12 +353,12 @@ public sealed partial class MessagesPage : Page
                 var existing = _sessions.FirstOrDefault(s => s.TalkerId == _activeSession.TalkerId);
                 if (existing != null)
                 {
-                    SelectSession(existing, reloadThread: false);
+                    SelectSession(existing, reloadThread: existing.HasUnread && _activeTab == 0);
                     return;
                 }
             }
 
-            if (!_isNarrow && _sessions.Count > 0)
+            if (!_isNarrow && _sessions.Count > 0 && _activeTab == 0 && Visibility == Visibility.Visible)
                 SelectSession(_sessions[0], reloadThread: true);
         }
         catch (Exception ex)
@@ -322,8 +367,12 @@ public sealed partial class MessagesPage : Page
         }
         finally
         {
-            SessionLoading.IsActive = false;
-            SessionLoading.Visibility = Visibility.Collapsed;
+            if (generation == _sessionsGeneration)
+            {
+                _sessionsLoading = false;
+                SessionLoading.IsActive = false;
+                SessionLoading.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
@@ -465,7 +514,7 @@ public sealed partial class MessagesPage : Page
         try
         {
             var (ok, err, items, hasMore) = await CoreSvc.Api.GetMsgHistoryAsync(session.TalkerId, size: 30);
-            if (_activeSession?.TalkerId != session.TalkerId) return;
+            if (!ReferenceEquals(_activeSession, session)) return;
 
             if (!ok || items == null)
             {
@@ -479,9 +528,10 @@ public sealed partial class MessagesPage : Page
             foreach (var m in items)
                 MessagesStack.Children.Add(BuildMessageBubble(m));
 
-            if (session.HasUnread && session.MaxSeqno > 0)
+            if (session.HasUnread && session.MaxSeqno > 0 && _activeTab == 0 && Visibility == Visibility.Visible
+                && await CoreSvc.Api.MarkMsgReadAsync(session.TalkerId, session.MaxSeqno)
+                && ReferenceEquals(_activeSession, session))
             {
-                _ = CoreSvc.Api.MarkMsgReadAsync(session.TalkerId, session.MaxSeqno);
                 session.UnreadCount = 0;
                 if (_sessionUnreadDots.TryGetValue(session.TalkerId, out var dot))
                     dot.Visibility = Visibility.Collapsed;
@@ -805,17 +855,26 @@ public sealed partial class MessagesPage : Page
                 added++;
             }
 
-            state.Loaded = true;
+            state.Loaded = string.IsNullOrWhiteSpace(err);
+            if (!loadMore && _activeTab == tabIndex)
+                ActiveScrollViewer()?.ChangeView(null, 0, null, true);
             state.HasMore = nextMore && (!loadMore || added > 0);
             moreBtn.Visibility = state.HasMore ? Visibility.Visible : Visibility.Collapsed;
             emptyText.Visibility = state.Items.Count == 0 && string.IsNullOrWhiteSpace(err)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
 
-            _ = CoreMessageUnreadService.Instance.RefreshAsync(true);
+            if (!loadMore && state.Loaded && tabIndex is 1 or 2)
+            {
+                if (_activeTab == tabIndex && Visibility == Visibility.Visible)
+                    CoreMessageUnreadService.Instance.AcknowledgeFeed(tabIndex);
+                // Let the regular poll reconcile. An immediate stale count can trigger another read loop.
+            }
         }
         catch (Exception ex)
         {
+            if (myGen != _channelLoadGen[tabIndex]) return;
+            state.Loaded = false;
             SetError("消息加载失败：" + ex.Message);
         }
         finally
@@ -933,7 +992,7 @@ public sealed partial class MessagesPage : Page
             btn.Click += (_, _) =>
             {
                 if (!string.IsNullOrWhiteSpace(item.Url))
-                    _ = BiliLinkRouter.TryOpenAsync(item.Url, item.Title, fallbackBrowser: true);
+                    _ = App.MainWindow!.OpenNotificationAsync(item);
                 else if (item.UserId > 0)
                     AppShell.OpenUserSpace(item.UserId, item.UserName);
             };

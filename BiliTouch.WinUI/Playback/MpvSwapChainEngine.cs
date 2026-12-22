@@ -472,6 +472,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         SetOpt("vid", "auto");
         SetOpt("initial-audio-sync", "yes");
         SetOpt("video-sync", "audio");
+        // mpv and Win2D share this render thread. Submit video when due so
+        // mpv_render_context_render does not sleep through the overlay deadlines.
+        SetOpt("video-timing-offset", "0");
         SetOpt("volume-max", "150");
         SetOpt("keep-open", "yes");
         SetOpt("idle", "yes");
@@ -580,6 +583,27 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         var dpiX = monitorDpiScale > 0.25f ? monitorDpiScale : newPanel.CompositionScaleX;
         var dpiY = monitorDpiScale > 0.25f ? monitorDpiScale : newPanel.CompositionScaleY;
         ResizeViewport(newPanel.ActualWidth, newPanel.ActualHeight, dpiX, dpiY);
+    }
+
+    // A second, read-only panel shares the last presented DXGI buffer during handoff.
+    // It never resizes the chain or takes ownership from the playback window.
+    internal bool TryMirrorFrame(SwapChainPanel target)
+    {
+        if (!Monitor.TryEnter(_d3dLock, 12)) return false;
+        try
+        {
+            if (_disposed || !_hasVideoFrame || _swapChain == null || _swapChain.NativePointer == IntPtr.Zero) return false;
+            SetPanelSwapChain(target, _swapChain.NativePointer);
+            return true;
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); return false; }
+        finally { Monitor.Exit(_d3dLock); }
+    }
+
+    internal static void ReleaseMirror(SwapChainPanel target)
+    {
+        try { SetPanelSwapChain(target, IntPtr.Zero); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     public void ResizeViewport(double dipWidth, double dipHeight, float scaleX, float scaleY)
@@ -2162,6 +2186,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         _renderSignal.WaitOne(fallbackMs);
     }
 
+    // Only populated by the isolated frame-pacing audit. Called on the render thread.
+    internal Action<long,long,long,double,double,int,bool,int>? FrameSample;
+
     private void RenderLoop()
     {
         var renderParams = stackalloc LibMpvNative.MpvRenderParam[2];
@@ -2356,16 +2383,18 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 var flags = LibMpvNative.mpv_render_context_update(_renderCtx);
                 var mpvHasNewFrame = (flags & LibMpvNative.MPV_RENDER_UPDATE_FRAME) != 0;
                 var danmakuNeedsTick = _danmaku.NeedsContinuousTick();
+                var overlayChanged = _danmaku.ConsumeInvalidation();
                 var overlayPotentiallyActive = _danmaku.HasAnyOverlayContent();
                 var probePending = _probeRequest != null;
                 var frameProbePending = _videoFrameProbeRequest != null;
 
-                if (!mpvHasNewFrame && !forceDraw && !danmakuNeedsTick && !overlayPotentiallyActive && !probePending && !frameProbePending)
+                if (!mpvHasNewFrame && !forceDraw && !danmakuNeedsTick && !overlayChanged && !probePending && !frameProbePending)
                     continue;
 
                 ID3D11Texture2D? backBuffer = null;
                 try
                 {
+                    long videoTicks = 0;
                     var mpvRendered = false;
                     var mpvSwapCalled = false;
                     if ((mpvHasNewFrame || forceDraw || frameProbePending) && _videoCacheTex != null && _videoCacheTex.NativePointer != IntPtr.Zero)
@@ -2379,7 +2408,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             Data = (IntPtr)(&fbo)
                         };
 
+                        var renderBegin = Stopwatch.GetTimestamp();
                         var rc = LibMpvNative.mpv_render_context_render(_renderCtx, renderParams);
+                        videoTicks = Stopwatch.GetTimestamp() - renderBegin;
                         if (rc >= 0)
                         {
                             mpvSwapCalled = true;
@@ -2426,7 +2457,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         && _danmaku.StepFrameSnapshot(dipW, dipH, out showOutline, out fontSize, out subtitle);
 
                     // 空屏且无新视频帧/强制重绘/探测时直接跳过本次 Present，避免空转耗电
-                    if (!mpvRendered && !forceDraw && !hasDrawnOverlay && !probePending)
+                    if (!mpvRendered && !forceDraw && !hasDrawnOverlay && !overlayChanged && !danmakuNeedsTick && !probePending)
                     {
                         if (mpvSwapCalled)
                             LibMpvNative.mpv_render_context_report_swap(_renderCtx);
@@ -2510,6 +2541,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         break;
                     }
                     Interlocked.Increment(ref _presentedFrames);
+                    FrameSample?.Invoke(frameStartTs, Stopwatch.GetTimestamp(), videoTicks,
+                        _danmaku.LastStepTime, _danmaku.LastDrawMs, _danmaku.ActiveCount, mpvRendered, targetHz);
                     if (mpvSwapCalled)
                         LibMpvNative.mpv_render_context_report_swap(_renderCtx);
                     if (mpvRendered)

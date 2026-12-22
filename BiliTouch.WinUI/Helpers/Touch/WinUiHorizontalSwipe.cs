@@ -69,6 +69,7 @@ public sealed class WinUiHorizontalSwipe
 
     public FrameworkElement HostElement => _host;
     public bool IsInteracting => _isDragging;
+    internal bool IsPaging => !double.IsNaN(_programmaticTargetX) && Math.Abs(_pager.HorizontalOffset - _programmaticTargetX) > 1;
 
     private WinUiHorizontalSwipe(
         FrameworkElement host,
@@ -100,6 +101,16 @@ public sealed class WinUiHorizontalSwipe
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch
+            };
+            // A child may leave a vertical wheel unhandled at an edge or on an empty page.
+            // Stop it here before the outer horizontal ScrollViewer maps it to another tab.
+            slot.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            slot.PointerWheelChanged += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(slot).Properties.IsHorizontalMouseWheel &&
+                    !InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+                    e.Handled = true;
             };
             _slots[i] = slot;
             _strip.Children.Add(slot);

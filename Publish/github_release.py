@@ -1,4 +1,4 @@
-"""Publish both x64 and ARM64 versioned installers to the BiliTouch repository."""
+"""Stage and verify BiliTouch Windows installers and experimental Linux archives."""
 import argparse
 import hashlib
 import http.client
@@ -18,7 +18,7 @@ BASE = "https://api.github.com/repos/" + REPOSITORY
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Publish BiliTouch Windows x64 and ARM64 installers")
+    parser = argparse.ArgumentParser(description="Stage or publish BiliTouch x64 and ARM64 packages")
     parser.add_argument("--version", required=True)
     parser.add_argument("--setup", type=Path, required=True, help="Path to BiliTouch-<version>-setup.exe (x64)")
     parser.add_argument("--setup-arm64", type=Path, default=None, help="Path to BiliTouch-<version>-setup-arm64.exe (ARM64); defaults to sibling of --setup")
@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--portable", type=Path, default=None, help="Path to BiliTouch-<version>-portable.zip (x64)")
     parser.add_argument("--portable-arm64", type=Path, default=None, help="Path to BiliTouch-<version>-portable-arm64.zip (ARM64)")
     parser.add_argument("--notes", type=Path, required=True)
+    parser.add_argument("--linux-dir", type=Path, help="Directory containing manifest-all.json and both Linux archives")
+    parser.add_argument("--draft", action="store_true", help="Verify uploads without publishing the release")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?", args.version):
         parser.error("Invalid version")
@@ -67,6 +69,21 @@ def main():
         or subprocess.run(["git", "cat-file", "-e", f"{tag}:BiliTouch/BiliTouch.csproj"],
                           cwd=root, capture_output=True).returncode == 0
     )
+    commit = subprocess.check_output(["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"], cwd=root, text=True).strip()
+    if args.linux_dir:
+        manifest = json.loads((args.linux_dir / "manifest-all.json").read_text(encoding="utf-8"))
+        if manifest.get("version") != args.version or any(manifest.get(k) != commit for k in ("win", "source", "linux")):
+            parser.error("The Windows source, Linux project and release tag must refer to the same commit")
+        for arch in ("x64", "arm64"):
+            name = f"BiliTouch-{args.version}-linux-{arch}.tar.gz"
+            path = args.linux_dir / name
+            with path.open("rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() != manifest["files"].get(name):
+                    parser.error("Linux archive checksum mismatch: " + name)
+            upload_plan.append((name, path))
+    elif subprocess.run(["git", "cat-file", "-e", f"{tag}:BiliTouch.Linux.Uno/BiliTouch.Linux.Uno.csproj"],
+                        cwd=root, capture_output=True).returncode == 0:
+        parser.error("This version includes Linux. Supply --linux-dir with both builds.")
     credential = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=github.com\n\n", cwd=root,
                                 text=True, capture_output=True, check=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"})
     fields = dict(line.split("=", 1) for line in credential.stdout.splitlines() if "=" in line)
@@ -125,7 +142,10 @@ def main():
                 try:
                     cur_assets = request(f"{BASE}/releases/{release_id}/assets")
                     for a in cur_assets:
-                        if a["name"] == asset_name and a.get("state") != "uploaded":
+                        if a["name"] == asset_name and a.get("state") == "uploaded":
+                            if a.get("digest") == expected_digests[asset_name] and a["size"] == size:
+                                return a
+                        if a["name"] == asset_name and a.get("state") == "starter":
                             request(f"{BASE}/releases/assets/{a['id']}", method="DELETE")
                 except Exception:
                     pass
@@ -135,6 +155,12 @@ def main():
             finally:
                 conn.close()
 
+    if not args.draft:
+        ref = request(BASE + "/git/ref/tags/" + urllib.parse.quote(tag))["object"]
+        if ref["type"] == "tag":
+            ref = request(ref["url"])["object"]
+        if ref["type"] != "commit" or ref["sha"] != commit:
+            raise RuntimeError("Remote tag does not match the local release commit")
     try:
         release = request(BASE + "/releases/tags/" + urllib.parse.quote(tag))
     except urllib.error.HTTPError as error:
@@ -143,8 +169,17 @@ def main():
         recent = request(BASE + "/releases?per_page=10")
         release = next((r for r in recent if r.get("tag_name") == tag and r.get("draft")), None)
         if release is None:
-            release = request(BASE + "/releases", {"tag_name": tag, "name": release_title, "draft": True})
+            release = request(BASE + "/releases", {"tag_name": tag, "target_commitish": commit,
+                                                   "name": release_title, "body": notes, "draft": True})
 
+    if not release["draft"]:
+        raise RuntimeError("Refusing to modify a public release")
+    if release["target_commitish"] != commit:
+        raise RuntimeError("Draft targets a different commit")
+    expected_names = [name for name, _ in upload_plan]
+    unexpected = set(asset["name"] for asset in release["assets"]) - set(expected_names)
+    if unexpected:
+        raise RuntimeError(f"Unexpected assets, kept unchanged: {sorted(unexpected)}")
     expected_digests = {}
     expected_sizes = {}
     upload_base = release["upload_url"].split("{")[0]
@@ -159,7 +194,7 @@ def main():
         expected_sizes[name] = size
         existing = next((asset for asset in release["assets"] if asset["name"] == name), None)
         if existing:
-            if existing.get("state") != "uploaded":
+            if existing.get("state") == "starter":
                 request(BASE + "/releases/assets/" + str(existing["id"]), method="DELETE")
                 stream_upload(upload_base, name, path, release["id"])
             elif existing.get("digest") != digest:
@@ -170,16 +205,12 @@ def main():
             stream_upload(upload_base, name, path, release["id"])
 
     assets = request(release["assets_url"])
-    keep_ids = set()
     for name, _ in upload_plan:
         installer = next((asset for asset in assets if asset["name"] == name), None)
         if not installer or installer["size"] != expected_sizes[name] or installer.get("digest") != expected_digests[name]:
             raise RuntimeError(f"Uploaded installer verification failed: {name}")
-        keep_ids.add(installer["id"])
-
-    for asset in assets:
-        if asset["id"] not in keep_ids:
-            request(BASE + "/releases/assets/" + str(asset["id"]), method="DELETE")
+    if sorted(a["name"] for a in assets) != sorted(expected_names):
+        raise RuntimeError("Release contents changed during verification. No assets removed.")
 
     # 客户端内置更新弹窗会直接展示 Release 的 body 文本；
     # 正式版本直接使用干净排版的发布说明正文，不拼接裸 Markdown 下载链接或截图语法，确保推送到客户端美观易读。
@@ -195,13 +226,16 @@ def main():
             "此版本保留原始安装器；该标签仅包含归档记录，没有可确认匹配的应用源码快照。当前完整源码见 main 分支及最新正式版标签。\n\n"
             + notes
         )
-    release = request(release["url"], {"name": release_title, "body": body, "draft": False, "prerelease": False,
-                                      "make_latest": "true" if has_source else "false"}, "PATCH")
+    update = {"name": release_title, "body": body, "draft": args.draft, "prerelease": False}
+    if not args.draft:
+        update["make_latest"] = "true" if has_source else "false"
+    release = request(release["url"], update, "PATCH")
+    if release["draft"] != args.draft:
+        raise RuntimeError("Unexpected GitHub release state")
     remaining = request(release["assets_url"])
-    expected_names = [name for name, _ in upload_plan]
     if sorted(asset["name"] for asset in remaining) != sorted(expected_names):
         raise RuntimeError(f"Release assets mismatch: expected {expected_names}")
-    print(release["html_url"])
+    print("Draft" if release["draft"] else "Published", release["id"], release["html_url"])
 
 
 if __name__ == "__main__":

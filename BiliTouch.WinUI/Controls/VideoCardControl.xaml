@@ -34,19 +34,6 @@
                 </Image.ScaleTransition>
             </Image>
 
-            <!-- 右上角「⋯」更多操作按钮（1:1 复刻 SubtleButtonStyle 44x44，常态透明无黑底） -->
-            <Button x:Name="MoreBtn"
-                    Content="⋯"
-                    Width="44" Height="44"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Top"
-                    Margin="4"
-                    Padding="0"
-                    Style="{StaticResource BiliSubtleButtonStyle}"
-                    Click="OnMoreClick"
-                    Tapped="OnMoreTapped"
-                    ToolTipService.ToolTip="更多操作" />
-
             <!-- 左下：播放量/人气 + 弹幕数（悬停时淡出，匹配 VideoCardBadgeFadeStyle） -->
             <StackPanel x:Name="StatsBadge"
                         Orientation="Horizontal"
@@ -138,8 +125,21 @@
         </Grid>
 
         <!-- 封面下方文字区（1:1 复刻 WPF 无底轻盈排版：13px Bold 标题 max 2 行 + 11px UP主 · 12px 日期） -->
-        <StackPanel Margin="2,8,2,0">
-            <TextBlock x:Name="TitleText"
+        <Grid Margin="2,8,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="44"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Button x:Name="MoreBtn" Grid.Column="1" Grid.Row="1" Opacity="0.72"
+                    Width="44" Height="24" MinWidth="0" MinHeight="0" Padding="0" Margin="0,2,0,0"
+                    VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                    Style="{StaticResource BiliSubtleButtonStyle}" Click="OnMoreClick" Tapped="OnMoreTapped"
+                    AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BiliTextPrimaryBrush}"/>
+                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BiliTextPrimaryBrush}"/>
+                    <Ellipse Width="2.5" Height="2.5" Fill="{StaticResource BiliTextPrimaryBrush}"/>
+                </StackPanel>
+            </Button>
+            <TextBlock x:Name="TitleText" Grid.ColumnSpan="2"
                        FontSize="13"
                        FontWeight="Bold"
                        LineHeight="19"
@@ -152,7 +152,8 @@
                        PointerEntered="OnTitlePointerEntered"
                        PointerExited="OnTitlePointerExited" />
 
-            <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+            <Grid Grid.Row="1" VerticalAlignment="Center" Margin="0,2,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <TextBlock x:Name="AuthorText"
                            FontSize="11"
                            Foreground="{StaticResource BiliTextSecondaryBrush}"
@@ -162,17 +163,17 @@
                            Tapped="OnAuthorTapped"
                            PointerEntered="OnAuthorPointerEntered"
                            PointerExited="OnAuthorPointerExited" />
-                <TextBlock x:Name="DotText"
+                <TextBlock x:Name="DotText" Grid.Column="1"
                            Text="·"
                            Style="{StaticResource BiliMetaTextStyle}"
                            Margin="4,0"
                            VerticalAlignment="Center"
                            Visibility="Collapsed" />
-                <TextBlock x:Name="DateText"
+                <TextBlock x:Name="DateText" Grid.Column="2" TextTrimming="CharacterEllipsis"
                            Style="{StaticResource BiliMetaTextStyle}"
                            VerticalAlignment="Center"
                            Visibility="Collapsed" />
-            </StackPanel>
-        </StackPanel>
+            </Grid>
+        </Grid>
     </StackPanel>
 </UserControl>

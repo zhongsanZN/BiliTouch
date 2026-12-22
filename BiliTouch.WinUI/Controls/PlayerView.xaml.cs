@@ -140,6 +140,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private Windows.Foundation.Rect _seamlessCurrentRect;
     private Windows.Foundation.Rect _seamlessShellStartRect;
     private Windows.Foundation.Rect _seamlessShellEndRect;
+    private WinUiSeamlessTransition.SeamlessAnchor? _returnAnchor;
     private ImageSource? _currentCoverImage;
     private string? _currentCoverUrl;
     private long _seamlessLastFrameTicks;
@@ -306,7 +307,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_disposed || _engine == null) return;
             var dur = _engine.Duration.TotalSeconds;
             if (dur > 0 && sec > dur) sec = Math.Max(0, dur - 1);
-            _engine.Seek(TimeSpan.FromSeconds(sec));
+            SeekByUser(TimeSpan.FromSeconds(sec));
             _engine.Danmaku.ResetClock(sec);
             ShowHud($"空降至 {FormatTime(TimeSpan.FromSeconds(sec))}", "\uE768");
         };
@@ -548,6 +549,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _engine.FirstFramePresented += OnFirstFramePresented;
             _engine.ErrorOccurred += OnErrorOccurred;
             _engine.EndReached += OnEndReached;
+            ApplyEndMode(CoreSvc.Settings.PlayEndMode, persist: false);
             _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
             ApplyEnhancementFromSettings();
             _engine.Danmaku.ApplySettings(CoreSvc.Settings);
@@ -684,6 +686,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void ApplyPreloadedDetailWhileCloaked(VideoDetail detail)
     {
         if (_disposed || detail == null) return;
+        BeginMediaChange();
+        ResetCommentsForVideo();
         _detail = detail;
         _activeAid = detail.Aid;
         if (detail.VideoWidth > 0 && detail.VideoHeight > 0)
@@ -698,9 +702,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null)
     {
         if (_disposed) return;
+        BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
 
@@ -708,10 +713,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
             && string.Equals(_preboundDetailBvid, bvid, StringComparison.OrdinalIgnoreCase);
         if (_activeBvid!=bvid) _portraitWebOverride=false;
         _activeBvid = bvid ?? "";
+        var source = WinUiSeamlessTransition.CurrentAnchor;
+        _returnAnchor = source?.Bvid == _activeBvid && source.SourceWindow?.TryGetTarget(out var origin) == true &&
+            origin == WinUiSeamlessTransition.MainWindow ? source : null;
         _activeCid = cid;
         _activeEpId = epId;
         _activeRedirectUrl = "";
-        HistorySyncService.Instance.Reset();
         ClearStreamFailoverState();
         _seasonEpisodes = null;
         if (!alreadyPrebound)
@@ -725,7 +732,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _detectedVideoWidth = 0;
             _detectedVideoHeight = 0;
         }
-        _commentsLoaded = false;
         _isLiked = false;
         _coinCount = 0;
         _isFav = false;
@@ -740,10 +746,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SponsorMarks.Children.Clear();
         EndOverlay.Visibility = Visibility.Collapsed;
         HideErrorOverlay();
-        CloseCommentPicture();
-        CloseCommentDetail(restoreScroll: false);
-        SetComposerOpen(false);
-        ClearReplyTarget();
+        if (!alreadyPrebound) ResetCommentsForVideo();
+        else UpdateCommentCount(_detail?.ReplyTotal);
 
         if (!alreadyPrebound)
         {
@@ -839,17 +843,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (!alreadyPrebound)
                 BindDetailMetadata(detail);
             _preboundDetailBvid = "";
+            if (notice != null) _ = FocusNotificationAsync(notice);
 
-            await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+            var partCid = _activeCid;
+            var ticket = _resumeTicket;
+            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
             if (_disposed || sessionGen != _playbackSessionGen) return;
 
-            _ = LoadDanmakuAsync(_activeBvid, _activeCid, detail.DurationSec, sessionGen);
+            if (partCid == _activeCid)
+            {
+                int duration = activePage is { DurationSec: > 0 } ? activePage.DurationSec : detail.DurationSec;
+                _ = LoadDanmakuAsync(_activeBvid, partCid, duration, sessionGen);
+                _ = LoadSubtitlesAsync(_activeBvid, partCid, detail.Aid, sessionGen, ticket);
+                _ = LoadSponsorBlockAsync(_activeBvid, partCid, sessionGen);
+            }
             _ = LoadInteractionStateAsync(detail, sessionGen);
-            _ = LoadSubtitlesAsync(_activeBvid, _activeCid, detail.Aid, sessionGen);
-            _ = LoadSponsorBlockAsync(_activeBvid, _activeCid, sessionGen);
             _ = LoadRelatedAsync(_activeBvid, sessionGen);
             _ = LoadEpisodesAsync(detail, sessionGen);
-            if (_mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait)
+            if (notice == null && (_sideTab == 1 || _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait))
                 _ = LoadCommentsAsync(reset: true);
         }
         catch (Exception ex)
@@ -865,7 +876,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false, string? audioUri = null)
     {
         if (_disposed) return;
+        BeginMediaChange();
         ++_playbackSessionGen;
+        ResetCommentsForVideo();
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
         if (_engine == null || !_engine.IsInitialized) return;
@@ -892,6 +905,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _engine.Danmaku.ClearAll();
         _engine.Danmaku.ResetClock(0);
 
+        _awaitingStream = false;
         await _engine.OpenAsync(new MediaSourceRequest
         {
             VideoUri = path,
@@ -906,11 +920,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayOfflineEntryAsync(OfflineEntry entry)
     {
         if (_disposed) return;
+        BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
         if (_engine == null || !_engine.IsInitialized) return;
 
+        ResetCommentsForVideo();
+        _detail = null;
         string videoPath;
         string? audioPath = null;
         if (entry.IsExternalClientCache)
@@ -956,6 +973,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _engine.Danmaku.ClearAll();
         _engine.Danmaku.ResetClock(0);
 
+        _awaitingStream = false;
         await _engine.OpenAsync(new MediaSourceRequest
         {
             VideoUri = videoPath,
@@ -976,6 +994,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _detail = det;
                 _activeAid = det.Aid;
                 BindDetailMetadata(det);
+                if (_sideTab == 1 || UsesDetachedCommentsLayout) _ = LoadCommentsAsync(true);
                 _ = LoadRelatedAsync(entry.Bvid, sessionGen);
             }
         }
@@ -999,6 +1018,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         var myStreamGen = ++_streamGen;
+        if (startSec > 0) CancelResume();
+        _readyForResume = false;
+        _awaitingStream = true;
         if (_disposed || _engine == null) return;
         ClearStreamFailoverState();
         HideErrorOverlay();
@@ -1074,13 +1096,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
             ? $"https://www.bilibili.com/bangumi/play/ep{_activeEpId}"
             : $"https://www.bilibili.com/video/{bvid}";
 
-        if (startSec <= 0.5)
-        {
-            eng.Danmaku.ClearAll();
-            eng.Danmaku.ResetClock(0);
-        }
+        if (startSec <= 0.5) eng.Danmaku.ResetClock(0);
 
         var streamTitle = _detail?.Title ?? (!string.IsNullOrWhiteSpace(bvid) ? bvid : $"ep{_activeEpId}");
+        _awaitingStream = false;
         await eng.OpenAsync(new MediaSourceRequest
         {
             VideoUri = play.url,
@@ -1097,6 +1116,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void BindDetailMetadata(VideoDetail d)
     {
+        UpdateCommentCount(d.ReplyTotal);
         TopTitleText.Text = d.Title;
         DetailTitleText.Text = d.Title;
         ListenOverlayTitle.Text = d.Title;
@@ -1198,13 +1218,16 @@ public sealed partial class PlayerView : UserControl, IDisposable
         BtnFollowUp.Style = Application.Current.Resources[_isFollowing ? "BiliSubtleButtonStyle" : "BiliAccentButtonStyle"] as Style;
     }
 
-    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int? expectedSessionGen = null)
+    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int sessionGen, int ticket)
     {
-        var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         try
         {
-            var tracks = await CoreSvc.Api.GetSubtitlesAsync(bvid, cid, aid);
+            var account = CoreSvc.Session.Current.DedeUserID;
+            long savedMs = 0;
+            var tracks = await CoreSvc.Api.GetSubtitlesAsync(bvid, cid, aid, ms => savedMs = ms);
             if (_disposed || sessionGen != _playbackSessionGen || _activeCid != cid) return;
+            if (savedMs > 0 && !string.IsNullOrEmpty(account))
+                _ = OfferResumeAsync(savedMs, ticket, account, cid);
             _subtitleTracks = tracks;
             SubtitleBtnText.Text = _subtitleTracks.Count > 0 ? $"字幕({_subtitleTracks.Count})" : "字幕";
 
@@ -1492,7 +1515,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
         var sessionGen = _playbackSessionGen;
+        BeginMediaChange();
         _activeCid = part.Cid;
+        _activeSubtitleKey = "";
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
         _engine?.Danmaku.SetSubtitleText("");
@@ -1506,9 +1531,41 @@ public sealed partial class PlayerView : UserControl, IDisposable
             UpdateDetectedVideoSize(part.VideoWidth, part.VideoHeight, fromMetadata: true);
         _ = OpenStreamAsync(d.Bvid, part.Cid, _activeQn, 0, sessionGen);
         _ = LoadDanmakuAsync(d.Bvid, part.Cid, part.DurationSec, sessionGen);
-        _ = LoadSubtitlesAsync(d.Bvid, part.Cid, d.Aid, sessionGen);
+        _ = LoadSubtitlesAsync(d.Bvid, part.Cid, d.Aid, sessionGen, _resumeTicket);
         _ = LoadSponsorBlockAsync(d.Bvid, part.Cid, sessionGen);
         _ = LoadEpisodesAsync(d, sessionGen);
+    }
+
+    private void ResetCommentsForVideo()
+    {
+        CancelResume();
+        ++_commentLoadGen;
+        ++_commentScrollRestoreGen;
+        _activeAid = 0;
+        CloseCommentPicture();
+        CloseCommentDetail(restoreScroll: false);
+        SetComposerOpen(false);
+        ClearReplyTarget();
+        CommentInput.Text = "";
+        _savedCommentScrollOffset = 0;
+        _pendingTabRestoreCommentOffset = null;
+        _commentsLoaded = _commentsLoadingMore = false;
+        _commentCursor = null;
+        _commentRpids.Clear();
+        CommentsStack.Children.Clear();
+        CommentsLoading.IsActive = false;
+        BtnMoreComments.Visibility = Visibility.Collapsed;
+        CommentsScroll.ChangeView(null, 0, null, true);
+        IntroScroll.ChangeView(null, 0, null, true);
+        UpdateCommentCount(null);
+    }
+
+    private void UpdateCommentCount(long? total)
+    {
+        string? count = total is >= 0 ? VideoItem.FormatCount(total.Value) : null;
+        _savedCommentTabLabel = count == null ? "评论" : $"评论 {count}";
+        if (!IsCommentDetailOpen) SideTabComments.Content = _savedCommentTabLabel;
+        CommentsCountHeader.Text = count == null ? "评论" : $"共 {count} 条评论";
     }
 
     private async Task LoadCommentsAsync(bool reset)
@@ -1554,21 +1611,15 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
 
-            if (total > 0)
-            {
-                _savedCommentTabLabel = $"评论 {VideoItem.FormatCount(total)}";
-                if (!IsCommentDetailOpen) SideTabComments.Content = _savedCommentTabLabel;
-                CommentsCountHeader.Text = $"共 {VideoItem.FormatCount(total)} 条评论";
-            }
-            else if (reset)
-            {
-                _savedCommentTabLabel = items.Count > 0 ? $"评论 {items.Count}" : "评论";
-                if (!IsCommentDetailOpen) SideTabComments.Content = _savedCommentTabLabel;
-                CommentsCountHeader.Text = items.Count > 0 ? $"共 {items.Count} 条评论" : "评论";
-            }
-
+            if (reset) UpdateCommentCount(_detail?.ReplyTotal ?? total);
+            int batch = 0;
             foreach (var c in items)
             {
+                if (++batch % 6 == 0)
+                {
+                    await Task.Yield();
+                    if (_disposed || gen != _commentLoadGen || aid != _activeAid || sort != _commentSort) return;
+                }
                 if (!_commentRpids.Add(c.Rpid)) continue;
                 var ctrl = new CommentItemControl { Item = c };
                 WireCommentControlEvents(ctrl, c, aid, isDetailReply: false);
@@ -1690,7 +1741,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 {
                     _skippedSponsors.Add(seg.Uuid);
                     _lastSkipFromSec = pos;
-                    _engine.Seek(TimeSpan.FromSeconds(seg.EndSec));
+                    SeekByUser(TimeSpan.FromSeconds(seg.EndSec));
                     ShowSkipNotice($"已跳过 {seg.Label} 片段");
                     break;
                 }
@@ -1728,23 +1779,78 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _skipNoticeTimer?.Stop();
         if (_lastSkipFromSec >= 0)
         {
-            _engine?.Seek(TimeSpan.FromSeconds(_lastSkipFromSec));
+            SeekByUser(TimeSpan.FromSeconds(_lastSkipFromSec));
             _engine?.Danmaku.ResetClock(_lastSkipFromSec);
         }
     }
 
     private void ReportCurrentHistory(bool force = false)
     {
-        if (!CoreSvc.Session.HasLogin || _activeAid <= 0 || _activeCid <= 0 || _engine == null) return;
+        if (_engine == null || !PlaybackProgress.CanReport(_readyForResume, _activeAid, _activeCid,
+            _playbackAccount, CoreSvc.Session.HasLogin ? CoreSvc.Session.Current.DedeUserID : null)) return;
         var sec = (long)_engine.Position.TotalSeconds;
         if (force)
-            _ = HistorySyncService.Instance.ReportNowAsync(_activeAid, _activeCid, sec);
+            _ = _history.ReportNowAsync(_activeAid, _activeCid, sec);
         else
-            _ = HistorySyncService.Instance.ReportAsync(_activeAid, _activeCid, sec);
+            _ = _history.ReportAsync(_activeAid, _activeCid, sec);
     }
 
     // ---- 自动化烟雾探针（保留 --poc-smoke 像素级弹幕验证） ----
 
+#if WINDOWS
+    internal async Task MeasureDanmakuAsync(string path, string folder)
+    {
+        await PlayLocalFileAsync(path, "弹幕帧间隔测试", muted: true);
+        var engine = _engine ?? throw new InvalidOperationException("No player");
+        for (int i = 0; i < 80 && engine.Position.TotalSeconds < .15; i++) await Task.Delay(40);
+        var clock = engine.Position.TotalSeconds;
+        engine.Danmaku.SetEnabled(true);
+        engine.Danmaku.Engine.AreaFraction = .85f;
+        engine.Danmaku.Engine.BaseFontSize = 22;
+        engine.Danmaku.LoadTimeline(Enumerable.Range(0, 210)
+            .Select(i => new RawDanmaku(clock + .1 + i / 24.0, $"弹幕测试 · {i} · 进度同步", 1)));
+        await Task.Delay(1800);
+        var frames = new List<(long Start, long End, long Video, double Media, double Draw, int Active, bool NewVideo, int Hz)>(1600);
+        engine.FrameSample = (start,end,video,media,draw,active,fresh,hz) =>
+        {
+            lock (frames) frames.Add((start,end,video,media,draw,active,fresh,hz));
+        };
+        try { await Task.Delay(6000); }
+        finally { engine.FrameSample = null; }
+        lock (frames)
+        {
+            if (frames.Count < 16 || !frames.Any(f => f.Active > 0)) throw new InvalidOperationException("No danmaku frames");
+            double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+            File.WriteAllLines(System.IO.Path.Combine(folder, "frames.csv"),
+                frames.Select(f => FormattableString.Invariant($"{Ms(f.Start-frames[0].Start):F3},{Ms(f.End-frames[0].Start):F3},{Ms(f.Video):F3},{f.Media:F6},{f.Draw:F3},{f.Active},{(f.NewVideo ? 1 : 0)},{f.Hz}"))
+                      .Prepend("start_ms,end_ms,mpv_ms,media_s,draw_ms,active,video,hz"));
+        }
+        engine.Pause();
+        await Task.Delay(400);
+        var paused = engine.PresentedFrames;
+        await Task.Delay(500);
+        var frozen = engine.PresentedFrames;
+        engine.Danmaku.SetEnabled(false);
+        await Task.Delay(250);
+        var cleared = engine.PresentedFrames;
+        engine.Seek(TimeSpan.FromSeconds(2));
+        await Task.Delay(350);
+        engine.Play();
+        await Task.Delay(500);
+        var disabled = engine.PresentedFrames;
+        await Task.Delay(1000);
+        var off = engine.PresentedFrames;
+        var position = engine.Position.TotalSeconds;
+        engine.Danmaku.SetEnabled(true);
+        await Task.Delay(1000);
+        var on = engine.PresentedFrames;
+        File.WriteAllLines(System.IO.Path.Combine(folder, "states.csv"), new[] {
+            "paused_500ms,clear_250ms,off_1s,on_1s,seek_then_play_s",
+            FormattableString.Invariant($"{frozen-paused},{cleared-frozen},{off-disabled},{on-off},{position:F3}")
+        });
+    }
+
+#endif
     public async Task<PlayerSmokeReport> RunSmokeProbeAsync(string localVideoPath, string? saveImagePath = null)
     {
         for (var i = 0; i < 40 && (VideoSwapChainPanel.ActualWidth < 64 || VideoSwapChainPanel.ActualHeight < 64); i++)
@@ -1998,6 +2104,23 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         SidePanelHost.Visibility = Visibility.Visible;
         var desired = ComputeDesiredLayout();
+        // Only the desktop split view scrolls metadata with the introduction.
+        bool topTabs = desired == PlayerLayoutMode.Split;
+        SideTabsRow.Margin = new Thickness(18, topTabs ? 0 : 12, 18, 0);
+        SideTabsRow.BorderThickness = new Thickness(0, topTabs ? 0 : 1, 0, 1);
+        SideTabsRow.Padding = new Thickness(0, topTabs ? 0 : 4, 0, 0);
+        if (desired == PlayerLayoutMode.Split && SideMetadata.Parent == SidePanelContentRoot)
+        {
+            SidePanelContentRoot.Children.Remove(SideMetadata);
+            SideMetadata.Padding = new Thickness(0);
+            IntroContentStack.Children.Insert(0, SideMetadata);
+        }
+        else if (desired != PlayerLayoutMode.Split && SideMetadata.Parent == IntroContentStack)
+        {
+            IntroContentStack.Children.Remove(SideMetadata);
+            SideMetadata.Padding = new Thickness(18, 14, 18, 0);
+            SidePanelContentRoot.Children.Add(SideMetadata);
+        }
 
         // 更新顶栏布局切换按钮的高亮与提示
         var webPref = desired==PlayerLayoutMode.Web;
@@ -2602,6 +2725,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private async void OnFirstFramePresented()
     {
         if (_disposed) return;
+        if (_awaitingStream) return;
+        _readyForResume = true;
         ResetStallTracking();
         var isBufferingNow = _engine?.State == PlaybackState.Buffering;
         if (!isBufferingNow)
@@ -2644,7 +2769,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     }
 
     /// <summary>关闭播放器时在主窗口 GPU 合成层触发 120Hz 逆向一镜到底（容器壳体 + 等比封面同步收回源视频卡片 + 源卡回弹）。</summary>
-    public bool TriggerReturnMorphToMainWindow(Action? onReadyToHideSource = null, Action? onComplete = null)
+    public bool TriggerReturnMorphToMainWindow(Action? onReadyToHideSource = null, Action? onComplete = null,
+        WinUiSeamlessTransition.SeamlessAnchor? destination = null)
     {
         if (_disposed || _isFullscreen) return false;
         var mainWin = WinUiSeamlessTransition.MainWindow;
@@ -2664,12 +2790,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
             playerWinScreenRect = winRect;
 
         var startRadius = _pullHandoff ? VideoStage.CornerRadius.TopLeft*_pullTransform.ScaleX : _mountedLayout == PlayerLayoutMode.Web && _webDockProgress >= 0.5 ? 12.0 : 0.0;
-        var anchor = WinUiSeamlessTransition.CurrentAnchor;
+        var anchor = destination ?? (_returnAnchor?.Bvid == _activeBvid ? _returnAnchor : null);
         var img = _currentCoverImage ?? LoadingPosterImg.Source ?? anchor?.CoverImage;
         var url = _currentCoverUrl ?? anchor?.CoverUrl;
         return WinUiSeamlessTransition.PlayReturnMorph(
             mainWin, hostPanel, stageScreenRect, startRadius, img, url, anchor, playerWinScreenRect,
-            onReadyToHideSource, onComplete, fromPull:_pullHandoff);
+            onReadyToHideSource, onComplete, fromPull: _pullHandoff, stage: VideoStage, player: LayoutRoot, engine: _engine);
     }
 
     private void ShowLoadingPoster(ImageSource? coverImage, string? coverUrl)
@@ -3419,14 +3545,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
         }
-        _engine?.Seek(TimeSpan.Zero);
+        SeekByUser(TimeSpan.Zero);
         _engine?.Danmaku.ResetClock(0);
     }
 
     private void OnReplayClick(object sender, RoutedEventArgs e)
     {
         EndOverlay.Visibility = Visibility.Collapsed;
-        _engine?.Seek(TimeSpan.Zero);
+        SeekByUser(TimeSpan.Zero);
         _engine?.Danmaku.ResetClock(0);
         _engine?.Play();
     }
@@ -3446,7 +3572,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         else
         {
             _seekingByDrag = false;
-            _engine?.Seek(TimeSpan.FromSeconds(e.NewValue));
+            SeekByUser(TimeSpan.FromSeconds(e.NewValue));
             _engine?.Danmaku.ResetClock(e.NewValue);
         }
     }
@@ -3455,7 +3581,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (!_seekingByDrag) return;
         _seekingByDrag = false;
-        _engine?.Seek(TimeSpan.FromSeconds(SeekSlider.Value));
+        SeekByUser(TimeSpan.FromSeconds(SeekSlider.Value));
         _engine?.Danmaku.ResetClock(SeekSlider.Value);
     }
 
@@ -5444,8 +5570,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _mouseLeftDown = true;
             _mouseLastClickTick = now;
             _mouseLastClickPt = pt.Position;
-            // B 站网页端触控板模式下不启用鼠标/触控板左键长按 2x 快进，避免误触
-            if (!CoreSvc.Settings.PlayerTouchpadWebStyle)
+            // 长按与横滑独立。未保存过该偏好时沿用旧版行为。
+            if (CoreSvc.Settings.HoldToSpeed ?? !CoreSvc.Settings.PlayerTouchpadWebStyle)
                 StartHoldSpeedTimer();
             return;
         }
@@ -5629,7 +5755,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             {
                 var durMs = (long)Math.Max(1000, SeekSlider.Maximum * 1000);
                 var targetSec = _touchSession.SeekTarget(_touchStartPosMs, durMs) / 1000.0;
-                _engine?.Seek(TimeSpan.FromSeconds(targetSec));
+                SeekByUser(TimeSpan.FromSeconds(targetSec));
                 _engine?.Danmaku.ResetClock(targetSec);
             }
             else if (action is PlayerTouchAction.Volume or PlayerTouchAction.Brightness)
@@ -5754,21 +5880,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var modeAutoNext = new ToggleMenuFlyoutItem { Text = "自动连播下一集", IsChecked = !isLoopNow && _autoPlayNext };
         modeAutoNext.Click += (_, _) =>
         {
-            _autoPlayNext = true;
-            _engine?.SetLoopFile(false);
+            ApplyEndMode(0);
             ShowHud("播完行为：自动连播下一集", "\uE893");
         };
         var modeLoop = new ToggleMenuFlyoutItem { Text = "单集循环 / 洗脑循环 (L)", IsChecked = isLoopNow };
         modeLoop.Click += (_, _) =>
         {
-            _engine?.SetLoopFile(true);
+            ApplyEndMode(1);
             ShowHud("播完行为：单集循环", "\uE8EE");
         };
         var modeStop = new ToggleMenuFlyoutItem { Text = "播完暂停", IsChecked = !isLoopNow && !_autoPlayNext };
         modeStop.Click += (_, _) =>
         {
-            _autoPlayNext = false;
-            _engine?.SetLoopFile(false);
+            ApplyEndMode(2);
             ShowHud("播完行为：播完暂停", "\uE769");
         };
         endModeSub.Items.Add(modeAutoNext);
@@ -5929,7 +6053,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
         }
 
-        var helpItem = new MenuFlyoutItem { Text = "键盘快捷键说明" };
+        var helpItem = new MenuFlyoutItem { Text = "手势与快捷键" };
         helpItem.Click += (_, _) => _ = ShowShortcutsDialogAsync();
         menu.Items.Add(helpItem);
 
@@ -6061,7 +6185,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private async Task ShowShortcutsDialogAsync()
     {
         if (XamlRoot == null) return;
-        const string body =
+        var settings = CoreSvc.Settings;
+        var body = $"画面滚动音量    每格 {settings.VolumeWheelStep}%{(settings.ReverseVolumeWheel ? "（反向）" : "")}\n" +
+            "网页布局的大画面滚动时会浏览评论。\n" +
+            $"双指横滑进度    {(settings.PlayerTouchpadWebStyle ? "已关闭" : "已开启")}\n" +
+            $"鼠标长按加速    {((settings.HoldToSpeed ?? !settings.PlayerTouchpadWebStyle) ? "已开启" : "已关闭")}\n" +
+            "以上操作可在「设置 → 播放」中调整。\n\n" +
             "Space / Enter / K   播放 / 暂停\n" +
             "ESC                 退出画廊 → 评论详情 → 全屏 → 铺满 → 返回/关窗\n" +
             "← / →               快退 / 快进 5 秒（长按 → 临时 2.0x 快进）\n" +
@@ -6079,7 +6208,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var dlg = new ContentDialog
         {
             Title = "播放器快捷键与手势说明",
-            Content = new TextBlock { Text = body, FontFamily = new FontFamily("Consolas, Segoe UI"), FontSize = 12.5, LineHeight = 20, IsTextSelectionEnabled = true },
+            Content = new ScrollViewer { MaxHeight = Math.Max(140, XamlRoot.Size.Height - 220),
+                Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 21, IsTextSelectionEnabled = true } },
             CloseButtonText = "知道了",
             XamlRoot = XamlRoot
         };
@@ -6136,7 +6266,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return;
         }
 
-        // 3. 标准累加 ±120 格调音量 ±5%（杜绝触控板小包导致音量乱跳！）
+        // 3. 累加 ±120 为一格，按当前步长调音量（杜绝触控板小包导致音量乱跳！）
         if (Math.Sign(delta) != Math.Sign(_wheelAccum)) _wheelAccum = 0;
         _wheelAccum += delta;
         var notches = _wheelAccum / 120;
@@ -6144,7 +6274,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             _wheelAccum -= notches * 120;
             var curVol = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
-            var v = Math.Clamp(curVol + notches * 5, 0, 100);
+            var v = Math.Clamp(curVol + notches * CoreSvc.Settings.VolumeWheelStep * (CoreSvc.Settings.ReverseVolumeWheel ? -1 : 1), 0, 100);
             _engine?.SetVolume(v);
             CoreSvc.Settings.PlayerVolume = v;
             CoreSvc.Settings.Save();
@@ -6197,10 +6327,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (WinUiHorizontalSwipe.TryScrollOpenPopupHorizontal(window, delta, screenPoint))
             return true;
 
-        // 1. 网页停靠时视频叠在右侧栏上方，先测视频区域再测右侧栏；B 站网页端触控板模式下禁用视频区横滑拖进度
-        if (!CoreSvc.Settings.PlayerTouchpadWebStyle &&
-            (_legacyHWheelRegion == 1 || (_legacyHWheelRegion == 0 && WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, VideoStage, screenPoint))))
+        // 1. 网页停靠时视频叠在右侧栏上方，先测视频区域再测右侧栏；仅在用户启用时处理视频区横滑
+        if (_legacyHWheelRegion == 1 || WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, VideoStage, screenPoint))
         {
+            if (CoreSvc.Settings.PlayerTouchpadWebStyle)
+            {
+                if (_legacyHWheelRegion == 1) FinishLegacyHorizontalWheel(commit: false);
+                return true;
+            }
             if (_legacyHWheelRegion == 0)
             {
                 _legacyHWheelRegion = 1;
@@ -6223,7 +6357,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return true;
 
         // 3. 右侧面板（并排：简介↔评论；网页/竖屏：简介↔推荐）优先直通横滑翻页器，不再把侧滚轮劫持成左栏上下竖滑
-        if (SidePanelHost.Visibility == Visibility.Visible && _sideSwipe != null)
+        if (SidePanelHost.Visibility == Visibility.Visible && _sideSwipe != null &&
+            WinUiPrecisionTouchpadInput.ContainsViewportPoint(window, SidePanelHost, screenPoint))
         {
             return _sideSwipe.HandleExternalHorizontalWheel(delta);
         }
@@ -6276,7 +6411,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (commit && Math.Abs(_ptpVideoProgress) > 0.0001 && SeekSlider.Maximum > 1)
         {
             var sec = _ptpVideoTargetMs / 1000.0;
-            _engine?.Seek(TimeSpan.FromSeconds(sec));
+            SeekByUser(TimeSpan.FromSeconds(sec));
             _engine?.Danmaku.ResetClock(sec);
         }
     }
@@ -6383,7 +6518,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case VirtualKey.Right:
                 if (shift)
                 {
-                    _engine?.SeekRelative(30);
+                    SeekRelativeByUser(30);
                     ShowHud("快进 +30s", "\uEB9D");
                     e.Handled = true;
                     return true;
@@ -6413,7 +6548,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
             case VirtualKey.Left:
                 var step = shift ? -30 : -5;
-                _engine?.SeekRelative(step);
+                SeekRelativeByUser(step);
                 ShowHud($"快退 {step}s", "\uEB9E");
                 e.Handled = true;
                 return true;
@@ -6481,7 +6616,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 if (_engine != null)
                 {
                     var nextLoop = !_engine.IsLooping;
-                    _engine.SetLoopFile(nextLoop);
+                    ApplyEndMode(nextLoop ? 1 : _autoPlayNext ? 0 : 2);
                     ShowHud(nextLoop ? "已开启单集循环" : "已关闭单集循环", "\uE8EE");
                 }
                 e.Handled = true;
@@ -6533,7 +6668,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 {
                     var pct = (int)e.Key - (int)VirtualKey.Number0;
                     var sec = SeekSlider.Maximum * (pct / 10.0);
-                    _engine.Seek(TimeSpan.FromSeconds(sec));
+                    SeekByUser(TimeSpan.FromSeconds(sec));
                     _engine.Danmaku.ResetClock(sec);
                     ShowHud($"跳转至 {pct * 10}%", "\uEB9D");
                 }
@@ -6567,7 +6702,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
         else
         {
-            _engine?.SeekRelative(5);
+            SeekRelativeByUser(5);
             ShowHud("快进 +5s", "\uEB9D");
         }
         e.Handled = true;
@@ -6667,11 +6802,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         ReportCurrentHistory(force: true);
-        HistorySyncService.Instance.Reset();
-        CloseCommentPicture();
-        CloseCommentDetail(restoreScroll: false);
-        SetComposerOpen(false);
-        ClearReplyTarget();
+        _readyForResume = false;
+        _history.Reset();
+        ResetCommentsForVideo();
         StopWebMorphClock();
         StopSeamlessMorph(restoreUi: false);
         _uiTimer?.Stop();
@@ -6710,9 +6843,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _detectedVideoHeight = 0;
         _videoSizeFromMetadata = false;
         _preboundDetailBvid = "";
-        _commentsLoaded = false;
-        _commentCursor = null;
-        _commentRpids.Clear();
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
         _activeSubtitleKey = "";
@@ -6763,6 +6893,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         FillWindowGlyph.Text = "\uE9A6";
         LoadingPosterImg.Source = null;
         LoadingPosterImg.Visibility = Visibility.Collapsed;
+        _returnAnchor = null;
         _currentCoverImage = null;
         _currentCoverUrl = null;
         GestureHud.Visibility = Visibility.Collapsed;
@@ -6805,7 +6936,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         WinUiThemeManager.SkinChanged -= RefreshSkinSurfaces;
         WinUiThemeManager.ThemeChanged -= RefreshSkinSurfaces;
         ReportCurrentHistory(force: true);
-        HistorySyncService.Instance.Reset();
+        _readyForResume = false;
+        _history.Reset();
         UserStateBus.Instance.Unsubscribe(this);
         _uiTimer?.Stop();
         _historyTimer?.Stop();

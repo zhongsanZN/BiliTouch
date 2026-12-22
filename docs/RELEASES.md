@@ -2,10 +2,11 @@
 
 [下载最新发行版](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [查看全部发行版](https://github.com/zhongsanZN/BiliTouch/releases)。
 
-下载附件保留 x64 与 ARM64 两份 setup.exe；源码见各版本 Git 标签和 GitHub 自动提供的源码下载。便携包与构建验证文件留在本机归档。
+0.5.1 起提供 Windows 安装包和 Linux（实验性）压缩包，均有 x64 和 ARM64 两种架构。源码可从对应版本标签下载。
 
 | 版本 | 归档状态 |
 | --- | --- |
+| 0.5.1 | 六步聚焦引导、消息定位、搜索入岛、分 P 续播、弹幕与托盘优化，新增 Linux（实验性）。[说明](release-notes/v0.5.1.md) · [Linux 打包](Linux-打包.md) |
 | 0.5.0-fix3 | 深度修复 Windows 10 / LTSC 2021 封面图仍不显示及超级岛控制图标显示方块的问题：补齐超级岛 `Segoe MDL2 Assets` 字体回退、Win10 默认禁用 WebP 并移除触发 Win10 回归的 `DecodePixelType.Logical`、增加内存流与 `WriteableBitmap` 三级解码兜底、代理异常直连兜底及封面图床网络诊断。[更新说明](release-notes/v0.5.0-fix3.md) |
 | 0.5.0-fix2 | 修复 Windows 10 LTSC 2021 等无 WebP 图像扩展系统无法加载视频封面/图片、老式非精密触控板滚动灵敏度过高且灵敏度滑块未生效，以及点右上角关闭键绕过最小化到托盘等问题。[更新说明](release-notes/v0.5.0-fix2.md) |
 | 0.5.0-fix1 | 修复更新后重复显示旧架构迁移提示、触屏点开胶囊后立即收起，以及触控板下拉收岛停顿等问题。[更新说明](release-notes/v0.5.0-fix1.md) |

@@ -62,6 +62,13 @@ public sealed partial class CommentItemControl : UserControl
 
     private bool _expandedAll;
 
+    internal void HighlightNotice()
+    {
+        RootBorder.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["BiliAccentSoftFillBrush"];
+        RootBorder.CornerRadius = new CornerRadius(10);
+        RootBorder.Padding = new Thickness(8,10,8,10);
+    }
+
     public CommentItemControl()
     {
         InitializeComponent();

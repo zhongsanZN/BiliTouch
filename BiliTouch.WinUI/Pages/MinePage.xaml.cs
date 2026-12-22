@@ -82,16 +82,15 @@ public sealed partial class MinePage : Page
         InitializeComponent();
         void Dock(FrameworkElement tab, int index, string title)
         {
-            IslandMotion.Attach(tab, () =>
+            IslandTask? CreateTask()
             {
                 var folder = index == 2 ? _selectedFolderId : 0;
-                if (index == 2 && folder <= 0) return null;
                 var offset = index == _activeTab ? GetActiveScrollViewer()?.VerticalOffset : null;
                 var name = folder > 0 ? _favFolders.Find(f=>f.Id==folder)?.Title ?? title : title;
                 return new IslandTask($"mine:{index}:{folder}",name)
                 {
                     Page = index switch { 1=>IslandPage.History,2=>IslandPage.Favorite,3=>IslandPage.Later,_=>IslandPage.Cache },
-                    Special = index, Folder = folder, Navigate = () =>
+                    Special = index == 2 && folder <= 0 ? 0 : index, Folder = folder, Navigate = () =>
                     {
                         if (WinUiSeamlessTransition.MainWindow is MainWindow m) m.SelectNav(2);
                         SelectTab(index);
@@ -107,7 +106,33 @@ public sealed partial class MinePage : Page
                         }
                     }
                 };
-            });
+            }
+            IslandMotion.Attach(tab, CreateTask);
+            tab.RightTapped += (_, e) =>
+            {
+                if (e.Handled || App.MainWindow is not MainWindow owner) return;
+                e.Handled = true;
+                var menu = new MenuFlyout();
+                if (index is 2 or 3)
+                {
+                    int bit = index == 2 ? 1 : 2;
+                    var pin = new MenuFlyoutItem { Text = (CoreSvc.Settings.LibraryPins & bit) == 0 ? "固定到侧栏" : "从侧栏移除" };
+                    pin.Click += (_, _) => owner.SetLibraryPin(bit, (CoreSvc.Settings.LibraryPins & bit) == 0);
+                    menu.Items.Add(pin);
+                }
+                var add = new MenuFlyoutItem { Text = "加入超级岛" };
+                add.Click += (_, _) =>
+                {
+                    var task = CreateTask();
+                    if (task == null) { owner.ShowToast("请先打开一个收藏夹"); return; }
+                    if (!owner.NeedsIslandReplacement(task)) return;
+                    var picker = new Flyout();
+                    picker.Content = VideoCardContextMenuHelper.SlotPicker(owner, task, picker.Hide);
+                    picker.ShowAt(tab);
+                };
+                menu.Items.Add(add);
+                menu.ShowAt(tab);
+            };
         }
         Dock(TabHistory,1,"历史");
         Dock(TabFav,2,"收藏");
@@ -150,6 +175,21 @@ public sealed partial class MinePage : Page
         });
         CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() =>
         {
+            ++_accountGeneration;
+            ++_historyGen;
+            ++_favGen;
+            ++_folderGeneration;
+            ++_laterGeneration;
+            _overviewLoading = false;
+            ShowLoggedOutOverview();
+            _selectedFolderId = 0;
+            _favFolders.Clear();
+            _allHistory.Clear();
+            FavFolderChips.Children.Clear();
+            HistoryWall.Clear();
+            FavWall.Clear();
+            LaterWall.Clear();
+            LaterCountText.Text = "";
             Array.Clear(_tabLoaded);
             _ = RefreshActiveTabAsync();
         });
@@ -207,6 +247,11 @@ public sealed partial class MinePage : Page
             sc.ChangeView(null, 0, null, disableAnimation: false);
         else
             _ = RefreshActiveTabAsync();
+    }
+
+    private void OnLibraryLink(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && int.TryParse(button.Tag?.ToString(), out var tab)) SelectTab(tab);
     }
 
     public void SelectTab(int idx)
@@ -283,6 +328,7 @@ public sealed partial class MinePage : Page
             return;
         }
 
+        int account = _accountGeneration;
         _overviewLoading = true;
         OverviewLoggedOut.Visibility = Visibility.Collapsed;
         OverviewScroll.Visibility = Visibility.Visible;
@@ -294,6 +340,7 @@ public sealed partial class MinePage : Page
         try
         {
             var (ok, err, user) = await CoreSvc.Api.GetUserStateAsync();
+            if (account != _accountGeneration) return;
             if (!ok || user is not { IsLogin: true })
             {
                 ShowLoggedOutOverview();
@@ -320,6 +367,7 @@ public sealed partial class MinePage : Page
             var videoTask = CoreSvc.Api.GetSpaceVideosAsync(user.Mid, 1, 30);
             var (infoOk, _, info) = await infoTask;
             var (videoOk, videoErr, videos) = await videoTask;
+            if (account != _accountGeneration) return;
 
             if (infoOk && info != null)
             {
@@ -353,14 +401,18 @@ public sealed partial class MinePage : Page
         }
         catch (Exception ex)
         {
+            if (account != _accountGeneration) return;
             OverviewErrorText.Text = ex.Message;
             OverviewErrorText.Visibility = Visibility.Visible;
         }
         finally
         {
-            _overviewLoading = false;
-            OverviewLoadingRing.IsActive = false;
-            OverviewLoadingRing.Visibility = Visibility.Collapsed;
+            if (account == _accountGeneration)
+            {
+                _overviewLoading = false;
+                OverviewLoadingRing.IsActive = false;
+                OverviewLoadingRing.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
@@ -415,12 +467,14 @@ public sealed partial class MinePage : Page
     private async Task LoadMoreMyVideosAsync()
     {
         if (_overviewLoading || !_myVideosHasMore || _myMid <= 0) return;
+        int account = _accountGeneration;
         _overviewLoading = true;
         OverviewLoadingRing.IsActive = true;
         OverviewLoadingRing.Visibility = Visibility.Visible;
         try
         {
             var (ok, err, items) = await CoreSvc.Api.GetSpaceVideosAsync(_myMid, _myVideosPage + 1, 30);
+            if (account != _accountGeneration) return;
             if (!ok || items == null)
             {
                 OverviewErrorText.Text = err ?? "加载投稿失败";
@@ -435,9 +489,12 @@ public sealed partial class MinePage : Page
         }
         finally
         {
-            _overviewLoading = false;
-            OverviewLoadingRing.IsActive = false;
-            OverviewLoadingRing.Visibility = Visibility.Collapsed;
+            if (account == _accountGeneration)
+            {
+                _overviewLoading = false;
+                OverviewLoadingRing.IsActive = false;
+                OverviewLoadingRing.Visibility = Visibility.Collapsed;
+            }
         }
     }
 
@@ -515,6 +572,7 @@ public sealed partial class MinePage : Page
     private int _historyGen;
     private bool _favHasMore = true;
     private int _favGen;
+    private int _accountGeneration, _folderGeneration, _laterGeneration;
 
     private async Task LoadHistoryAsync(bool reset)
     {
@@ -588,8 +646,10 @@ public sealed partial class MinePage : Page
     private async Task LoadFavFoldersAsync()
     {
         if (!CoreSvc.Session.HasLogin) { FavWall.ShowEmpty("登录后可查看我的收藏夹"); return; }
+        int generation = ++_folderGeneration;
         FavWall.ShowLoading("正在加载收藏夹…");
         var (ok, err, folders) = await CoreSvc.Api.GetFavFoldersFullAsync();
+        if (generation != _folderGeneration) return;
         if (!ok || folders == null || folders.Count == 0)
         {
             FavWall.ShowEmpty(err ?? "暂无收藏夹", showRetry: true);
@@ -717,7 +777,7 @@ public sealed partial class MinePage : Page
             var name = titleBox.Text.Trim();
             if (string.IsNullOrEmpty(name) || name == folder.Title) return;
 
-            var res = await CoreSvc.Api.EditFavFolderAsync(folder.Id, name);
+            var res = await CoreSvc.Api.RenameFavFolderAsync(folder.Id, name, folder.Title);
             if (res.ok)
             {
                 AppShell.ShowToast($"已重命名为「{name}」");
@@ -768,7 +828,7 @@ public sealed partial class MinePage : Page
         if (!reset && !_favHasMore) return;
         var folderId = _selectedFolderId;
         var myGen = reset ? ++_favGen : _favGen;
-        if (reset) { _favPage = 1; _favHasMore = true; FavWall.ShowLoading("正在加载收藏视频…"); }
+        if (reset) { FavWall.Clear(); _favPage = 1; _favHasMore = true; FavWall.ShowLoading("正在加载收藏视频…"); }
         else FavWall.SetLoadingMore(true);
 
         var (ok, err, items, hasMore) = await CoreSvc.Api.GetFavResourcesAsync(folderId, _favPage, 20);
@@ -801,11 +861,13 @@ public sealed partial class MinePage : Page
     private async Task LoadLaterAsync()
     {
         if (!CoreSvc.Session.HasLogin) { LaterWall.ShowEmpty("登录后可查看稍后再看"); return; }
+        int generation = ++_laterGeneration;
         LaterWall.ShowLoading("正在加载稍后再看…");
         var (ok, err, items, count) = await CoreSvc.Api.GetWatchLaterAsync();
+        if (generation != _laterGeneration) return;
         if (!ok || items == null) { LaterWall.ShowEmpty(err ?? "加载失败", showRetry: true); return; }
         LaterCountText.Text = $"共 {count} 条稍后再看";
-        if (items.Count == 0) LaterWall.ShowEmpty("稍后再看列表为空");
+        if (items.Count == 0) { LaterWall.Clear(); LaterWall.ShowEmpty("稍后再看列表为空"); }
         else LaterWall.SetItems(items);
     }
 

@@ -1,10 +1,10 @@
 ﻿# BiliTouch v0.4.0+ (WinUI 3 + libmpv D3D11 + Win2D) 双架构发布脚本（x64 + ARM64）
 #
 # 默认同时构建 Windows x64（Intel/AMD）与 Windows ARM64（ARM 版 Surface 等设备）：
-#   1) 便携版(zip): 自包含 .NET 10 + Windows App SDK + 对应架构 libmpv —— 零依赖解压即用：
+#   1) 便携版(zip): 自包含 .NET 10 + Windows App SDK + 对应架构 libmpv（系统需有 VC++ 运行库）
 #      · Publish\BiliTouch-<ver>-portable.zip         (x64)
 #      · Publish\BiliTouch-<ver>-portable-arm64.zip   (ARM64)
-#   2) 安装器(setup.exe): 框架依赖 .NET 10 + 自包含 Windows App SDK + 对应架构 libmpv
+#   2) 安装器(setup.exe): 自包含 .NET 10 + Windows App SDK + 对应架构 libmpv
 #      配 Publish\installer-v04.iss 打 Inno 安装包（保留相同 AppId，支持 v0.3.x 无缝直升与回退）：
 #      · Publish\BiliTouch-<ver>-setup.exe            (x64)
 #      · Publish\BiliTouch-<ver>-setup-arm64.exe      (ARM64)
@@ -103,22 +103,30 @@ foreach ($currentArch in $targetArchs) {
         if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
     }
 
-    if (-not $SkipPortable) {
-        Write-Host "== 1/5 [$rid] 便携版(自包含 .NET 10 + WinAppSDK + libmpv) =="
-        dotnet publish $CsprojPath -c $Configuration -p:Platform=$platformProp -p:Optimize=true -p:Version=$Version `
-            -r $rid --self-contained true -p:PublishSingleFile=false -o $PortableDir
-        if ($LASTEXITCODE -ne 0) { throw "[$rid] 便携版发布失败" }
-        Trim-UnusedLocales $PortableDir
+    Write-Host "== 1/5 [$rid] 准备离线安装所需的 Microsoft VC++ 运行库 =="
+    $vcDir = Join-Path $Out "redist"
+    New-Item -Path $vcDir -ItemType Directory -Force | Out-Null
+    $vcFile = Join-Path $vcDir "vc_redist.$currentArch.exe"
+    if (!(Test-Path -LiteralPath $vcFile)) {
+        $vcUrl = "https://aka.ms/vs/17/release/vc_redist.$currentArch.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri $vcUrl -OutFile $vcFile -TimeoutSec 120
+    }
+    $sig = Get-AuthenticodeSignature -LiteralPath $vcFile
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+        throw "VC++ 运行库的 Microsoft 签名未通过验证，请检查 $vcFile"
     }
 
-    Write-Host "== 2/5 [$rid] 安装器载荷(框架依赖 .NET 10 + 自包含 WinAppSDK + libmpv) =="
+    Write-Host "== 2/5 [$rid] 生成安装器与便携版共用的自包含文件 =="
     dotnet publish $CsprojPath -c $Configuration -p:Platform=$platformProp -p:Optimize=true -p:Version=$Version `
-        -r $rid --self-contained false -p:PublishSingleFile=false -o $InstallerDir
+        -r $rid --self-contained true -p:PublishSingleFile=false -o $InstallerDir
     if ($LASTEXITCODE -ne 0) { throw "[$rid] 安装器载荷发布失败" }
     Trim-UnusedLocales $InstallerDir
+    if (!$SkipPortable -and $KeepStaging) {
+        Copy-Item -LiteralPath $InstallerDir -Destination $PortableDir -Recurse
+    }
 
-    Write-Host "== 3/5 [$rid] 校验 libmpv 原生库、WinAppSDK 自包含载荷与 PE 架构头 =="
-    $payloadsToCheck = if ($SkipPortable) { @($InstallerDir) } else { @($PortableDir, $InstallerDir) }
+    Write-Host "== 3/5 [$rid] 校验 libmpv、.NET、WinAppSDK 与 PE 架构头 =="
+    $payloadsToCheck = @($InstallerDir)
     foreach ($payload in $payloadsToCheck) {
         $mpvPath = Join-Path $payload "libmpv\$rid\libmpv-2.dll"
         if (!(Test-Path -LiteralPath $mpvPath)) {
@@ -142,7 +150,7 @@ foreach ($currentArch in $targetArchs) {
                 throw "发布包缺少必需资源文件: $payload / $requiredAsset"
             }
         }
-        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), $mpvPath, $winuiDll)) {
+        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), (Join-Path $payload 'hostfxr.dll'), (Join-Path $payload 'coreclr.dll'), $mpvPath, $winuiDll)) {
             $machine = Get-PeMachine $bin
             if ($machine -ne $expectedMachine) {
                 throw ("PE 架构不匹配: $bin 期望 0x{0:X4}，实际 0x{1:X4}" -f $expectedMachine, $machine)
@@ -159,7 +167,7 @@ foreach ($currentArch in $targetArchs) {
     $zip = Join-Path $Out $zipName
     if (-not $SkipPortable) {
         if (Test-Path $zip) { Remove-Item $zip }
-        Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $zip
+        Compress-Archive -Path (Join-Path $InstallerDir "*") -DestinationPath $zip
     }
 
     $setupStage = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('BiliTouch-build\' + [Guid]::NewGuid().ToString('N'))

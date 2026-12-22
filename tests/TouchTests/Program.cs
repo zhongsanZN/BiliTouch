@@ -54,6 +54,7 @@ internal static class Program
             else if(args.Contains("--v041-fixes")) V041StabilizationTests.Run(Check);
             else if(args.Contains("--v043-fixes")) V043AuditFixesTests.Run(Check);
             else if(args.Contains("--v045-fixes")) V045FeedbackFixesTests.Run(Check);
+            else if(args.Contains("--v051-fixes")) V051FeedbackTests.Run(Check);
             else if(args.Contains("--v050-fixes")) V050FeedbackFixesTests.Run(Check);
             else if(args.Contains("--decoder-settings")) VideoDecodeTests.Settings(Check);
             else if(args.Contains("--decoder-hardware")) VideoDecodeTests.Hardware(Check, args);
@@ -207,6 +208,7 @@ internal static class Program
         V043AuditFixesTests.Run(Check);
         V045FeedbackFixesTests.Run(Check);
         V050FeedbackFixesTests.Run(Check);
+        V051FeedbackTests.Run(Check);
     }
 
     private static void Check(bool condition, string description)

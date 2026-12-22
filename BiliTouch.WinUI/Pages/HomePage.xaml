@@ -124,7 +124,19 @@
             <controls:VideoWallControl x:Name="RecommendWall" ShowBackToTop="False" />
             <controls:VideoWallControl x:Name="PopularWall" ShowBackToTop="False" Visibility="Collapsed" />
             <controls:VideoWallControl x:Name="RankingWall" ShowBackToTop="False" Visibility="Collapsed" />
-            <controls:VideoWallControl x:Name="LiveWall" ShowBackToTop="False" Visibility="Collapsed" />
+            <Grid x:Name="LivePage" Visibility="Collapsed">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid x:Name="OnAirRow" Visibility="Collapsed" Margin="24,6,16,6" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="关注在播" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <ScrollViewer Grid.Column="1" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled"
+                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                  IsHorizontalScrollChainingEnabled="False">
+                        <StackPanel x:Name="OnAirItems" Orientation="Horizontal" Spacing="8"/>
+                    </ScrollViewer>
+                </Grid>
+                <controls:VideoWallControl x:Name="LiveWall" Grid.Row="1" ShowBackToTop="False"/>
+            </Grid>
 
             <!-- ===== 追番（1:1 复刻两段式 3:4 竖版海报墙：我的追番 + 番剧推荐[含国创]） ===== -->
             <ScrollViewer x:Name="BangumiScroll"

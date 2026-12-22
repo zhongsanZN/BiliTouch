@@ -54,6 +54,9 @@ public sealed partial class SettingsPage : Page
     public SettingsPage()
     {
         InitializeComponent();
+        SyncPins();
+        if (!OperatingSystem.IsWindows())
+            RollbackArea.Visibility = AutoUpdateRow.Visibility = Visibility.Collapsed;
         _syncingTabs = true;
         TabGeneral.IsChecked = true;
         _syncingTabs = false;
@@ -272,6 +275,10 @@ public sealed partial class SettingsPage : Page
         TouchpadSensSlider.Header = $"触控板 / 滚轮滚动灵敏度 ({(int)TouchpadSensSlider.Value}%)";
         TouchpadEnhancedBtn.IsChecked = !s.PlayerTouchpadWebStyle;
         TouchpadWebBtn.IsChecked = s.PlayerTouchpadWebStyle;
+        HoldSpeedCheck.IsChecked = s.HoldToSpeed ?? !s.PlayerTouchpadWebStyle;
+        ReverseWheelCheck.IsChecked = s.ReverseVolumeWheel;
+        VolumeStepBox.SelectedIndex = s.VolumeWheelStep switch { 1=>0, 2=>1, _=>2 };
+        ResumeBox.SelectedIndex = s.ResumeMode;
         MouseClickPauseBtn.IsChecked = !s.PlayerMouseClickTogglesControls;
         MouseClickControlsBtn.IsChecked = s.PlayerMouseClickTogglesControls;
         SelectByTag(UiAdapterBox, s.UiAdapterId);
@@ -378,7 +385,7 @@ public sealed partial class SettingsPage : Page
         DataDirText.Text = AppPaths.DataDir;
         AutoUpdateToggle.IsOn = s.AutoCheckUpdate;
         PreferUpdateMirrorToggle.IsOn = s.PreferUpdateMirror;
-        AppVersionSubtitleText.Text = $"{App.VersionText} · WinUI 3 原生版";
+        AppVersionSubtitleText.Text = OperatingSystem.IsWindows() ? $"{App.VersionText} · WinUI 3 原生版" : $"{App.VersionText} · Linux 实验版";
         RuntimeInfoText.Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture} · Windows App SDK 自包含 · libmpv D3D11 + Win2D";
 
         _loading = false;
@@ -579,6 +586,38 @@ public sealed partial class SettingsPage : Page
         PaneGeneral.UpdateLayout();
         PaneGeneral.ChangeView(null, offsetY, null, disableAnimation: true);
     }
+
+    internal FrameworkElement GuideViewport => PanesHost;
+    internal bool GuidePaging => _swipe?.IsPaging == true;
+    internal (int Tab, double General, double Playback) GuidePosition =>
+        (_activeTab, PaneGeneral.VerticalOffset, PanePlayback.VerticalOffset);
+
+    internal void RestoreGuidePosition((int Tab, double General, double Playback) saved)
+    {
+        PaneGeneral.ChangeView(null, saved.General, null, true);
+        PanePlayback.ChangeView(null, saved.Playback, null, true);
+        SelectTab(saved.Tab);
+    }
+
+    internal (FrameworkElement Target, ScrollViewer Pane) GuideTarget(int step)
+    {
+        var tab = step < 3 ? 0 : 1;
+        if (_activeTab != tab) SelectTab(tab);
+        FrameworkElement target = step switch
+        {
+            0 => GuideTheme, 1 => GuidePins, 2 => GuideLayout, 3 => GuideGesture, _ => GuideResume
+        };
+        return (target, tab == 0 ? PaneGeneral : PanePlayback);
+    }
+
+    internal void SyncPins()
+    {
+        FavoritePin.IsChecked = (CoreSvc.Settings.LibraryPins & 1) != 0;
+        LaterPin.IsChecked = (CoreSvc.Settings.LibraryPins & 2) != 0;
+    }
+
+    private void OnPinClick(object sender, RoutedEventArgs args) =>
+        App.MainWindow?.SetLibraryPin(ReferenceEquals(sender, FavoritePin) ? 1 : 2, ((CheckBox)sender).IsChecked == true);
 
     public void SelectTab(int idx)
     {
@@ -847,6 +886,17 @@ public sealed partial class SettingsPage : Page
         var val = (int)TouchpadSensSlider.Value;
         TouchpadSensSlider.Header = $"触控板 / 滚轮滚动灵敏度 ({val}%)";
         CoreSvc.Settings.SetTouchpadFeedSensitivity(val);
+    }
+
+    private void OnPlaybackOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading || VolumeStepBox.SelectedIndex < 0 || ResumeBox.SelectedIndex < 0) return;
+        var settings = CoreSvc.Settings;
+        settings.HoldToSpeed = HoldSpeedCheck.IsChecked == true;
+        settings.ReverseVolumeWheel = ReverseWheelCheck.IsChecked == true;
+        settings.VolumeWheelStep = VolumeStepBox.SelectedIndex switch { 0=>1, 1=>2, _=>5 };
+        settings.ResumeMode = ResumeBox.SelectedIndex;
+        settings.Save();
     }
 
     private void OnTouchpadPlayerStyleChecked(object sender, RoutedEventArgs e)
@@ -1390,6 +1440,11 @@ public sealed partial class SettingsPage : Page
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            await global::Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/zhongsanZN/BiliTouch/releases"));
+            return;
+        }
         BtnCheckUpdate.IsEnabled = false;
         UpdateStatusText.Text = "正在向 GitHub Releases 查询最新版本…";
         try
@@ -1471,6 +1526,7 @@ public sealed partial class SettingsPage : Page
             BackupSummaryText.Text = "当前暂无本地配置快照；点击「立即备份当前配置」即可保存设置、账号会话与屏蔽规则。";
         }
 
+        RollbackRestoreBackupCheck.Visibility = pre040 == null ? Visibility.Collapsed : Visibility.Visible;
         RollbackRestoreBackupCheck.IsEnabled = pre040 != null;
         if (pre040 != null)
         {
@@ -1481,7 +1537,7 @@ public sealed partial class SettingsPage : Page
         else
         {
             RollbackRestoreBackupCheck.IsChecked = false;
-            RollbackRestoreBackupCheck.Content = "回退安装前自动还原升级前备份（未检测到 pre-0.4.0 自动快照）";
+            RollbackRestoreBackupCheck.Content = "回退安装前自动还原升级前备份（暂无旧版快照）";
         }
     }
 
@@ -1537,12 +1593,12 @@ public sealed partial class SettingsPage : Page
         LinkLauncher.OpenInExplorer(MigrationBackupService.BackupsRootDir);
     }
 
-    private async void OnPreviewMigrationGuideClick(object sender, RoutedEventArgs e)
+    private async void OnOpenGuideClick(object sender, RoutedEventArgs e)
     {
         try
         {
             if (App.MainWindow != null)
-                await App.MainWindow.ShowV040MigrationPromptAsync(manualPreview: true);
+                await App.MainWindow.ShowGuideAsync();
         }
         catch (Exception ex) { CoreHost.ReportError(ex); }
     }
@@ -1555,6 +1611,7 @@ public sealed partial class SettingsPage : Page
 
     private async Task LoadRollbackReleasesAsync(bool forceRefresh)
     {
+        if (!OperatingSystem.IsWindows()) return;
         if (_rollbackBusy || (_rollbackListLoaded && !forceRefresh)) return;
         BtnLoadRollbackList.IsEnabled = false;
         BtnRollbackInstall.IsEnabled = false;

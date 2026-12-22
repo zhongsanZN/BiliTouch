@@ -58,6 +58,12 @@ public class SettingsStore
     public string AudioOutputDevice { get; set; } = "auto";
 
     // ---- 触控板 / 鼠标播放交互偏好 ----
+    public int LibraryPins { get; set; }
+    public bool? HoldToSpeed { get; set; }
+    public bool ReverseVolumeWheel { get; set; }
+    public int VolumeWheelStep { get; set; } = 5;
+    public int ResumeMode { get; set; }
+    public int PlayEndMode { get; set; }
     public bool PlayerTouchpadWebStyle { get; set; }
     public bool PlayerMouseClickTogglesControls { get; set; }
 
@@ -825,6 +831,12 @@ public class SettingsStore
         AudioOutputMode=NormalizeAudioOutputMode(s.AudioOutputMode);
         AudioOutputDevice=string.IsNullOrWhiteSpace(s.AudioOutputDevice) ? "auto" : s.AudioOutputDevice.Trim();
         PlayerTouchpadWebStyle=s.PlayerTouchpadWebStyle;
+        LibraryPins=s.LibraryPins & 3;
+        HoldToSpeed=s.HoldToSpeed ?? !s.PlayerTouchpadWebStyle;
+        ReverseVolumeWheel=s.ReverseVolumeWheel;
+        VolumeWheelStep=s.VolumeWheelStep is 1 or 2 or 5 ? s.VolumeWheelStep : 5;
+        ResumeMode=s.ResumeMode is 1 or 2 ? s.ResumeMode : 0;
+        PlayEndMode=s.PlayEndMode is 1 or 2 ? s.PlayEndMode : 0;
         PlayerMouseClickTogglesControls=s.PlayerMouseClickTogglesControls;
         FeedWheelScalePercent=Math.Clamp(s.FeedWheelScalePercent>0?s.FeedWheelScalePercent:(s.TouchpadFeedSensitivity>0?s.TouchpadFeedSensitivity:100),25,175);
         TouchpadFeedSensitivity = Math.Clamp(s.TouchpadFeedSensitivity<=0?100:s.TouchpadFeedSensitivity,TouchpadSensitivityMin,TouchpadSensitivityMax);
@@ -1112,6 +1124,8 @@ public class SettingsStore
         HdrOutputMode=HdrOutputMode,HdrToneMappingAlgorithm=HdrToneMappingAlgorithm,HdrComputePeak=HdrComputePeak,
         HdrTargetPeakNits=HdrTargetPeakNits,IccProfileMode=IccProfileMode,IccProfilePath=IccProfilePath,
         AudioOutputMode=AudioOutputMode,AudioOutputDevice=AudioOutputDevice,
+        LibraryPins=LibraryPins, HoldToSpeed=HoldToSpeed, ReverseVolumeWheel=ReverseVolumeWheel,
+        VolumeWheelStep=VolumeWheelStep, ResumeMode=ResumeMode, PlayEndMode=PlayEndMode,
         PlayerTouchpadWebStyle=PlayerTouchpadWebStyle,PlayerMouseClickTogglesControls=PlayerMouseClickTogglesControls,
         TouchpadFeedSensitivity = TouchpadFeedSensitivity,
         FeedWheelScalePercent=FeedWheelScalePercent,

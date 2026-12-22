@@ -13,7 +13,7 @@ using static BiliTouch.WinUI.IslandMotion;
 
 namespace BiliTouch.WinUI;
 
-internal enum IslandPage { None, History, Favorite, Later, Cache, Dynamic, Post, Messages, Settings }
+internal enum IslandPage { None, History, Favorite, Later, Cache, Dynamic, Post, Messages, Settings, Search, Mine, Home }
 
 // One renderer for sidebar, title bar, previews and the two moving replicas.
 internal static class PageIsland
@@ -23,6 +23,7 @@ internal static class PageIsland
         IslandPage.History => "历史", IslandPage.Favorite => "收藏",
         IslandPage.Later => "稍后", IslandPage.Cache => "缓存",
         IslandPage.Dynamic or IslandPage.Post => "动态", IslandPage.Messages => "消息",
+        IslandPage.Search => "搜索", IslandPage.Mine => "我的", IslandPage.Home => "首页",
         IslandPage.Settings => "设置", _ => ""
     };
 
@@ -182,6 +183,9 @@ internal static class PageIsland
     // The app pinwheel keeps its native coordinates. Other outlines use a 24 unit box.
     private static string PathFor(IslandPage page) => page switch
     {
+        IslandPage.Search => "M16 16 L22 22 M18 10 A8 8 0 1 1 2 10 A8 8 0 1 1 18 10",
+        IslandPage.Home => "M3 10 L12 2 L21 10 V21 H15 V15 H9 V21 H3 Z",
+        IslandPage.Mine => "M17 7 A5 5 0 1 1 7 7 A5 5 0 1 1 17 7 M3 22 Q3 14 12 14 Q21 14 21 22",
         IslandPage.History when Theme.IsPhantomBlade =>
             "M3 10 A9 9 0 1 1 4 16 M2 6 L3 11 L8 10 M12 5 L12 12 L17 15 M9 3 L12 1 L15 3",
         IslandPage.History => "M3 10 A9 9 0 1 1 4 16 M2.5 5.5 V10.5 H7.5 M12 7 V12 L16 14",

@@ -2451,7 +2451,7 @@ public sealed partial class LiveRoomWindow : Window
         }
         _wheelVolumeAccum -= notches * 120;
 
-        var step = notches * 5;
+        var step = notches * CoreSvc.Settings.VolumeWheelStep * (CoreSvc.Settings.ReverseVolumeWheel ? -1 : 1);
         var v = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) + step, 0, 100);
         _engine?.SetVolume(v);
         if (v > 0 && _engine?.IsMuted == true) _engine.SetMuted(false);

@@ -66,12 +66,29 @@ public sealed partial class MainWindow
         IslandLane.SizeChanged += (_,_) => FitRail();
         NavRail.SizeChanged += (_,_) => FitRail();
         RootGrid.Loaded += (_,_) => FitRail();
+        Attach(NavHome, () => new IslandTask("nav:首页","首页") { Page=IslandPage.Home,Navigate=()=>SelectNav(0) });
+        Attach(NavMine, () => new IslandTask("nav:我的","我的") { Page=IslandPage.Mine,Navigate=()=>SelectNav(2) });
+        Attach(PinFav, () => new IslandTask("mine:2:0","我的收藏") { Page=IslandPage.Favorite,Navigate=()=>OnLibraryShortcut(PinFav,new RoutedEventArgs()) });
+        Attach(PinLater, () => new IslandTask("mine:3:0","稍后再看") { Page=IslandPage.Later,Special=3,Navigate=()=>OnLibraryShortcut(PinLater,new RoutedEventArgs()) });
         AttachPage(NavFollow, "动态", () => SelectNav(1));
         AttachPage(NavSettings, "设置", () => SelectNav(3));
         AttachPage(SidebarMessages, "消息", OpenMessagesPage);
         void AttachPage(FrameworkElement el, string title, Action action) =>
             Attach(el, () => new IslandTask("nav:"+title, title) { Navigate=action, Page=el==NavFollow ?
                     IslandPage.Dynamic : el==NavSettings ? IslandPage.Settings : IslandPage.Messages });
+    }
+    internal IslandTask SearchTask(string? text)
+    {
+        string query = text?.Trim() ?? "";
+        return new IslandTask("search:" + query, query.Length == 0 ? "搜索" : "搜索 · " + query)
+        {
+            Page = IslandPage.Search,
+            Navigate = () =>
+            {
+                if (query.Length > 0) OpenSearchPage(query);
+                else { SelectNav(0); _homePage.FocusIslandSearch(); }
+            }
+        };
     }
     private int _themeRevision;
     private sealed record TileState(int Revision, bool Locked, bool Playing, bool Muted, bool Live);
@@ -631,8 +648,13 @@ public sealed partial class MainWindow
             p.RightSlot.Children.Clear();
             afterHide?.Invoke();
         }
-        if (animate && WinUiSeamlessTransition.Capture(target,item.Key,item.Cover,cornerRadius:target.Height/2,sourceWindow:this) != null
-            && p.TriggerReturnMorphToMainWindow(Hide)) return true;
+        if (animate && WinUiSeamlessTransition.Capture(target,item.Key,item.Cover,cornerRadius:target.Height/2,
+            sourceWindow:this,remember:false) is { } destination &&
+            p.TriggerReturnMorphToMainWindow(Hide, () => { target.Opacity=1; StopCarry(); }, destination))
+        {
+            target.Opacity=0;
+            return true;
+        }
         Hide();
         Spring(target,1,.74f);
         return true;
@@ -679,6 +701,11 @@ public sealed partial class MainWindow
         _cancel?.Invoke();
         _cancel = cancel;
         _drag = task;
+        if (_guideIndex == Tour.Length - 1)
+        {
+            GuideDock.Child = null;
+            GuideDemo.Visibility = Visibility.Collapsed;
+        }
         _from = from;
         _layer = from?.Ghost ?? _ghostLayer;
         _ghost = task.Page==IslandPage.None ? Tile(task.Cover,task.Title,112,60) : TaskTile(task,94,40);
@@ -750,7 +777,10 @@ public sealed partial class MainWindow
         foreach (var b in Targets())
         {
             var pt = _layer.TransformToVisual(b).TransformPoint(pos);
-            if (!new Rect(0,0,b.ActualWidth,b.ActualHeight).Contains(pt)) continue;
+            // The centre pill sits in a 44-DIP title bar. Extend its target vertically to
+            // the window edge without widening it into either adjacent task.
+            var edge = _from != null && b.Tag is not IslandTask ? 8d : 0d;
+            if (!new Rect(0,-edge,b.ActualWidth,b.ActualHeight + 2*edge).Contains(pt)) continue;
             next = b;
             if (b.Tag is IslandTask t)
                 _special = IslandPolicy.UseAction(_drag.Video!=null,t.Special,pt.X,b.ActualWidth);
@@ -774,7 +804,7 @@ public sealed partial class MainWindow
             tile.BorderBrush=Ink(show ? "BiliAccentBrush" : "BiliDividerBrush");
             return;
         }
-        if (tile.Child is not Grid face || face.Children.LastOrDefault() is not Grid halves || halves.Children.Count!=2) return;
+        if (tile.Child is not Grid face || face.Children.LastOrDefault() is not Grid { Tag: "split" } halves || halves.Children.Count!=2) return;
         foreach (var child in face.Children) if (child!=halves) child.Opacity = show ? 0 : 1;
         halves.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         halves.Children[0].Opacity = left ? 1 : .65;
@@ -794,7 +824,7 @@ public sealed partial class MainWindow
         {
             if (from != null)
             {
-                Park(from,replace:target);
+                if (!Park(from,replace:target)) ShowToast("暂时无法收进超级岛，请稍后重试");
                 return;
             }
             PlaceIslandTask(incoming,target,position);
@@ -849,7 +879,13 @@ public sealed partial class MainWindow
             target.Window?.ForceCloseImmediately();
         }
         RenderIslands();
-        if (index<IslandRail.Children.Count) Spring((Border)IslandRail.Children[index],1,.55f);
+        if (index<IslandRail.Children.Count) Spring((Border)IslandRail.Children[index],1,.70f);
+        if (incoming.Page == IslandPage.Search)
+        {
+            _homePage.CloseSearchOverlay();
+            _searchPage?.CloseSearchCard();
+        }
+        OnGuideTaskAdded(incoming);
     }
     internal void EndDrag()
     {
@@ -862,7 +898,7 @@ public sealed partial class MainWindow
         }
         for (int i=IslandRail.Children.Count-1;i>=0;i--)
             if (IslandRail.Children[i] is Border { Tag:"empty-slot" }) IslandRail.Children.RemoveAt(i);
-        _layer?.Children.Clear();
+        if (_ghost != null) _layer?.Children.Remove(_ghost);
         _layer = null;
         _ghost = null;
         _drag = null;
@@ -871,6 +907,7 @@ public sealed partial class MainWindow
         _from?.SetTarget(false);
         _from = null;
         RenderIslands();
+        if (_guideIndex == Tour.Length - 1) PositionGuide();
     }
     private async void SendToPage(IslandTask target, VideoItem video)
     {
@@ -928,6 +965,11 @@ public sealed partial class MainWindow
     }
 
     // Both endpoints are measured in screen pixels first, including per-window DPI and app scale.
+    internal void ReturnIslandTiles(PlayerWindow win)
+    {
+        if (_playerWindow == win && WinUiSeamlessTransition.IsReturnMorphRunning) Carry(win, false);
+    }
+
     private async void Carry(PlayerWindow win, bool entering)
     {
         StopCarry();
@@ -942,6 +984,10 @@ public sealed partial class MainWindow
         _carryLayer=layer;
         try
         {
+            var compositor = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(layer).Compositor;
+            var batch = compositor.CreateScopedBatch(Microsoft.UI.Composition.CompositionBatchTypes.Animation);
+            var landed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            batch.Completed += (_,_) => landed.TrySetResult(true);
             foreach (var side in player.Targets)
             {
                 if (side.Tag is not IslandTask t) continue;
@@ -959,8 +1005,11 @@ public sealed partial class MainWindow
                 var travel = v.Compositor.CreateVector3KeyFrameAnimation();
                 travel.InsertKeyFrame(0,new((float)start.X,(float)start.Y,0));
                 travel.InsertKeyFrame(1,new((float)end.X,(float)end.Y,0),ease);
-                travel.Duration = TimeSpan.FromMilliseconds(entering ? 255 : 235);
+                travel.Duration = TimeSpan.FromSeconds(entering ? .255 : WinUiSeamlessTransition.ReturnSeconds);
                 Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(tile,true);
+                // UIElement.Translation and the hand-off visual's Translation are additive.
+                // Set only the animated property, otherwise both endpoints include the source offset.
+                v.Properties.InsertVector3("Translation",new((float)start.X,(float)start.Y,0));
                 v.StartAnimation("Translation",travel);
                 // Match both endpoint sizes, so the compact rail does not pop to title-bar size.
                 var scale=v.Compositor.CreateVector3KeyFrameAnimation();
@@ -969,11 +1018,27 @@ public sealed partial class MainWindow
                 scale.Duration=travel.Duration;
                 v.StartAnimation("Scale",scale);
             }
-            await Task.Delay(entering ? 285 : 255);
+            batch.End();
+            await Task.WhenAny(landed.Task, Task.Delay(740));
         }
         catch (Exception ex) { CoreHost.ReportError(ex); }
         finally { if (_carryLayer==layer) StopCarry(); }
     }
+    private async Task AuditIslandDropAsync(string dir, IslandTask task, int slot)
+    {
+        BeginDrag(task, null, EndDrag);
+        RootGrid.UpdateLayout();
+        var target = (Border)IslandRail.Children[slot];
+        MoveDragTo(target.TransformToVisual(_ghostLayer).TransformPoint(new Point(target.ActualWidth/2, target.ActualHeight/2)));
+        var commit = DropAction();
+        EndDrag();
+        await Task.Yield();
+        commit?.Invoke();
+        if (QuickSlots()[slot] != task || _drag != null || _ghost != null)
+            throw new InvalidOperationException($"Drop failed: {task.Key} -> {slot}");
+        System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "manifest.txt"), $"PASS {task.Key} -> {slot}\n");
+    }
+
     private async Task ProbeIslands(string dir, string clip)
     {
         void Check(bool ok, string name)
@@ -1155,10 +1220,13 @@ public sealed partial class MainWindow
         await WinUiVisualAudit.CaptureElementPngAsync(p,System.IO.Path.Combine(dir,"player.png"));
         BeginDrag(p.Snapshot(),p,EndDrag);
         var center=p.Targets.Single(t=>t.Tag is not IslandTask);
+        MoveDragTo(center.TransformToVisual(p.Ghost).TransformPoint(new Point(center.ActualWidth/2,-4)));
+        Check(_hit==center && DropAction()!=null,"title edge accepted");
         MoveDragTo(center.TransformToVisual(p.Ghost).TransformPoint(new Point(center.ActualWidth/2,center.ActualHeight/2)));
         var parkDrop=DropAction();
         EndDrag();
         Check(parkDrop!=null && p.IsPlayingInIsland,"playing detail drag hits center");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "park-start.txt"), "park");
         DispatcherQueue.TryEnqueue(()=>parkDrop!());
         await Task.Delay(85);
         Check(WinUiSeamlessTransition.IsReturnMorphRunning,"playing drag return morph");
@@ -1227,6 +1295,19 @@ public sealed partial class MainWindow
         if (Environment.GetEnvironmentVariable("BILITOUCH_MOTION_PROBE")=="1")
         {
             await MeasureMotion(dir,p);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_051_CLOSE") == "1")
+        {
+            var win = _playerWindow!;
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "close-start.txt"), "close");
+            Check(win.RequestSeamlessClose(), "normal close");
+            await Task.Delay(120);
+            Check(WinUiSeamlessTransition.IsReturnMorphRunning && win.IsReusableHidden, "proxy active, window hidden");
+            Check(_carryLayer?.Children.Count == 2, "both side tasks in flight");
+            await Task.Delay(620);
+            Check(_carryLayer == null && !WinUiSeamlessTransition.IsReturnMorphRunning && !win.IsClosingSeamless &&
+                  IslandRail.Children.All(tile => tile.Opacity == 1), "normal close landed");
             return;
         }
         p.StartListenForProbe();

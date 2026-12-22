@@ -76,7 +76,7 @@ public sealed partial class PlayerView
             if (_disposed || _engine == null) return;
             var dur = _engine.Duration.TotalSeconds;
             if (dur > 0 && sec > dur) sec = Math.Max(0, dur - 1);
-            _engine.Seek(TimeSpan.FromSeconds(sec));
+            SeekByUser(TimeSpan.FromSeconds(sec));
             _engine.Danmaku.ResetClock(sec);
             ShowHud($"空降至 {FormatTime(TimeSpan.FromSeconds(sec))}", "\uE768");
         };
@@ -240,7 +240,10 @@ public sealed partial class PlayerView
         if (string.IsNullOrEmpty(txt) || _activeAid <= 0) return;
         if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
 
+        var session = _playbackSessionGen;
+        var thread = _detailThreadRoot;
         var res = await CoreSvc.Api.PostCommentDetailedAsync(_activeAid, txt, _replyRoot, _replyParent, 1);
+        if (_disposed || session != _playbackSessionGen || thread != _detailThreadRoot || CommentInput.Text.Trim() != txt) return;
         if (res.Ok)
         {
             CommentInput.Text = "";
@@ -269,7 +272,45 @@ public sealed partial class PlayerView
 
     // ---- 楼中楼评论详情页（1:1 对齐 WPF ShowCommentDetail / CloseCommentDetail） ----
 
-    private void ShowCommentDetail(CommentItem threadRoot)
+    private int _noticeGeneration;
+
+    internal async Task FocusNotificationAsync(MessageNotification notice)
+    {
+        int session = _playbackSessionGen, request = ++_noticeGeneration;
+        long aid = _activeAid;
+        if (_disposed || aid <= 0) return;
+        if (!UsesDetachedCommentsLayout) SelectSideTab(1);
+        else if (!_commentsLoaded) _ = LoadCommentsAsync(reset: true);
+        var previous = _commentScrollRestoreGen;
+        var thread = await CoreSvc.Api.FindNoticeThreadAsync(aid, 1, notice.ReplyId, notice.RootReplyId);
+        if (_disposed || session != _playbackSessionGen || aid != _activeAid ||
+            request != _noticeGeneration || previous != _commentScrollRestoreGen ||
+            (!UsesDetachedCommentsLayout && _sideTab != 1)) return;
+        if (thread == null)
+        {
+            ShowHud("暂时找不到这条评论，可能已删除或不可见", "\uE946");
+            return;
+        }
+        ShowCommentDetail(thread, notice.ReplyId);
+    }
+
+    internal async Task AuditCommentFocusAsync()
+    {
+        var root = new CommentItem { Rpid=10, UserName="楼主", Content="评论定位测试", ReplyCount=20 };
+        for (int n=1; n<=20; ++n)
+            root.Replies.Add(new CommentItem { Rpid=10+n, UserName="回复 "+n, Content="第 "+n+" 条回复" });
+        ShowCommentDetail(root, 28);
+        await Task.Delay(350);
+        var target = DetailRepliesStack.Children.OfType<CommentItemControl>().Single(c => c.Item?.Rpid == 28);
+        var viewer = ActiveCommentsScrollViewer;
+        var y = target.TransformToVisual(viewer).TransformPoint(new Windows.Foundation.Point()).Y;
+        if (((Border)target.FindName("RootBorder")).Background == null || y < -1 || y > viewer.ActualHeight - 10)
+            throw new InvalidOperationException($"Selected reply at {y} outside viewport {viewer.ActualHeight}");
+    }
+
+    private void ShowCommentDetail(CommentItem threadRoot) => ShowCommentDetail(threadRoot, 0);
+
+    private void ShowCommentDetail(CommentItem threadRoot, long focusId)
     {
         if (_disposed || threadRoot == null) return;
         CloseCommentPicture();
@@ -335,7 +376,22 @@ public sealed partial class PlayerView
             CommentsScroll.ChangeView(null, 0, null, disableAnimation: true);
         }
 
-        if (threadRoot.HasMoreReplies)
+        if (focusId != 0)
+        {
+            var target = focusId == threadRoot.Rpid ? focusCtrl :
+                DetailRepliesStack.Children.OfType<CommentItemControl>().FirstOrDefault(c => c.Item?.Rpid == focusId);
+            if (target == null) return;
+            target.HighlightNotice();
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_disposed || enterGen != _commentScrollRestoreGen || !IsCommentDetailOpen) return;
+                var scroller = ActiveCommentsScrollViewer;
+                scroller.UpdateLayout();
+                var position = target.TransformToVisual(scroller).TransformPoint(new Windows.Foundation.Point());
+                scroller.ChangeView(null, Math.Max(0, scroller.VerticalOffset + position.Y - 12), null, true);
+            });
+        }
+        else if (threadRoot.HasMoreReplies)
             _ = AutoCompleteThreadRepliesAsync(threadRoot);
     }
 

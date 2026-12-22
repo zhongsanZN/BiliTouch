@@ -15,7 +15,7 @@ public partial class ApiClient
     /// 获取视频的在线字幕轨道清单（B 站 CC / AI 字幕，接口 /x/player/wbi/v2）。
     /// 失败或无字幕时安全返回空列表，不影响主播放流程。
     /// </summary>
-    public async Task<List<SubtitleTrack>> GetSubtitlesAsync(string bvid, long cid, long aid = 0)
+    public async Task<List<SubtitleTrack>> GetSubtitlesAsync(string bvid, long cid, long aid = 0, Action<long>? onResumeMilliseconds = null)
     {
         var result = new List<SubtitleTrack>();
         if (cid <= 0 || (string.IsNullOrWhiteSpace(bvid) && aid <= 0)) return result;
@@ -35,6 +35,9 @@ public partial class ApiClient
                     "https://api.bilibili.com/x/player/v2", ps, sign: false);
             }
             if (code != 0 || data == null) return result;
+
+            if (onResumeMilliseconds != null && GetLongLoose(data.Value, "last_play_cid") == cid)
+                onResumeMilliseconds(GetLongLoose(data.Value, "last_play_time"));
 
             if (!data.Value.TryGetProperty("subtitle", out var subObj) || subObj.ValueKind != JsonValueKind.Object)
                 return result;

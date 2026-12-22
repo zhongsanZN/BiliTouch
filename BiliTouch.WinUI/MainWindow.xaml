@@ -157,6 +157,17 @@
                                 </Grid>
                             </StackPanel>
                         </RadioButton>
+                        <StackPanel x:Name="LibraryShortcuts" HorizontalAlignment="Center" Spacing="2">
+                            <Border Background="{StaticResource BiliDividerBrush}" Width="24" Height="1" Margin="0,4"/>
+                            <Button x:Name="PinFav" Width="44" Height="44" Visibility="Collapsed" Click="OnLibraryShortcut"
+                                    Style="{StaticResource BiliBareIconButtonStyle}" AutomationProperties.Name="我的收藏" ToolTipService.ToolTip="我的收藏">
+                                <FontIcon Glyph="&#xE734;" FontSize="19"/>
+                            </Button>
+                            <Button x:Name="PinLater" Width="44" Height="44" Visibility="Collapsed" Click="OnLibraryShortcut"
+                                    Style="{StaticResource BiliBareIconButtonStyle}" AutomationProperties.Name="稍后再看" ToolTipService.ToolTip="稍后再看">
+                                <FontIcon Glyph="&#xE823;" FontSize="19"/>
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
 
@@ -207,6 +218,19 @@
 
             <!-- 主页面保活宿主（Grid + Visibility 零拆建秒切，杜绝首页/动态/我的/设置切换卡顿） -->
             <Grid x:Name="PageHost" />
+            <Border x:Name="WelcomeCard" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    Background="{StaticResource BiliCardBackgroundBrush}" BorderBrush="{StaticResource BiliCardBorderBrush}"
+                    BorderThickness="1" Padding="16,12" CornerRadius="18" Margin="12,0,12,24" MaxWidth="460">
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Spacing="3">
+                        <TextBlock Text="欢迎使用 BiliTouch" FontWeight="SemiBold" FontSize="16" TextWrapping="Wrap"/>
+                        <TextBlock Text="选好外观和播放习惯，再把搜索拖进超级岛" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="带我试试" MinHeight="44" Click="OnStartGuide" Style="{StaticResource BiliAccentButtonStyle}"/>
+                    <Button Grid.Column="2" Content="×" FontSize="20" Width="44" Height="44" AutomationProperties.Name="跳过入门" ToolTipService.ToolTip="跳过，可在设置里重看" Click="OnDismissGuide" Style="{StaticResource BiliIconButtonStyle}"/>
+                </Grid>
+            </Border>
 
             <!-- 二级内嵌页宿主（1:1 复刻 WPF Height=112 双行标题 + 返回头） -->
             <Grid x:Name="EmbeddedHost" Visibility="Collapsed" Background="{StaticResource BiliAppBackgroundBrush}">
@@ -457,6 +481,51 @@
                 </Grid>
             </Grid>
         </Border>
+        <!-- Only the dimmed area intercepts input. The real settings stay interactive. -->
+        <Grid x:Name="GuideOverlay" Grid.RowSpan="2" Grid.ColumnSpan="2" Canvas.ZIndex="500"
+              Visibility="Collapsed" SizeChanged="OnGuideResize">
+            <Path x:Name="GuideShade" Fill="#99060913"/>
+            <Canvas>
+                <Border x:Name="GuideRing" CornerRadius="14" BorderThickness="2" IsHitTestVisible="False"
+                        BorderBrush="{StaticResource BiliAccentBrush}"/>
+                <Border x:Name="GuideDock" CornerRadius="14" BorderThickness="2" IsHitTestVisible="False"
+                        BorderBrush="{StaticResource BiliAccentBrush}"/>
+                <Canvas x:Name="GuideDemo" IsHitTestVisible="False" Visibility="Collapsed">
+                    <Path x:Name="GuideRoute" Stroke="White" StrokeThickness="2" StrokeDashArray="2,4" Opacity=".75"/>
+                    <Border x:Name="GuideCursor" Width="48" Height="30" CornerRadius="15"
+                            BorderBrush="White" BorderThickness="1.5" Background="{StaticResource BiliAccentBrush}">
+                        <FontIcon Glyph="&#xE721;" Foreground="White" FontSize="16"/>
+                    </Border>
+                </Canvas>
+                <Border x:Name="GuideCard" Background="{StaticResource BiliCardBackgroundBrush}"
+                        BorderThickness="1" BorderBrush="{StaticResource BiliCardBorderBrush}"
+                        Padding="20,16" CornerRadius="22">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border CornerRadius="12" Width="38" Height="38" Background="{StaticResource BiliAccentSoftFillBrush}">
+                                <FontIcon x:Name="GuideIcon" FontSize="20" Foreground="{StaticResource BiliAccentTextBrush}"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="5" VerticalAlignment="Center">
+                                <TextBlock x:Name="GuideKicker" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}"/>
+                                <ProgressBar x:Name="GuideProgress" Maximum="6" Height="5" Foreground="{StaticResource BiliAccentBrush}"/>
+                            </StackPanel>
+                            <Button Grid.Column="2" Content="跳过" Click="OnGuideExit" Style="{StaticResource BiliSubtleButtonStyle}" MinHeight="36"/>
+                        </Grid>
+                        <TextBlock x:Name="GuideHeadline" FontSize="21" FontWeight="SemiBold" Foreground="{StaticResource BiliTextPrimaryBrush}"
+                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock x:Name="GuideHint" FontSize="14" TextWrapping="Wrap" Foreground="{StaticResource BiliTextSecondaryBrush}"/>
+                        <Grid ColumnSpacing="10" Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <Button x:Name="GuidePrev" Content="上一步" MinHeight="40" Padding="16,6" Click="OnGuideNavigate" Style="{StaticResource BiliSubtleButtonStyle}"/>
+                            <Button x:Name="GuideNext" Grid.Column="1" MinHeight="40" HorizontalAlignment="Stretch" Click="OnGuideNavigate" Style="{StaticResource BiliAccentButtonStyle}"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Canvas>
+        </Grid>
     </Grid>
     </controls:ScaleLayoutHost>
 </Window>

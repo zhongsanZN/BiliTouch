@@ -30,6 +30,7 @@ internal sealed class WinUiDispatcher(DispatcherQueue queue) : IUiDispatcher
 public partial class App : Application
 {
     public static string VersionText { get; } = ResolveVersionText();
+    public static bool IsFreshProfile { get; private set; }
     public static bool IsAutomatedMode { get; private set; }
 
     private static string ResolveVersionText()
@@ -42,7 +43,7 @@ public partial class App : Application
             return (plus > 0 ? info[..plus] : info).Trim();
         }
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.0-fix3";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.1";
     }
 
     private WinUiDispatcher? _uiDispatcher;
@@ -91,10 +92,13 @@ public partial class App : Application
             typeof(AppPaths).GetProperty(nameof(AppPaths.CacheRoot))!.SetValue(null, iso);
         }
 
-        // 在 Settings.Load() 写入任何 0.4.0 新字段前，自动检测 0.3.x 跨版本升级并无损快照备份全部用户配置
+        IsFreshProfile = !IsAutomatedMode
+            && !File.Exists(Path.Combine(AppPaths.DataDir, "settings.json"))
+            && !File.Exists(Path.Combine(AppPaths.DataDir, "session.json"));
         MigrationBackupService.RunStartupMigrationCheck(VersionText, skipBackupAndPrompt: IsAutomatedMode);
 
         CoreSvc.Settings.Load();
+        if (IsFreshProfile) CoreSvc.Settings.VolumeWheelStep = 2;
         if (!string.IsNullOrWhiteSpace(uiAuditOut))
         {
             CoreSvc.Settings.AcrylicMaterial = BiliTouch.Models.BackdropMaterial.None;
@@ -135,10 +139,6 @@ public partial class App : Application
                 .Skip(1).FirstOrDefault();
             _ = RunPocSmokeAsync(reportOut);
         }
-        else if (CoreSvc.Settings.AutoCheckUpdate)
-        {
-            _ = SilentCheckUpdateAsync();
-        }
     }
 
     private async Task RunUiAuditAsync(string outDir)
@@ -166,13 +166,13 @@ public partial class App : Application
         }
     }
 
-    private async Task SilentCheckUpdateAsync()
+    internal async Task SilentCheckUpdateAsync()
     {
         try
         {
             await Task.Delay(5000);
             var info = await CoreUpdateService.CheckLatestAsync(VersionText);
-            if (info != null && !string.Equals(CoreSvc.Settings.SkippedVersion, info.Version.ToString(), StringComparison.OrdinalIgnoreCase))
+            if (info != null && !string.Equals(CoreSvc.Settings.SkippedVersion, info.TagName.TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase))
             {
                 _uiDispatcher?.BeginInvoke(() =>
                 {

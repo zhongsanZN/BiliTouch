@@ -3,6 +3,8 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using WinRT.Interop;
+using BiliTouch.WinUI.AppWindows;
+using BiliTouch.Services;
 
 namespace BiliTouch.WinUI.Services;
 
@@ -27,7 +29,16 @@ public sealed class WinUiTrayService : IDisposable
     private const uint NifTip = 0x00000004;
     private const uint ImageIcon = 1;
     private const uint LrLoadFromFile = 0x0010;
-    private const uint LrDefaultSize = 0x0040;
+    private const uint NimModify = 1, NimSetVersion = 4, NifShowTip = 0x80;
+    private const uint WmContextMenu = 0x007B, NinSelect = 0x400, NinKeySelect = 0x401;
+    private bool _v4;
+    private int _iconPixels;
+    private TrayMenuWindow? _menu;
+    private DispatcherTimer? _retry;
+    private int _attempts;
+    internal int IconPixels => _iconPixels;
+    internal bool Registered => _iconAdded;
+    internal TrayMenuWindow? Menu => _menu;
     private const uint MfString = 0x0000;
     private const uint MfSeparator = 0x0800;
     private const uint TpmRightButton = 0x0002;
@@ -67,29 +78,33 @@ public sealed class WinUiTrayService : IDisposable
         _proc = SubclassWndProc;
         SetWindowSubclass(_hwnd, _proc, TraySubclassId, 0);
 
-        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
-        if (File.Exists(iconPath))
-            _hIcon = LoadImage(IntPtr.Zero, iconPath, ImageIcon, 16, 16, LrLoadFromFile | LrDefaultSize);
-
         EnsureTrayIcon();
     }
 
     public void MinimizeToTray()
     {
-        if (_hwnd == IntPtr.Zero) return;
-        _wasMaximizedBeforeHide = IsZoomed(_hwnd);
+        if (_hwnd == IntPtr.Zero || _exiting) return;
         EnsureTrayIcon();
+        if (!_iconAdded)
+        {
+            (_window as MainWindow)?.ShowToast("无法添加托盘图标，已保留主窗口");
+            return;
+        }
+        if (_window?.AppWindow.IsVisible == true) _wasMaximizedBeforeHide = IsZoomed(_hwnd);
         try { _window?.AppWindow?.Hide(); } catch { }
         ShowWindow(_hwnd, SwHide);
     }
 
     public void RestoreFromTray()
     {
-        if (_hwnd == IntPtr.Zero) return;
+        if (_hwnd == IntPtr.Zero || _exiting) return;
+        _menu?.Dismiss();
+        bool maximize = _wasMaximizedBeforeHide && _window?.AppWindow.IsVisible == false;
+        _wasMaximizedBeforeHide = false;
         try { _window?.AppWindow?.Show(); } catch { }
         if (IsIconic(_hwnd))
             ShowWindow(_hwnd, SwRestore);
-        else if (_wasMaximizedBeforeHide)
+        else if (maximize)
             ShowWindow(_hwnd, SwShowMaximized);
         else
             ShowWindow(_hwnd, SwShow);
@@ -100,28 +115,67 @@ public sealed class WinUiTrayService : IDisposable
     public void RequestExit()
     {
         _exiting = true;
+        var owner = _window;
         Dispose();
-        try { _window?.Close(); } catch { }
+        try { owner?.Close(); } catch { }
         try { Application.Current.Exit(); } catch { }
     }
 
-    private void EnsureTrayIcon()
+    private int TaskbarIconSize()
     {
-        if (_iconAdded || _hwnd == IntPtr.Zero) return;
+        var bar = FindWindow("Shell_TrayWnd", null);
+        uint dpi = GetDpiForWindow(bar != IntPtr.Zero ? bar : _hwnd);
+        return Math.Clamp(GetSystemMetricsForDpi(49 /* SM_CXSMICON */, dpi > 0 ? dpi : 96), 16, 128);
+    }
+
+    private void EnsureTrayIcon(bool reload = false)
+    {
+        if (_hwnd == IntPtr.Zero || _exiting || (_iconAdded && !reload)) return;
+        var size = TaskbarIconSize();
+        var icon = _hIcon;
+        if (_hIcon == IntPtr.Zero || _iconPixels != size)
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            icon = LoadImage(IntPtr.Zero, path, ImageIcon, size, size, LrLoadFromFile);
+            if (icon == IntPtr.Zero) icon = _hIcon;
+        }
         var nid = new NotifyIconData
         {
-            cbSize = (uint)Marshal.SizeOf<NotifyIconData>(),
-            hWnd = _hwnd,
-            uID = 1,
-            uFlags = NifMessage | NifIcon | NifTip,
-            uCallbackMessage = WmAppTray,
-            hIcon = _hIcon != IntPtr.Zero ? _hIcon : LoadIcon(IntPtr.Zero, (IntPtr)32512),
-            szTip = "BiliTouch",
-            szInfo = "",
-            szInfoTitle = ""
+            cbSize = (uint)Marshal.SizeOf<NotifyIconData>(), hWnd = _hwnd, uID = 1,
+            uFlags = NifMessage | NifIcon | NifTip | NifShowTip, uCallbackMessage = WmAppTray,
+            hIcon = icon != IntPtr.Zero ? icon : LoadIcon(IntPtr.Zero, (IntPtr)32512),
+            szTip = "BiliTouch", szInfo = "", szInfoTitle = ""
         };
-        if (Shell_NotifyIcon(NimAdd, ref nid))
+        if (Shell_NotifyIcon(_iconAdded ? NimModify : NimAdd, ref nid) || Shell_NotifyIcon(NimModify, ref nid))
+        {
+            if (icon != _hIcon)
+            {
+                if (_hIcon != IntPtr.Zero) DestroyIcon(_hIcon);
+                _hIcon = icon;
+                _iconPixels = size;
+            }
             _iconAdded = true;
+            _attempts = 0;
+            _retry?.Stop();
+            nid.uTimeoutOrVersion = 4;
+            _v4 = Shell_NotifyIcon(NimSetVersion, ref nid);
+            return;
+        }
+
+        if (icon != _hIcon && icon != IntPtr.Zero) DestroyIcon(icon);
+        _iconAdded = false;
+        if (++_attempts > 5)
+        {
+            _retry?.Stop();
+            if (_window?.AppWindow.IsVisible == false) RestoreFromTray();
+            return;
+        }
+        if (_retry == null)
+        {
+            _retry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _retry.Tick += (_, _) => EnsureTrayIcon();
+        }
+        _retry.Start();
     }
 
     private void RemoveTrayIcon()
@@ -147,6 +201,8 @@ public sealed class WinUiTrayService : IDisposable
             MinimizeToTray();
             return 0;
         }
+        if (msg is 0x02E0 or 0x007E or 0x001A) // DPI, display or system metrics
+            _window?.DispatcherQueue.TryEnqueue(() => EnsureTrayIcon(reload: true));
         if (_taskbarCreatedMsg != 0 && msg == _taskbarCreatedMsg)
         {
             _iconAdded = false;
@@ -156,14 +212,18 @@ public sealed class WinUiTrayService : IDisposable
         if (msg == WmAppTray)
         {
             var ev = (uint)((long)lParam & 0xFFFF);
-            if (ev is WmLButtonUp or WmLButtonDblClk)
+            if (_v4 ? ev is NinSelect or NinKeySelect : ev is WmLButtonUp or WmLButtonDblClk)
             {
                 RestoreFromTray();
                 return 0;
             }
-            if (ev == WmRButtonUp)
+            if (ev == (_v4 ? WmContextMenu : WmRButtonUp))
             {
-                ShowContextMenu();
+                int x = (short)(wParam & 0xffff);
+                int y = (short)((wParam >> 16) & 0xffff);
+                var keyboard = !_v4 || (x == -1 && y == -1);
+                if (keyboard) { GetCursorPos(out var cursor); x = cursor.X; y = cursor.Y; }
+                _window?.DispatcherQueue.TryEnqueue(() => OpenMenu(x, y, keyboard));
                 return 0;
             }
         }
@@ -173,6 +233,23 @@ public sealed class WinUiTrayService : IDisposable
             if (_proc != null) RemoveWindowSubclass(hwnd, _proc, TraySubclassId);
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
+    internal void OpenMenu(int x, int y, bool keyboard)
+    {
+        if (_exiting || _window is not MainWindow owner) return;
+        try
+        {
+            _menu ??= new TrayMenuWindow();
+            _menu.ShowAt(owner, x, y, keyboard);
+            SetForegroundWindow(WindowNative.GetWindowHandle(_menu));
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            _menu?.Dismiss();
+            ShowContextMenu();
+        }
     }
 
     private void ShowContextMenu()
@@ -199,6 +276,10 @@ public sealed class WinUiTrayService : IDisposable
 
     public void Dispose()
     {
+        _retry?.Stop();
+        _retry = null;
+        _menu?.ShutDown();
+        _menu = null;
         RemoveTrayIcon();
         if (_hwnd != IntPtr.Zero && _proc != null)
         {
@@ -210,7 +291,17 @@ public sealed class WinUiTrayService : IDisposable
             try { DestroyIcon(_hIcon); } catch { }
             _hIcon = IntPtr.Zero;
         }
+        _hwnd = IntPtr.Zero;
+        _window = null;
+        _shouldMinimizeOnClose = null;
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string? windowName);
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int metric, uint dpi);
 
     private delegate nint SubclassProc(IntPtr hWnd, uint uMsg, nuint wParam, nint lParam, nuint uIdSubclass, nuint dwRefData);
 

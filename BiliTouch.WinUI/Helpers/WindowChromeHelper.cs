@@ -287,11 +287,15 @@ public static class WindowChromeHelper
             {
                 var workW = Math.Max(320, mi.rcWork.Right - mi.rcWork.Left);
                 var workH = Math.Max(320, mi.rcWork.Bottom - mi.rcWork.Top);
-                if (pxW > workW) pxW = workW;
-                if (pxH > workH) pxH = workH;
-
-                appWindow.ResizeClient(new SizeInt32(pxW, pxH));
+                int margin = (int)Math.Ceiling(12 * scale);
+                int maxW = Math.Max(1, workW - 2 * margin), maxH = Math.Max(1, workH - 2 * margin);
+                appWindow.ResizeClient(new SizeInt32(Math.Min(pxW, maxW), Math.Min(pxH, maxH)));
                 var actual = appWindow.Size;
+                if (actual.Width > maxW || actual.Height > maxH)
+                {
+                    appWindow.Resize(new SizeInt32(Math.Min(actual.Width, maxW), Math.Min(actual.Height, maxH)));
+                    actual = appWindow.Size;
+                }
                 var x = mi.rcWork.Left + Math.Max(0, (workW - actual.Width) / 2);
                 var y = mi.rcWork.Top + Math.Max(0, (workH - actual.Height) / 2);
                 appWindow.Move(new PointInt32(x, y));
@@ -327,8 +331,18 @@ public static class WindowChromeHelper
             if (window.AppWindow?.Presenter is OverlappedPresenter p && p.State != OverlappedPresenterState.Maximized)
             {
                 var scale = GetDpiScale(window);
-                p.PreferredMinimumWidth = (int)Math.Round(minDipWidth * scale);
-                p.PreferredMinimumHeight = (int)Math.Round(minDipHeight * scale);
+                var width = (int)Math.Round(minDipWidth * scale);
+                var height = (int)Math.Round(minDipHeight * scale);
+                var mon = MonitorFromWindow(WindowNative.GetWindowHandle(window), MonitorDefaultToNearest);
+                var mi = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+                if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi))
+                {
+                    int inset = 2 * (int)Math.Ceiling(12 * scale);
+                    width = Math.Min(width, Math.Max(1, mi.rcWork.Right - mi.rcWork.Left - inset));
+                    height = Math.Min(height, Math.Max(1, mi.rcWork.Bottom - mi.rcWork.Top - inset));
+                }
+                if (p.PreferredMinimumWidth != width) p.PreferredMinimumWidth = width;
+                if (p.PreferredMinimumHeight != height) p.PreferredMinimumHeight = height;
             }
         }
         catch { }

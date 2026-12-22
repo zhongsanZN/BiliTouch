@@ -574,6 +574,13 @@
                         </StackPanel>
                     </Border>
                 </Grid>
+                <Border x:Name="ResumeBar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                        Margin="6,0,6,92" Padding="6" CornerRadius="14" Background="#EB1A1B22">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button x:Name="ContinueButton" Padding="10,6" MinHeight="44" Style="{StaticResource BiliAccentButtonStyle}" Click="OnContinuePlayback" />
+                        <Button Content="从头播放" MinHeight="44" Foreground="White" Background="Transparent" BorderThickness="0" Click="OnRestartPlayback" />
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- ============ 右侧 400px 信息面板（桌面 Split / Web / Portrait 三模式始终常驻，挂载 SkinSurfaceControl 适配主题底图） ============ -->
@@ -595,7 +602,7 @@
                 </Grid.RowDefinitions>
 
                 <!-- Row 0：UP 主 + 标题 + 统计 + 充分利用右栏空间的语义色卡片式操作栏（预留稳定 MinHeight 杜绝入场加载文字后竖向跳动重排） -->
-                <StackPanel Grid.Row="0" Padding="18,14,18,0">
+                <StackPanel x:Name="SideMetadata" Grid.Row="0" Padding="18,14,18,0">
                     <Grid ColumnSpacing="10" MinHeight="42">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="42" />
@@ -764,15 +771,15 @@
                         IsHitTestVisible="False" />
 
                 <!-- Row 2：简介 / 评论（并排）或 简介 / 推荐（网页 & 竖屏）下划线标签栏（全站统一弹簧粉条） -->
-                <Grid x:Name="SideTabsRow"
+                <Grid x:Name="SideTabsRow" MinHeight="44"
                       Grid.Row="2"
                       Margin="18,12,18,0"
                       BorderBrush="{StaticResource BiliDividerBrush}"
                       BorderThickness="0,1,0,1"
                       Padding="0,4,0,0">
                     <StackPanel x:Name="SideTabsPanel" Orientation="Horizontal" Spacing="4">
-                        <RadioButton x:Name="SideTabIntro" GroupName="PlayerSideTabs" Content="简介" Tag="0" Style="{StaticResource BiliUnderlineTabStyle}" Padding="10,6,10,12" Checked="OnSideTabChecked" />
-                        <RadioButton x:Name="SideTabComments" GroupName="PlayerSideTabs" Content="评论" Tag="1" Style="{StaticResource BiliUnderlineTabStyle}" Padding="10,6,10,12" Checked="OnSideTabChecked" />
+                        <RadioButton x:Name="SideTabIntro" MinHeight="44" GroupName="PlayerSideTabs" Content="简介" Tag="0" Style="{StaticResource BiliUnderlineTabStyle}" Padding="10,6,10,12" Checked="OnSideTabChecked" />
+                        <RadioButton x:Name="SideTabComments" MinHeight="44" GroupName="PlayerSideTabs" Content="评论" Tag="1" Style="{StaticResource BiliUnderlineTabStyle}" Padding="10,6,10,12" Checked="OnSideTabChecked" />
                         <RadioButton x:Name="SideTabRecommended" GroupName="PlayerSideTabs" Content="推荐" Tag="1" Visibility="Collapsed" Style="{StaticResource BiliUnderlineTabStyle}" Padding="10,6,10,12" Checked="OnSideTabChecked" />
                     </StackPanel>
                     <Border x:Name="SideTabIndicator"

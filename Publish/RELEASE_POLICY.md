@@ -1,20 +1,24 @@
 # GitHub 发布约定
 
-自平板模式版本起，每次 GitHub Release 同步上传 **两个架构的安装器附件**：
-1. `BiliTouch-版本号-setup.exe`（Windows x64 · Intel / AMD 64 位设备；保持历史命名以兼容所有老版本内置更新）
-2. `BiliTouch-版本号-setup-arm64.exe`（Windows ARM64 · ARM 版 Surface 等骁龙 Windows 设备）
+从 0.5.1 起，正式发行的附件包括两份 Windows 安装器和两份 Linux（实验性）压缩包。保持 Windows 旧命名，便于已有客户端按架构识别。便携包、校验清单和测试结果留在本地，源码由对应 Git 标签提供。
 
-便携包（`BiliTouch-版本号-portable.zip` / `BiliTouch-版本号-portable-arm64.zip`）、独立源码 ZIP、README、LICENSE、校验文件和测试 JSON 不作为下载附件；本机构建和校验记录可以继续保留。对应版本的源码由 Git 标签及 GitHub 自动源码下载提供，许可和第三方声明保留在仓库中。
-
-发布前运行 `发布.ps1` 一键构建双架构产物并完成安装器载荷、PE 架构头与起播验证，推送对应标签，再从仓库目录运行：
+1. 从干净的 WinUI 发布提交运行 `./发布全平台.ps1`，检查本地 Windows 与 Linux 产物、两份安装器及 Linux 清单。
+2. 将提交推送到本仓库，并在本地创建对应的版本标签。用 `--draft` 暂存到 GitHub，脚本检查 Linux 清单中的提交、版本和摘要，以及远端每个附件的大小和 SHA-256。
+3. 确认公开时只推送本次标签，核对目标提交后去掉 `--draft` 再运行。公开后旧客户端将从 Latest 获得更新提示。脚本遇到同名不同摘要或多余附件会停止，不会删除已上传的其他文件。
 
 ```powershell
-python Publish/github_release.py --version 0.3.6 --setup Publish/BiliTouch-0.3.6-setup.exe --setup-arm64 Publish/BiliTouch-0.3.6-setup-arm64.exe --notes docs/release-notes/v0.3.6.md
+$version = "0.5.1"
+$sha = git rev-parse --short=8 HEAD
+$linux = "artifacts/linux/$version-$sha-$sha"
+$opts = @("--version", $version, "--setup", "Publish/BiliTouch-$version-setup.exe",
+          "--linux-dir", $linux, "--notes", "docs/release-notes/v$version.md")
+git tag -a "v$version" -m "BiliTouch $version"
+python Publish/github_release.py @opts --draft
+
+# 确认公开后执行
+git push origin "refs/tags/v$version"
+python Publish/github_release.py @opts
 ```
-
-（若省略 `--setup-arm64`，脚本会自动校验 `--setup` 同目录下的 `BiliTouch-版本号-setup-arm64.exe`。）
-
-脚本只允许向 `zhongsanZN/BiliTouch` 发布，校验两份安装器 SHA-256 与字节大小后再公开 Release，并清除该 Release 的其他上传附件。GitHub 自带的 Source code ZIP/TAR 下载项由平台生成，无法当作上传附件删除。
 
 历史版本按原构建日期标注，正式应用版本的已有标签保持不变。更名前 `BiliDesk 1.5.4 touch.2～touch.9` 对应历史编号 `0.0.2～0.0.9`；无法确认匹配源码和安装器的早期记录只保留历史说明，其标签位于 `history/early-builds` 归档分支，不是伪造的旧应用源码。没有原 setup 的版本不使用新代码重制旧安装器。
 

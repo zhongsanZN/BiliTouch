@@ -674,6 +674,107 @@ public partial class ApiClient
             referer: "https://space.bilibili.com/" + mid);
     }
 
+    public async Task<CommentItem?> FindNoticeThreadAsync(long oid, int type, long replyId, long rootId)
+    {
+        if (oid <= 0 || replyId <= 0 || type <= 0) return null;
+        var account = SessionManager.Instance.CaptureAccount();
+        async Task<JsonElement?> Detail(long id)
+        {
+            var query = new Dictionary<string,string>
+            {
+                ["oid"] = oid.ToString(), ["type"] = type.ToString(),
+                ["ps"] = "20", ["root"] = id.ToString()
+            };
+            var (code, _, body) = await GetJsonAsync("https://api.bilibili.com/x/v2/reply/detail",
+                query, fingerprint: SessionManager.Instance.HasLogin, requestAccount: account);
+            if (code != 0 || body is not { ValueKind: JsonValueKind.Object } data ||
+                !data.TryGetProperty("root", out var row) || row.ValueKind != JsonValueKind.Object ||
+                GetLongLoose(row, "rpid") != id || GetLongLoose(row, "oid") != oid ||
+                GetLongLoose(row, "type") != type)
+                return null;
+            return row;
+        }
+
+        try
+        {
+            // Detail returns just one page of children. A notification may point to
+            // a much older reply, or supply only its id in the web link.
+            JsonElement? parent = null;
+            if (rootId > 0 && rootId != replyId)
+            {
+                parent = await Detail(rootId);
+                if (parent is { } row && row.TryGetProperty("replies", out var children) &&
+                    children.ValueKind == JsonValueKind.Array &&
+                    children.EnumerateArray().Any(child => child.ValueKind == JsonValueKind.Object &&
+                        GetLongLoose(child, "rpid") == replyId))
+                    return AssembleNoticeThread(row, null, replyId);
+            }
+            if (await Detail(replyId) is { } target)
+            {
+                var actualRoot = GetLongLoose(target, "root");
+                if (actualRoot <= 0 || actualRoot == replyId)
+                    return ParseComment(target, withReplies: true);
+                if (actualRoot != rootId) parent = await Detail(actualRoot);
+                return AssembleNoticeThread(parent, target, replyId);
+            }
+
+            // Some subjects expose an anchored list but no detail.
+            var (code, _, data) = await GetJsonAsync("https://api.bilibili.com/x/v2/reply/main",
+                new Dictionary<string,string>
+                {
+                    ["oid"] = oid.ToString(), ["type"] = type.ToString(), ["ps"] = "20",
+                    ["mode"] = "3", ["seek_rpid"] = replyId.ToString()
+                }, fingerprint: SessionManager.Instance.HasLogin, requestAccount: account);
+            if (code == 0 && data is { ValueKind: JsonValueKind.Object } json)
+                return ParseNoticeThread(json, replyId);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.Message); }
+        return null;
+    }
+
+    internal static CommentItem? AssembleNoticeThread(JsonElement? parent, JsonElement? target, long id)
+    {
+        if (target is { } child && GetLongLoose(child, "rpid") != id) return null;
+        if (parent is not { } root)
+            return target is { } standalone ? ParseComment(standalone, withReplies: false) : null;
+        var thread = ParseComment(root, withReplies: true);
+        if (target is { } extra && GetLongLoose(extra, "root") != thread.Rpid) return null;
+        var selected = thread.Replies.FirstOrDefault(r => r.Rpid == id);
+        if (selected == null && target is { } deep)
+        {
+            selected = ParseComment(deep, withReplies: false);
+            thread.Replies.Add(selected);
+            thread.ReplyCount = Math.Max(thread.Replies.Count, thread.ReplyCount);
+        }
+        if (selected == null) return null;
+        thread.PreviewReplies.Clear();
+        thread.PreviewReplies.Add(selected);
+        return thread;
+    }
+
+    internal static CommentItem? ParseNoticeThread(JsonElement data, long id)
+    {
+        static IEnumerable<JsonElement> Candidates(JsonElement body)
+        {
+            if (body.TryGetProperty("root", out var root) && root.ValueKind == JsonValueKind.Object) yield return root;
+            foreach (var key in new[] { "top_replies", "replies" })
+                if (body.TryGetProperty(key, out var array) && array.ValueKind == JsonValueKind.Array)
+                    foreach (var el in array.EnumerateArray()) yield return el;
+        }
+        foreach (var element in Candidates(data))
+        {
+            if (element.ValueKind != JsonValueKind.Object) continue;
+            var thread = ParseComment(element, withReplies: true);
+            if (thread.Rpid == id) return thread;
+            var child = thread.Replies.FirstOrDefault(r => r.Rpid == id);
+            if (child == null) continue;
+            thread.PreviewReplies.Clear();
+            thread.PreviewReplies.Add(child);
+            return thread;
+        }
+        return null;
+    }
+
     /// <summary>
     /// 视频评论(返回前 N 条评论, 并带上每条的内联前几条回复)。
     ///
@@ -693,7 +794,7 @@ public partial class ApiClient
         long aid, int count = 20, int mode = 3)
     {
         var page = await GetVideoCommentsPageAsync(aid, count, mode, null);
-        return (page.ok, page.err, page.items, page.total);
+        return (page.ok, page.err, page.items, Math.Max(0, page.total));
     }
 
     public sealed record VideoCommentCursor(long Next, string Offset, int Page);
@@ -703,7 +804,7 @@ public partial class ApiClient
     {
         VideoCommentCursor? next = null;
         var result = new List<CommentItem>();
-        var total = 0L;
+        var total = -1L;
         try
         {
             var ps = new Dictionary<string, string>
@@ -736,11 +837,12 @@ public partial class ApiClient
             if (code != 0 || data == null)
                 return (false, msg ?? $"获取评论失败 (code {code})", result, 0, null);
 
-            // 根评论总数(不受 ps 分页影响)。缺失时保持 0, 由调用方回落到"本页条数"。
+            // 根评论总数(不受 ps 分页影响)。缺失时用 -1 区别于明确的零，页长不能代替总数。
             if (data.Value.TryGetProperty("cursor", out var cursor) &&
                 cursor.ValueKind == JsonValueKind.Object)
             {
-                total = GetLongSafe(cursor, "all_count");
+                if (cursor.TryGetProperty("all_count", out var rawCount) && long.TryParse(rawCount.ToString(), out var n) && n >= 0)
+                    total = n;
                 var position = GetLongLoose(cursor, "next");
                 var pagination = TryObject(cursor, "pagination_reply");
                 var offset = pagination.HasValue ? GetStr(pagination.Value, "next_offset") : "";

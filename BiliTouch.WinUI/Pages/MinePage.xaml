@@ -208,12 +208,16 @@
                                    Foreground="{StaticResource BiliTextSecondaryBrush}"
                                    Visibility="Collapsed" />
 
-                        <TextBlock x:Name="OverviewEmptyText"
-                                   Text="还没有投稿。这里会展示你自己的作品。"
-                                   Margin="0,24"
-                                   FontSize="13.5"
-                                   Foreground="{StaticResource BiliTextTertiaryBrush}"
-                                   Visibility="Collapsed" />
+                        <StackPanel x:Name="OverviewEmptyText" Spacing="12" Margin="0,24" Visibility="Collapsed">
+                            <TextBlock Text="还没有投稿。这里会展示你自己的作品。" FontSize="13.5"
+                                       Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap"/>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="打开收藏" Tag="2" MinHeight="44" Click="OnLibraryLink"/>
+                                <Button Content="稍后再看" Tag="3" MinHeight="44" Click="OnLibraryLink"/>
+                            </StackPanel>
+                            <TextBlock Text="右键或长按上方页签，可以固定到侧栏。" FontSize="12"
+                                       Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
 
                         <ItemsRepeater x:Name="MyVideosRepeater"
                                        Margin="-8,0,-8,0"

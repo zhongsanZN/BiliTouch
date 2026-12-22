@@ -16,6 +16,8 @@
         <!-- 行 0：68px 标准页面标题（与首页/动态/我的/消息 TitleMargin=24,20,24,8 像素级齐平） -->
         <Grid Grid.Row="0" Margin="24,20,24,8">
             <TextBlock Text="应用设置" Style="{StaticResource BiliPageTitleStyle}" VerticalAlignment="Top" />
+            <Button Content="使用入门" HorizontalAlignment="Left" Margin="128,0,0,0" MinHeight="36"
+                    Style="{StaticResource BiliTagChipStyle}" Click="OnOpenGuideClick"/>
         </Grid>
 
         <!-- 行 1：44px 四段下划线标签栏（与首页/动态/我的/消息 TabsMargin=24,0,24,0 与 Spacing=4 像素级齐平） -->
@@ -124,7 +126,7 @@
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
                             <!-- 应用主题（三段单选） -->
-                            <Grid>
+                            <Grid x:Name="GuideTheme">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -140,6 +142,18 @@
                                 </StackPanel>
                             </Grid>
 
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+                            <Grid x:Name="GuidePins" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <StackPanel VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="侧栏快捷入口" FontSize="14" FontWeight="SemiBold"/>
+                                    <TextBlock Text="勾选后，可从左侧直接打开" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="16">
+                                    <CheckBox x:Name="FavoritePin" Content="收藏" Click="OnPinClick"/>
+                                    <CheckBox x:Name="LaterPin" Content="稍后再看" Click="OnPinClick"/>
+                                </StackPanel>
+                            </Grid>
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
                             <!-- 主题色：B 站粉 / 跟随系统 / 自定义 + 真实 HSV 调色盘 -->
@@ -245,7 +259,7 @@
                     <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
                             BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="14">
-                            <Grid>
+                            <Grid x:Name="GuideLayout">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -380,21 +394,6 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center" Spacing="2">
-                                    <TextBlock Text="播放器触控板手势风格" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="网页端逻辑将关闭视频区双指横滑拖进度与长按倍速防误触；双指捏合全屏、双指点按右键菜单始终保留" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <RadioButton x:Name="TouchpadEnhancedBtn" Content="触控增强" Tag="enhanced" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
-                                    <RadioButton x:Name="TouchpadWebBtn" Content="B站网页端" Tag="web" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
-                                </StackPanel>
-                            </Grid>
-
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="鼠标 / 触控板单击视频画面" FontSize="14" FontWeight="SemiBold" />
                                     <TextBlock Text="选择点击视频画面的行为：网页端为单击暂停/双击全屏；防误停模式为单击显隐控制栏/双击暂停" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
@@ -459,6 +458,40 @@
             <!-- ==================== Tab 1：播放 ==================== -->
             <ScrollViewer x:Name="PanePlayback" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                 <StackPanel Padding="36,12,36,80" Spacing="12" HorizontalAlignment="Stretch">
+
+                    <TextBlock Text="手势与续播" FontSize="15" FontWeight="Bold" Margin="0,4,0,2"/>
+                    <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
+                            BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
+                        <StackPanel Spacing="14">
+                            <StackPanel x:Name="GuideGesture" Spacing="4">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="双指横滑调整进度" FontSize="14" FontWeight="SemiBold" />
+                                        <TextBlock Text="仅作用于视频画面，保留捏合全屏和右键菜单" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <RadioButton x:Name="TouchpadEnhancedBtn" Content="开启" Tag="enhanced" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
+                                        <RadioButton x:Name="TouchpadWebBtn" Content="关闭" Tag="web" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox x:Name="HoldSpeedCheck" Content="长按鼠标左键加速播放" Click="OnPlaybackOptionChanged" />
+                                <CheckBox x:Name="ReverseWheelCheck" Content="反转视频和直播画面的滚动音量方向（含触控板）" Click="OnPlaybackOptionChanged" />
+                            </StackPanel>
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
+                            <StackPanel x:Name="GuideResume" Orientation="Horizontal" Spacing="16">
+                                <ComboBox x:Name="VolumeStepBox" Header="每格音量" SelectionChanged="OnPlaybackOptionChanged">
+                                    <ComboBoxItem Content="1%" /><ComboBoxItem Content="2%" /><ComboBoxItem Content="5%" />
+                                </ComboBox>
+                                <ComboBox x:Name="ResumeBox" Header="有上次播放进度时" SelectionChanged="OnPlaybackOptionChanged">
+                                    <ComboBoxItem Content="询问我" /><ComboBoxItem Content="自动续播" /><ComboBoxItem Content="从头播放" />
+                                </ComboBox>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
 
                     <!-- 分节：视频解码与画质增强 -->
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,2">
@@ -1121,7 +1154,7 @@
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="BiliTouch" FontSize="28" FontWeight="Bold" />
-                                <TextBlock x:Name="AppVersionSubtitleText" Text="0.5.0-fix3 · WinUI 3 原生版" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
+                                <TextBlock x:Name="AppVersionSubtitleText" Text="BiliTouch" FontSize="14" Foreground="{StaticResource BiliAccentTextBrush}" />
                                 <TextBlock Text="为触控而优化，让操作更顺手。" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0" />
                                 <TextBlock Text="围绕触摸屏、精密触控板手势与原生 GPU 合成持续打磨的哔哩哔哩第三方客户端。"
                                            FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
@@ -1150,7 +1183,7 @@
                         <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="12">
-                                <Grid>
+                                <Grid x:Name="AutoUpdateRow">
                                     <StackPanel VerticalAlignment="Center" Spacing="2">
                                         <TextBlock Text="自动检查更新" FontSize="14" FontWeight="SemiBold" />
                                         <TextBlock Text="启动时静默查询 GitHub Releases 新版本" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
@@ -1183,6 +1216,7 @@
                         </Border>
 
                         <!-- 版本回退（预留历史版本自选接口） -->
+                        <StackPanel x:Name="RollbackArea" Spacing="10">
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,2">
                             <Border Width="3.5" Height="15" CornerRadius="2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
                             <TextBlock Text="版本回退" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
@@ -1193,7 +1227,7 @@
                             <StackPanel Spacing="12">
                                 <StackPanel Spacing="3">
                                     <TextBlock Text="自选历史版本回退（升级保障接口）" FontSize="14" FontWeight="SemiBold" />
-                                    <TextBlock Text="0.4.0 架构跨度较大；如使用中遇兼容问题或不适应新版，可自选历史版本一键下载校验并静默回退安装。"
+                                    <TextBlock Text="遇到兼容问题时，可选择历史版本。回退前建议先备份当前资料。"
                                                FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
 
@@ -1216,7 +1250,7 @@
                                            Visibility="Collapsed" />
 
                                 <CheckBox x:Name="RollbackRestoreBackupCheck"
-                                          Content="回退安装前自动还原升级前 (pre-0.4.0) 配置备份"
+                                          Content="回退安装前自动还原旧版配置备份"
                                           IsChecked="True" />
 
                                 <ProgressBar x:Name="RollbackProgressBar" Minimum="0" Maximum="100" Value="0"
@@ -1234,6 +1268,7 @@
                             </StackPanel>
                         </Border>
 
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,8,0,2">
                             <Border Width="3.5" Height="15" CornerRadius="2" Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Center" />
                             <TextBlock Text="触控体验与诊断" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
@@ -1287,7 +1322,7 @@
                                     </StackPanel>
                                 </Button>
 
-                                <TextBlock Text="原版本 · BiliDesk v1.5.4 / 触控演进分支 v0.3.16 → v0.5.0-fix3"
+                                <TextBlock Text="基于 BiliDesk v1.5.4 的触控演进分支"
                                            FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                             </StackPanel>
                         </Border>
@@ -1322,7 +1357,7 @@
                                 <StackPanel Spacing="3">
                                     <TextBlock Text="配置快照备份与还原" FontSize="14" FontWeight="SemiBold" />
                                     <TextBlock x:Name="BackupSummaryText"
-                                               Text="首次升级至 0.4.0 时会自动备份原配置、账号会话、屏蔽规则与离线索引"
+                                               Text="备份包含配置、账号会话、屏蔽规则与离线索引，请妥善保管。"
                                                FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                 </StackPanel>
 
@@ -1336,8 +1371,7 @@
                                             Padding="12,7" FontSize="12.5" MinHeight="36" Click="OnRestoreBackupClick" />
                                     <Button Content="打开备份目录" Style="{StaticResource BiliTagChipStyle}"
                                             Padding="12,7" FontSize="12.5" MinHeight="36" Click="OnOpenBackupsDirClick" />
-                                    <Button Content="查看 0.4.0 迁移说明" Style="{StaticResource BiliTagChipStyle}"
-                                            Padding="12,7" FontSize="12.5" MinHeight="36" Click="OnPreviewMigrationGuideClick" />
+
                                 </controls:WrapPanel>
                             </StackPanel>
                         </Border>

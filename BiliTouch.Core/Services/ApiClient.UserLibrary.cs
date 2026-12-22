@@ -346,7 +346,7 @@ public partial class ApiClient
 
     /// <summary>
     /// 当前登录用户的收藏夹列表(**带封面/隐私字段**, 「我的」页的文件夹卡片用)。
-    /// 接口: /x/v3/fav/folder/created/list(分页接口, pn=1/ps=50 一次拿够)。
+    /// 接口: /x/v3/fav/folder/created/list(分页接口, 每页 50，按 has_more 继续)。
     /// 与 GetFavFoldersAsync(list-all) 的区别: 那个只取 id/标题/数量(收藏页 chip 够用),
     /// 这个才下发 cover 和 privacy。失败语义与 GetFavFoldersAsync 一致。
     /// </summary>
@@ -359,41 +359,52 @@ public partial class ApiClient
             if (string.IsNullOrEmpty(mid)) return (false, "无法获取用户 mid", null);
 
             await EnsureBuvidAsync();
-            var (code, msg, data) = await GetJsonAsync(
-                "https://api.bilibili.com/x/v3/fav/folder/created/list",
-                new Dictionary<string, string>
-                {
-                    ["up_mid"] = mid,
-                    ["pn"] = "1",
-                    ["ps"] = "50",
-                    ["web_location"] = "333.1387"
-                },
-                sign: true,
-                referer: $"https://space.bilibili.com/{mid}/favlist");
-            if (code != 0 || data == null)
-                return (false, msg ?? $"请求失败 (code {code})", null);
-
             var list = new List<FavFolder>();
-            if (data.Value.ValueKind == JsonValueKind.Object &&
-                data.Value.TryGetProperty("list", out var arr) &&
-                arr.ValueKind == JsonValueKind.Array)
+            var seen = new HashSet<long>();
+            for (int page = 1; ; page++)
             {
-                foreach (var f in arr.EnumerateArray())
-                {
-                    if (f.ValueKind != JsonValueKind.Object) continue;
-                    // ★ 公开/私密不是 privacy 字段 —— 列表接口里根本没有它, 藏在 attr 位掩码里:
-                    //   attr bit0 = 是否默认收藏夹, attr bit1 = 1 表示私密(bilibili-API-collect 收藏夹文档)。
-                    //   之前按 privacy 解析永远是 0, 私密夹全显示成"公开"。
-                    var attr = GetLong(f, "attr");
-                    list.Add(new FavFolder
+                var (code, msg, data) = await GetJsonAsync(
+                    "https://api.bilibili.com/x/v3/fav/folder/created/list",
+                    new Dictionary<string, string>
                     {
-                        Id = GetLong(f, "id"),
-                        Title = GetStr(f, "title"),
-                        MediaCount = GetInt(f, "media_count"),
-                        Cover = UrlUtil.Normalize(GetStr(f, "cover")),
-                        Privacy = (attr & 2) != 0 ? 1 : 0
-                    });
+                        ["up_mid"] = mid,
+                        ["pn"] = page.ToString(),
+                        ["ps"] = "50",
+                        ["web_location"] = "333.1387"
+                    },
+                    sign: true,
+                    referer: $"https://space.bilibili.com/{mid}/favlist");
+                if (code != 0 || data == null)
+                    return (false, msg ?? $"请求失败 (code {code})", null);
+
+                int before = list.Count;
+                if (data.Value.ValueKind == JsonValueKind.Object &&
+                    data.Value.TryGetProperty("list", out var arr) &&
+                    arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var f in arr.EnumerateArray())
+                    {
+                        if (f.ValueKind != JsonValueKind.Object) continue;
+                        var id = GetLong(f, "id");
+                        if (id <= 0 || !seen.Add(id)) continue;
+                        var flags = FavoriteAccess.Read(f);
+                        list.Add(new FavFolder
+                        {
+                            Id = id,
+                            Title = GetStr(f, "title"),
+                            MediaCount = GetInt(f, "media_count"),
+                            Cover = UrlUtil.Normalize(GetStr(f, "cover")),
+                            Privacy = flags.Privacy,
+                            IsDefault = flags.IsProtected
+                        });
+                    }
                 }
+                if (mid != SessionManager.Instance.Current.DedeUserID) return (false, "账号已切换", null);
+                var more = data.Value.TryGetProperty("has_more", out var flag)
+                    ? flag.ValueKind == JsonValueKind.True || flag.ToString() == "1"
+                    : GetLong(data.Value, "count") > list.Count;
+                if (!more) break;
+                if (before == list.Count || page >= 200) return (false, "收藏夹分页异常，请刷新", null);
             }
             return (true, null, list);
         }
@@ -905,8 +916,27 @@ public partial class ApiClient
         return (true, null, id);
     }
 
+    // Rename only after re-reading the owner's current metadata. Never send empty defaults on a partial response.
+    public async Task<(bool ok, string? err)> RenameFavFolderAsync(long mediaId, string title, string previousTitle)
+    {
+        var mid = SessionManager.Instance.Current.DedeUserID;
+        if (!SessionManager.Instance.HasLogin || string.IsNullOrEmpty(mid)) return (false, "请先登录");
+        var (code, msg, data) = await GetJsonAsync("https://api.bilibili.com/x/v3/fav/folder/info",
+            new Dictionary<string,string> { ["media_id"] = mediaId.ToString() }, sign: true,
+            referer: $"https://space.bilibili.com/{mid}/favlist?fid={mediaId}");
+        if (code != 0 || data == null) return (false, msg ?? "无法读取收藏夹资料");
+        var info = data.Value;
+        var access = FavoriteAccess.Read(info);
+        if (access.IsProtected || access.Privacy < 0 || GetLong(info, "id") != mediaId ||
+            mid != GetLong(info, "mid").ToString() || mid != SessionManager.Instance.Current.DedeUserID ||
+            GetStr(info, "title") != previousTitle ||
+            !info.TryGetProperty("intro", out var intro) || intro.ValueKind != JsonValueKind.String)
+            return (false, "无法确认最新的收藏夹资料，已取消重命名，请刷新");
+        return await EditFavFolderAsync(mediaId, title, intro.GetString()!, access.Privacy == 1);
+    }
+
     /// <summary>重命名/编辑收藏夹（POST /x/v3/folder/edit）。</summary>
-    public async Task<(bool ok, string? err)> EditFavFolderAsync(long mediaId, string title, string intro = "", bool isPrivate = false)
+    public async Task<(bool ok, string? err)> EditFavFolderAsync(long mediaId, string title, string intro, bool isPrivate)
     {
         if (!SessionManager.Instance.HasLogin) return (false, "编辑收藏夹需要登录");
         if (mediaId <= 0) return (false, "缺少收藏夹 ID");
@@ -921,7 +951,7 @@ public partial class ApiClient
             {
                 ["media_id"] = mediaId.ToString(),
                 ["title"] = title,
-                ["intro"] = (intro ?? "").Trim(),
+                ["intro"] = intro,
                 ["privacy"] = isPrivate ? "1" : "0"
             },
             referer: $"https://space.bilibili.com/{mid}/favlist");

@@ -48,6 +48,7 @@ public sealed partial class SearchPage : Page
     public SearchPage(string initialKeyword = "")
     {
         InitializeComponent();
+        IslandMotion.Attach(SearchInputHost, () => App.MainWindow?.SearchTask(SearchKeywordBox.Text));
         _syncingTabs = true;
         TabVideo.IsChecked = true;
         _syncingTabs = false;

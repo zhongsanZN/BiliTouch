@@ -223,7 +223,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         {
             _engine.ApplySettings(settings);
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void LoadTimeline(IEnumerable<RawDanmaku> items)
@@ -232,7 +232,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         {
             _engine.LoadTimeline(items, CurrentMediaTimeLocked());
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void SyncClock(double mediaTimeSeconds, double rate, bool isPlaying)
@@ -248,7 +248,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             // 仅在状态切入播放时唤醒渲染线程；稳态播放由高精帧时钟与 mpv 新帧信号驱动，避免高频 time-pos 事件风暴打满 DXGI 呈现队列导致掉帧
             wake = isPlaying && !wasPlaying;
         }
-        if (wake) _wakeRender?.Invoke();
+        if (wake) InvalidateOverlay();
     }
 
     public void ResetClock(double mediaTimeSeconds)
@@ -259,7 +259,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             _mediaStampTicks = Stopwatch.GetTimestamp();
             _engine.ResetPlayback(_mediaTimeBase);
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void ClearAll()
@@ -269,13 +269,13 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             _engine.ClearAll();
             _subtitleText = "";
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void SetEnabled(bool enabled)
     {
         lock (_sync) _engine.Enabled = enabled;
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void SetSubtitleText(string? text)
@@ -286,7 +286,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             if (_subtitleText == next) return;
             _subtitleText = next;
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     public void EmitComment(
@@ -311,7 +311,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         {
             _engine.EmitImmediate(text, colorRgb, mode, _lastViewportW, _lastViewportH, isSelf, sticker, emotes);
         }
-        _wakeRender?.Invoke();
+        InvalidateOverlay();
     }
 
     private void PrefetchEmoteUrl(string rawUrl)
@@ -358,7 +358,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 }
                 EmoteBytesCache[url] = bytes;
                 EmoteFailedUntil.TryRemove(url, out _);
-                if (!_disposed) _wakeRender?.Invoke();
+                if (!_disposed) InvalidateOverlay();
             }
             catch
             {
@@ -464,8 +464,19 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 _engine.EmitImmediate(samples[i % samples.Length], palette[i % palette.Length], mode, _lastViewportW, _lastViewportH);
             }
         }
+        InvalidateOverlay();
+    }
+
+    // 暂停时只响应内容变化。即使本次变为空屏，也要提交最后一帧纯视频。
+    private int _overlayInvalidated;
+
+    private void InvalidateOverlay()
+    {
+        Interlocked.Exchange(ref _overlayInvalidated, 1);
         _wakeRender?.Invoke();
     }
+
+    internal bool ConsumeInvalidation() => Interlocked.Exchange(ref _overlayInvalidated, 0) != 0;
 
     public bool NeedsContinuousTick()
     {
@@ -959,6 +970,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
     /// 在渲染线程中推进弹幕并把当前帧活跃弹幕快照到复用缓冲（全程持锁拷贝，绝不出锁访问 DanmakuEngine 内部可变列表）。
     /// 返回 true 表示本帧有可见弹幕或字幕需要合成；false 表示空画面，调用方可跳过双倍离屏 CopyResource。
     /// </summary>
+    internal double LastStepTime { get; private set; }
+
     public bool StepFrameSnapshot(float dipWidth, float dipHeight, out bool showOutline, out float fontSize, out string subtitle)
     {
         showOutline = true;
@@ -979,6 +992,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             var mediaTime = CurrentMediaTimeLocked();
             if (_engine.Enabled)
             {
+                LastStepTime = mediaTime;
                 var items = _engine.Step(mediaTime, wallDelta, dipWidth, dipHeight, _isPlaying);
                 for (var i = 0; i < items.Count; i++)
                     _frameSnapshot.Add(items[i]);

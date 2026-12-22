@@ -39,10 +39,25 @@ public partial class ApiClient
    var time=N(e,kind switch{"fans"=>"mtime","reply"=>"reply_time","at"=>"at_time",_=>"like_time"});
    var text=S(item,"source_content");if(text.Length==0)text=S(item,"target_reply_content");if(kind=="fans")text=S(e,"sign");
    var url=S(item,"uri");if(url.Length==0)url=S(item,"native_uri");
+   // A notification id is a feed cursor, never a comment id. Web and native
+   // links can describe different levels of the same conversation.
+   var links = url + " " + S(item, "native_uri");
+   long Anchor(string pattern)
+   {
+       var match = System.Text.RegularExpressions.Regex.Match(links, pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+       return long.TryParse(match.Groups[1].Value, out var value) ? value : 0;
+   }
+   var root = Anchor(@"[?&]comment_root_id=(\d+)");
+   if (root == 0) root = N(item, "root_id");
+   var reply = Anchor(@"[?&](?:comment_secondary_id|comment_id|rpid)=(\d+)");
+   if (reply == 0) reply = Anchor(@"#reply(\d+)");
+   if (reply == 0 && (S(item,"type") == "reply" || kind == "reply"))
+       reply = N(item, "source_id");
+   if (reply == 0) reply = root;
    var id=N(e,"id").ToString();if(kind=="fans")id=uid.ToString();
    var action=kind switch{"reply"=>"回复了你","at"=>"提到了你","like"=>"赞了你的内容",_=>"关注了你"};
    var total=N(e,"counts");if(kind=="like" && total>1)action="等 "+total+" 人赞了你的内容";
-   result.Add(new(){Id=kind+":"+id,Kind=kind,UserId=uid,UserName=name,Face=face,Timestamp=time,Title=name+" "+action,Text=text,TargetTitle=S(item,"title"),Cover=S(item,"image"),Url=url});
+   result.Add(new(){Id=kind+":"+id,Kind=kind,UserId=uid,UserName=name,Face=face,Timestamp=time,Title=name+" "+action,Text=text,TargetTitle=S(item,"title"),Cover=S(item,"image"),Url=url,ReplyId=reply,RootReplyId=root});
   }}
   if(kind=="fans")Add(O(data,"list"));else{Add(O(data,"items"));Add(O(O(data,"latest"),"items"));Add(O(O(data,"total"),"items"));}
   return result.GroupBy(x=>x.Id).Select(x=>x.First()).OrderByDescending(x=>x.Timestamp).ToList();

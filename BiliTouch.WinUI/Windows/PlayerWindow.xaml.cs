@@ -174,6 +174,7 @@ public sealed partial class PlayerWindow : Window
                 if (closeGen != _windowSessionGen) return;
                 try
                 {
+                    (WinUiSeamlessTransition.MainWindow as MainWindow)?.ReturnIslandTiles(this);
                     HidePlayer();
                     _isReusableHidden = true;
                 }
@@ -208,12 +209,11 @@ public sealed partial class PlayerWindow : Window
             // 若用户在收拢途中已迅速点开新视频（_windowSessionGen 已递进），绝不把新开的播放器窗口隐藏或清空
             if (expectedGen != _windowSessionGen) return;
             _isClosingSeamless = false;
-            _isReusableHidden = true;
-            try
+            if (!_isReusableHidden)
             {
-                HidePlayer();
+                try { HidePlayer(); } catch { }
+                _isReusableHidden = true;
             }
-            catch { }
             Player.ResetForReuse();
         }
 
@@ -419,10 +419,10 @@ public sealed partial class PlayerWindow : Window
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null)
     {
         Title = string.IsNullOrWhiteSpace(title) ? $"BiliTouch · {bvid}" : $"{title} - BiliTouch";
-        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph);
+        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice);
     }
 
     public Task PlayLocalFileAsync(string path, string? title = null)

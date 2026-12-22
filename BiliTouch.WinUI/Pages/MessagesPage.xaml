@@ -32,12 +32,39 @@
         <!-- 行 1：44px 四频道下划线标签栏（与首页/动态/我的/设置 TabsMargin=24,0,24,0 与 Spacing=4 像素级齐平） -->
         <Grid x:Name="TabBarHost" Grid.Row="1" HorizontalAlignment="Left" Margin="24,0,24,0">
             <StackPanel x:Name="TabsRow" Orientation="Horizontal" Spacing="4">
-                <RadioButton x:Name="TabPrivate" Content="私信" Tag="0" GroupName="MessageChannel"
-                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
-                <RadioButton x:Name="TabReply" Content="回复与@" Tag="1" GroupName="MessageChannel"
-                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
-                <RadioButton x:Name="TabLike" Content="收到的喜欢" Tag="2" GroupName="MessageChannel"
-                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
+                <RadioButton x:Name="TabPrivate" AutomationProperties.Name="私信" Tag="0" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" Click="OnChannelClick">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="私信" VerticalAlignment="Center" />
+                        <Border x:Name="PrivateBadge" Background="{StaticResource BiliUnreadDotBrush}" CornerRadius="9"
+                                Visibility="Collapsed" MinWidth="17" Height="17" Padding="4,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="PrivateBadgeCount" Foreground="White" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="TabReply" AutomationProperties.Name="回复与@" Tag="1" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" Click="OnChannelClick">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="回复与@" VerticalAlignment="Center" />
+                        <Border x:Name="ReplyBadge" Background="{StaticResource BiliUnreadDotBrush}" CornerRadius="9"
+                                Visibility="Collapsed" MinWidth="17" Height="17" Padding="4,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="ReplyBadgeCount" Foreground="White" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="TabLike" AutomationProperties.Name="收到的喜欢" Tag="2" GroupName="MessageChannel"
+                             Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" Click="OnChannelClick">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <TextBlock Text="收到的喜欢" VerticalAlignment="Center" />
+                        <Border x:Name="LikeBadge" Background="{StaticResource BiliUnreadDotBrush}" CornerRadius="9"
+                                Visibility="Collapsed" MinWidth="17" Height="17" Padding="4,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="LikeBadgeCount" Foreground="White" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                    </StackPanel>
+                </RadioButton>
                 <RadioButton x:Name="TabFans" Content="新增粉丝" Tag="3" GroupName="MessageChannel"
                              Style="{StaticResource BiliUnderlineTabStyle}" Checked="OnTabChecked" />
             </StackPanel>

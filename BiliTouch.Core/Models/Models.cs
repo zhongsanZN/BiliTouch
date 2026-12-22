@@ -256,6 +256,7 @@ public class VideoItem : System.ComponentModel.INotifyPropertyChanged
 /// <summary>视频详情</summary>
 public class VideoDetail
 {
+    public long? ReplyTotal { get; set; }
     public string Bvid { get; set; } = "";
     public string Title { get; set; } = "";
     public string Pic { get; set; } = "";
@@ -1186,7 +1187,7 @@ public class FavFolder : System.ComponentModel.INotifyPropertyChanged
     /// <summary>隐私状态: 0=公开 1=私密(接口不下发时按 0 处理)</summary>
     public int Privacy { get; set; }
 
-    public string PrivacyText => Privacy == 1 ? "私密" : "公开";
+    public string PrivacyText => Privacy switch { 1 => "私密", 0 => "公开", _ => "未确认" };
 }
 
 /// <summary>
@@ -1926,6 +1927,12 @@ public class AppSettings
     public string AudioOutputMode { get; set; } = "Auto";
     public string AudioOutputDevice { get; set; } = "auto";
 
+    public int LibraryPins { get; set; }
+    public bool? HoldToSpeed { get; set; }
+    public bool ReverseVolumeWheel { get; set; }
+    public int VolumeWheelStep { get; set; } = 5;
+    public int ResumeMode { get; set; }
+    public int PlayEndMode { get; set; }
     public bool PlayerTouchpadWebStyle { get; set; }
     public bool PlayerMouseClickTogglesControls { get; set; }
 }

@@ -134,6 +134,14 @@ public static partial class VideoCardContextMenuHelper
         };
         if (position is Point pt && double.IsFinite(pt.X) && double.IsFinite(pt.Y))
             flyout.ShowAt(anchor,new FlyoutShowOptions { Position=pt });
-        else flyout.ShowAt(anchor);
+        else if (anchor.XamlRoot is { } root)
+        {
+            var origin = anchor.TransformToVisual(root.Content).TransformPoint(new Point(0, 0));
+            var right = root.Size.Width - origin.X - anchor.ActualWidth;
+            var placement = right >= 286 ? FlyoutPlacementMode.RightEdgeAlignedTop
+                : origin.X >= 286 ? FlyoutPlacementMode.LeftEdgeAlignedTop
+                : origin.Y > root.Size.Height / 2 ? FlyoutPlacementMode.Top : FlyoutPlacementMode.Bottom;
+            flyout.ShowAt(anchor, new FlyoutShowOptions { Placement = placement });
+        }
     }
 }

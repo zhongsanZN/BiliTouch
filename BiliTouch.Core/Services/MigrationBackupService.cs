@@ -101,8 +101,8 @@ public static class MigrationBackupService
                     isPreMigration: true,
                     customPrefix: "pre-0.4.0",
                     flushCurrentSettings: false);
-                if (createdBackup != null)
-                    state.Pre040BackupId = createdBackup.BackupId;
+                if (createdBackup == null) throw new IOException("未能创建升级前备份");
+                state.Pre040BackupId = createdBackup.BackupId;
                 state.MigratedFromVersion = prevHint;
                 state.MigratedTo040At = DateTimeOffset.Now;
             }
@@ -170,6 +170,8 @@ public static class MigrationBackupService
         }
 
         Directory.CreateDirectory(backupDir);
+        var marker = Path.Combine(backupDir, ".incomplete");
+        File.WriteAllText(marker, "");
         var copiedNames = new List<string>();
         long totalBytes = 0;
 
@@ -177,16 +179,9 @@ public static class MigrationBackupService
         {
             var name = Path.GetFileName(src);
             var dst = Path.Combine(backupDir, name);
-            try
-            {
-                File.Copy(src, dst, overwrite: true);
-                copiedNames.Add(name);
-                totalBytes += new FileInfo(dst).Length;
-            }
-            catch (Exception ex)
-            {
-                CoreHost.ReportError(ex);
-            }
+            File.Copy(src, dst, overwrite: true);
+            copiedNames.Add(name);
+            totalBytes += new FileInfo(dst).Length;
         }
 
         var info = new MigrationBackupInfo
@@ -202,6 +197,7 @@ public static class MigrationBackupService
         };
 
         AtomicFile.WriteAllText(Path.Combine(backupDir, ManifestFileName), JsonSerializer.Serialize(info, JsonOpts));
+        File.Delete(marker);
         return info;
     }
 
@@ -213,6 +209,7 @@ public static class MigrationBackupService
 
         foreach (var dir in Directory.GetDirectories(BackupsRootDir))
         {
+            if (File.Exists(Path.Combine(dir, ".incomplete"))) continue;
             var manifestPath = Path.Combine(dir, ManifestFileName);
             try
             {
@@ -266,12 +263,17 @@ public static class MigrationBackupService
         var backupDir = Path.Combine(BackupsRootDir, backupId);
         if (!Directory.Exists(backupDir))
             return (false, 0, $"备份目录不存在：{backupId}");
+        if (File.Exists(Path.Combine(backupDir, ".incomplete")))
+            return (false, 0, "该备份未完成，请选择其他快照");
 
         try
         {
             // 还原前先自动留存一份安全快照，保证永不可逆丢失（若调用方刚建过 pre-rollback 保护快照则可跳过重复创建）
             if (createSafetyBackup)
-                CreateBackup($"还原 {backupId} 前自动保护", currentVersionText, "", isPreMigration: false, customPrefix: "pre-restore");
+            {
+                if (CreateBackup($"还原 {backupId} 前自动保护", currentVersionText, "", isPreMigration: false, customPrefix: "pre-restore") == null)
+                    return (false, 0, "未能创建安全快照，已取消还原");
+            }
 
             var restored = 0;
             SettingsStore.Instance.ExecuteWithDiskLock(() =>
@@ -322,9 +324,17 @@ public static class MigrationBackupService
         try
         {
             if (File.Exists(StateFilePath))
-                return JsonSerializer.Deserialize<MigrationStateRecord>(File.ReadAllText(StateFilePath)) ?? new();
+                return JsonSerializer.Deserialize<MigrationStateRecord>(File.ReadAllText(StateFilePath)) ?? throw new JsonException();
         }
-        catch { }
+        catch (JsonException)
+        {
+            var damaged = StateFilePath + ".damaged";
+            if (!File.Exists(damaged)) File.Copy(StateFilePath, damaged);
+            else if (File.ReadAllText(damaged) != File.ReadAllText(StateFilePath))
+                File.Copy(StateFilePath, damaged + $"-{Guid.NewGuid():N}");
+        }
+        catch (IOException ex) { CoreHost.ReportError(ex); }
+        catch (UnauthorizedAccessException ex) { CoreHost.ReportError(ex); }
         return new MigrationStateRecord();
     }
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using BiliTouch.Services;
+using BiliTouch.WinUI.Playback;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -78,7 +79,8 @@ public static class WinUiSeamlessTransition
         double cornerRadius = 8.0,
         Window? sourceWindow = null,
         int videoWidth = 0,
-        int videoHeight = 0)
+        int videoHeight = 0,
+        bool remember = true)
     {
         if (coverVisual == null || string.IsNullOrWhiteSpace(bvid)) return null;
         if (coverVisual.ActualWidth < 4 || coverVisual.ActualHeight < 4) return null;
@@ -99,8 +101,7 @@ public static class WinUiSeamlessTransition
             SourceElement = new WeakReference<FrameworkElement>(coverVisual),
             CapturedAtTick = Environment.TickCount64
         };
-        _pending = anchor;
-        _lastActive = anchor;
+        if (remember) _pending = _lastActive = anchor;
         return anchor;
     }
 
@@ -278,7 +279,8 @@ public static class WinUiSeamlessTransition
     /// 供 DWM 120Hz GPU Compositor 线程平滑插值，零 UI 线程回调。
     /// </summary>
     private static readonly (float t, double p)[] EntryCurve = BuildCurve(SpringMotion.HyperOmegaContainer, .28, 20);
-    private static readonly (float t, double p)[] ReturnCurve = BuildCurve(SpringMotion.HyperOmegaInterrupt, .25, 18);
+    internal const double ReturnSeconds = .34;
+    private static readonly (float t, double p)[] ReturnCurve = BuildCurve(17, ReturnSeconds, 40);
 
     // Normalize the finite spring and cancel its residual velocity at the destination.
     // t²(t-1) and its first derivative are both zero at the origin.
@@ -744,13 +746,36 @@ public static class WinUiSeamlessTransition
         _entryHost = null;
     }
 
-    /// <summary>
-    /// 100% GPU DirectComposition 合成线程驱动的退场逆向「一镜到底」：
-    /// 1) 在主窗口挂载 p=0 精确重合的壳体与等比封面并提交 1 帧；
-    /// 2) 启动单次原子 120Hz GPU ScopedBatch 后立刻回调 onReadyToHideSource() 隐藏播放器；
-    /// 3) 即使 Windows 激活主窗口焦点唤醒 UI 线程，DWM 合成线程全程稳锁 120Hz 丝滑收回源卡片；
-    /// 4) 落位后触发源卡片纯 GPU 弹性回弹并回调 onComplete() 后台静默释放播放器。
-    /// </summary>
+#if WINDOWS
+    // 同一 UI 线程的两个窗口共用 Compositor。镜像实际内容树，保留视频、弹幕与面板当前状态，
+    // 不读取 GPU 像素，也不在退出时重新构造加载界面。镜像随返回覆层一同释放。
+    private static SpriteVisual? MirrorForReturn(FrameworkElement? source, FrameworkElement host)
+    {
+        if (source is not { IsLoaded: true, ActualWidth: > 1, ActualHeight: > 1 }) return null;
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(source);
+            var compositor = visual.Compositor;
+            var surface = compositor.CreateVisualSurface();
+            surface.SourceVisual = visual;
+            surface.SourceSize = new((float)source.ActualWidth, (float)source.ActualHeight);
+            var brush = compositor.CreateSurfaceBrush(surface);
+            brush.Stretch = CompositionStretch.Fill;
+            var sprite = compositor.CreateSpriteVisual();
+            sprite.Size = new((float)host.Width, (float)host.Height);
+            sprite.Brush = brush;
+            ElementCompositionPreview.SetElementChildVisual(host, sprite);
+            return sprite;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Return surface unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
+#endif
+    /// <summary>主窗口先提交与播放器重合的画面，再接管收拢动画，临近落点时淡入卡片封面。</summary>
     public static bool PlayReturnMorph(
         Window targetWindow,
         Panel rootPanel,
@@ -761,7 +786,8 @@ public static class WinUiSeamlessTransition
         SeamlessAnchor? anchor,
         Rect? playerWindowScreenRect = null,
         Action? onReadyToHideSource = null,
-        Action? onComplete = null, bool fromPull = false)
+        Action? onComplete = null, bool fromPull = false,
+        FrameworkElement? stage = null, FrameworkElement? player = null, MpvSwapChainEngine? engine = null)
     {
         if (rootPanel.ActualWidth < 64 || rootPanel.ActualHeight < 64) return false;
         StopEntryMorph();
@@ -789,7 +815,7 @@ public static class WinUiSeamlessTransition
             {
                 endRadius = Math.Max(6.0, anchor.CornerRadius);
                 if (anchor.SourceElement != null && anchor.SourceElement.TryGetTarget(out var el) &&
-                    el.IsLoaded && el.Visibility == Visibility.Visible && el.ActualWidth >= 8 && el.ActualHeight >= 8)
+                    el.IsLoaded && el.XamlRoot == rootPanel.XamlRoot && el.Visibility == Visibility.Visible && el.ActualWidth >= 8 && el.ActualHeight >= 8)
                 {
                     try
                     {
@@ -804,7 +830,7 @@ public static class WinUiSeamlessTransition
                 }
             }
 
-            if (endRect.Width < 8 || endRect.Height < 8 || endRect.X < -rootW || endRect.X > rootW * 1.5 || endRect.Y < -rootH || endRect.Y > rootH * 1.5)
+            if (endRect.Width < 8 || endRect.Height < 8 || endRect.Right <= 0 || endRect.Left >= rootW || endRect.Bottom <= 0 || endRect.Top >= rootH)
             {
                 var cw = Math.Clamp(rootW * 0.22, 220, 340);
                 var ch = cw * 9.0 / 16.0;
@@ -816,16 +842,16 @@ public static class WinUiSeamlessTransition
             var shellW = Math.Max(16.0, shellStartRect.Width);
             var shellH = Math.Max(16.0, shellStartRect.Height);
 
-            var stageInShell = new Rect(
-                Math.Max(0, startRect.X - shellStartRect.X),
-                Math.Max(0, startRect.Y - shellStartRect.Y),
-                startRect.Width,
-                startRect.Height);
-            // The live pull already peeled the viewport out of the player. A second
-            // full-window shell here would grow the picture back to window size.
-            var (shell, chromeLayer, _) = fromPull
-                ? (new Border(), (Grid?)null, (Border?)null)
-                : BuildContinuousPlayerShell(shellW, shellH, stageInShell, null, isTabletPortrait: shellW < 720);
+            var shell = new Border
+            {
+                Width = shellW, Height = shellH,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top
+            };
+            // A pulled-out viewport no longer includes the surrounding window.
+#if WINDOWS
+            if (!fromPull) MirrorForReturn(player, shell);
+#endif
 
             var heroImg = new Image
             {
@@ -851,7 +877,23 @@ public static class WinUiSeamlessTransition
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Black)
             };
             heroCard.Children.Add(heroImg);
+            Visual? frame = null;
+#if WINDOWS
+            if (stage is { ActualWidth: > 0, ActualHeight: > 0 } && engine != null)
+            {
+                var video = new SwapChainPanel { Width = stage.ActualWidth, Height = stage.ActualHeight };
+                var picture = new Viewbox { Width = baseW, Height = baseH, Stretch = Stretch.Fill, Child = video };
+                heroCard.Children.Add(picture);
+                if (engine.TryMirrorFrame(video))
+                {
+                    _returnVideo = video;
+                    frame = ElementCompositionPreview.GetElementVisual(picture);
+                    frame.CenterPoint = new((float)(baseW / 2), (float)(baseH / 2), 0);
+                }
+                else heroCard.Children.Remove(picture);
+            }
 
+#endif
             var backdrop = new Border
             {
                 Background = new SolidColorBrush(Color.FromArgb(255, 6, 8, 12))
@@ -880,7 +922,6 @@ public static class WinUiSeamlessTransition
 
             var backdropVisual = ElementCompositionPreview.GetElementVisual(backdrop);
             var shellVisual = ElementCompositionPreview.GetElementVisual(shell);
-            var chromeVisual = chromeLayer != null ? ElementCompositionPreview.GetElementVisual(chromeLayer) : null;
             var heroVisual = ElementCompositionPreview.GetElementVisual(heroCard);
             var heroImgVisual = ElementCompositionPreview.GetElementVisual(heroImg);
             var compositor = heroVisual.Compositor;
@@ -897,13 +938,13 @@ public static class WinUiSeamlessTransition
             var initSx = Math.Max(0.02, startRect.Width / baseW);
             var initSy = Math.Max(0.02, startRect.Height / baseH);
             var (initArtSx, initArtSy) = SpringMotion.ComputeAspectPreservingInnerScale(initSx, initSy);
-            heroVisual.Properties.InsertVector3("Translation", new Vector3((float)startRect.X, (float)startRect.Y, 0f));
+            heroVisual.Properties.InsertVector3("Translation", new((float)startRect.X, (float)startRect.Y, 0f));
             heroVisual.Scale = new Vector3((float)initSx, (float)initSy, 1f);
             heroImgVisual.Scale = new Vector3((float)initArtSx, (float)initArtSy, 1f);
             clipGeom.CornerRadius = new Vector2(
                 (float)Math.Clamp(startRadius / initSx, 0, baseW * 0.5),
                 (float)Math.Clamp(startRadius / initSy, 0, baseH * 0.5));
-            shellVisual.Properties.InsertVector3("Translation", new Vector3((float)shellStartRect.X, (float)shellStartRect.Y, 0f));
+            shellVisual.Properties.InsertVector3("Translation", new((float)shellStartRect.X, (float)shellStartRect.Y, 0f));
             shellVisual.Scale = Vector3.One;
             shellVisual.Opacity = 1f;
             backdropVisual.Opacity = 0.22f;
@@ -912,7 +953,7 @@ public static class WinUiSeamlessTransition
             {
                 if (_returnGen != gen || !ReferenceEquals(_returnOverlay, overlay)) return;
 
-                var returnDurSec = fromPull ? .32 : .25;
+                var returnDurSec = ReturnSeconds;
                 var duration = TimeSpan.FromSeconds(returnDurSec);
                 var linear = compositor.CreateLinearEasingFunction();
                 var samples = ReturnCurve;
@@ -924,12 +965,15 @@ public static class WinUiSeamlessTransition
                 var shellPosAnim = compositor.CreateVector3KeyFrameAnimation();
                 var shellScaleAnim = compositor.CreateVector3KeyFrameAnimation();
                 var shellOpacityAnim = compositor.CreateScalarKeyFrameAnimation();
-                var chromeOpacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                var videoOpacity = compositor.CreateScalarKeyFrameAnimation();
+                videoOpacity.InsertKeyFrame(0, 1);
+                videoOpacity.InsertKeyFrame(.32f, 1);
+                videoOpacity.InsertKeyFrame(.88f, heroImg.Source != null ? 0 : 1);
                 var backdropOpacityAnim = compositor.CreateScalarKeyFrameAnimation();
 
                 heroPosAnim.Duration = heroScaleAnim.Duration = artScaleAnim.Duration = radiusAnim.Duration =
                     shellPosAnim.Duration = shellScaleAnim.Duration = shellOpacityAnim.Duration =
-                    chromeOpacityAnim.Duration = backdropOpacityAnim.Duration = duration;
+                    videoOpacity.Duration = backdropOpacityAnim.Duration = duration;
 
                 foreach (var (t, spring) in samples)
                 {
@@ -948,11 +992,13 @@ public static class WinUiSeamlessTransition
                     artScaleAnim.InsertKeyFrame(t, new Vector3((float)artSx, (float)artSy, 1f), linear);
                     radiusAnim.InsertKeyFrame(t, new Vector2(rx, ry), linear);
 
-                    var sRect = SpringMotion.InterpolateRect(shellStartRect, endRect, p);
+                    // Keep the stage inside the shell registered to the foreground video at every sample.
+                    var sRect = new Rect(rect.X - (startRect.X - shellStartRect.X) * rect.Width / startRect.Width,
+                        rect.Y - (startRect.Y - shellStartRect.Y) * rect.Height / startRect.Height,
+                        shellW * rect.Width / startRect.Width, shellH * rect.Height / startRect.Height);
                     shellPosAnim.InsertKeyFrame(t, new Vector3((float)sRect.X, (float)sRect.Y, 0f), linear);
                     shellScaleAnim.InsertKeyFrame(t, new Vector3((float)Math.Max(0.02, sRect.Width / shellW), (float)Math.Max(0.02, sRect.Height / shellH), 1f), linear);
                     shellOpacityAnim.InsertKeyFrame(t, (float)(1.0 - SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.14, 0.80))), linear);
-                    chromeOpacityAnim.InsertKeyFrame(t, (float)(1.0 - SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.42))), linear);
                     backdropOpacityAnim.InsertKeyFrame(t, (float)((1.0 - SpringMotion.SmoothStep(SpringMotion.StageProgress(p, 0.0, 0.72))) * 0.22), linear);
                 }
 
@@ -964,22 +1010,35 @@ public static class WinUiSeamlessTransition
                 shellVisual.StartAnimation("Translation", shellPosAnim);
                 shellVisual.StartAnimation("Scale", shellScaleAnim);
                 shellVisual.StartAnimation("Opacity", shellOpacityAnim);
-                chromeVisual?.StartAnimation("Opacity", chromeOpacityAnim);
-                backdropVisual.StartAnimation("Opacity", backdropOpacityAnim);
-                batch.End();
-
-                batch.Completed += (_, _) =>
+                frame?.StartAnimation("Scale", artScaleAnim);
+                frame?.StartAnimation("Opacity", videoOpacity);
+                if (liveSourceEl == null || heroImg.Source == null)
                 {
+                    // Local files and recycled source tiles have no matching artwork to land on.
+                    var fade = compositor.CreateScalarKeyFrameAnimation();
+                    fade.Duration = duration;
+                    fade.InsertKeyFrame(.68f, 1);
+                    fade.InsertKeyFrame(1, 0);
+                    heroVisual.StartAnimation("Opacity", fade);
+                }
+                backdropVisual.StartAnimation("Opacity", backdropOpacityAnim);
+                var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(ReturnSeconds + .35) };
+                void Land()
+                {
+                    watchdog.Stop();
                     if (_returnGen != gen || !ReferenceEquals(_returnOverlay, overlay)) return;
                     StopReturnMorph(invokeComplete: true);
                     PlaySourceCardLandingBounce(liveSourceEl);
-                };
-                var hideCb = _returnPendingHideSource;
-                _returnPendingHideSource = null;
-                hideCb?.Invoke();
+                }
+                batch.Completed += (_, _) => rootPanel.DispatcherQueue.TryEnqueue(Land);
+                watchdog.Tick += (_, _) => Land();
+                _returnCancelLaunch = watchdog.Stop;
+                watchdog.Start();
+                batch.End();
             }
 
-            // 等待主窗口 DWM 真实提交 2 个合成帧（确保 p=0 壳体+封面已呈现在主窗口交换链上）后再起飞并隐身播放器，彻底消除退出闪烁！
+            // Commit the stationary proxy first. Activating a covered HWND can
+            // block for multiple frames, so no animation clock runs across it.
             var renderTicks = 0;
             var launched = false;
             EventHandler<object>? onRendered = null;
@@ -999,7 +1058,17 @@ public static class WinUiSeamlessTransition
                 if (launched || _returnGen != gen) return;
                 CancelLaunch();
                 _returnCancelLaunch = null;
-                StartReturnBatch();
+                var hide = _returnPendingHideSource;
+                _returnPendingHideSource = null;
+                try
+                {
+                    hide?.Invoke();
+                    if (!rootPanel.DispatcherQueue.TryEnqueue(StartReturnBatch)) StartReturnBatch();
+                }
+                catch (Exception)
+                {
+                    if (_returnGen == gen) StopReturnMorph(invokeComplete: true);
+                }
             }
 
             _returnPendingHideSource = onReadyToHideSource;
@@ -1028,6 +1097,9 @@ public static class WinUiSeamlessTransition
         }
     }
 
+#if WINDOWS
+    private static SwapChainPanel? _returnVideo;
+#endif
     private static Action? _returnPendingHideSource;
     private static Action? _returnCancelLaunch;
 
@@ -1071,6 +1143,13 @@ public static class WinUiSeamlessTransition
         var cancel = _returnCancelLaunch;
         _returnCancelLaunch = null;
         cancel?.Invoke();
+#if WINDOWS
+        if (_returnVideo is { } video)
+        {
+            _returnVideo = null;
+            MpvSwapChainEngine.ReleaseMirror(video);
+        }
+#endif
         if (_returnOverlay != null && _returnHost != null)
         {
             try { _returnHost.Children.Remove(_returnOverlay); } catch { }

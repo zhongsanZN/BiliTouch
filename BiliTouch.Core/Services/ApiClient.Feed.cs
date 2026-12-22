@@ -386,6 +386,8 @@ public partial class ApiClient
             {
                 detail.ViewCount = GetLong(st, "view");
                 detail.LikeCount = GetLong(st, "like");
+                if (st.TryGetProperty("reply", out var reply) && long.TryParse(reply.ToString(), out var countReply) && countReply >= 0)
+                    detail.ReplyTotal = countReply;
                 detail.DanmakuCount = GetLong(st, "danmaku");
                 // 操作栏要显示计数(2026-09-26 改成"图标 + 数量"那套)
                 detail.CoinCount = GetLong(st, "coin");

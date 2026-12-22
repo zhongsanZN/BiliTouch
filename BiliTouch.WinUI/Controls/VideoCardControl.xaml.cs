@@ -194,6 +194,7 @@ public sealed partial class VideoCardControl : UserControl
     private void OnCardPointerEntered(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch) return;
+        MoreBtn.Opacity = 1;
         UpdateCoverCenterPoint();
         CoverImg.Scale = new Vector3(1.04f, 1.04f, 1f);
         StatsBadge.Opacity = 0;
@@ -202,6 +203,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnCardPointerExited(object sender, PointerRoutedEventArgs e)
     {
+        MoreBtn.Opacity = 0.72;
         RootPanel.Scale = Vector3.One;
         CoverImg.Scale = Vector3.One;
         StatsBadge.Opacity = 1;
@@ -277,7 +279,7 @@ public sealed partial class VideoCardControl : UserControl
     {
         var item = Item;
         if (item == null) return;
-        VideoCardContextMenuHelper.ShowAt(CoverHost, item, options: BuildMenuOptions());
+        VideoCardContextMenuHelper.ShowAt(MoreBtn, item, options: BuildMenuOptions());
     }
 
     private VideoCardMenuOptions BuildMenuOptions() => new()

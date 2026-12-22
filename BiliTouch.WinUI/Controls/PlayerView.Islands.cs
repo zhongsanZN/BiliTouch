@@ -17,7 +17,7 @@ public sealed partial class PlayerView
     internal void SeekIsland(double seconds)
     {
         if (!_disposed && IslandDuration>0 && double.IsFinite(seconds))
-            _engine?.Seek(TimeSpan.FromSeconds(Math.Clamp(seconds,0,IslandDuration)));
+            SeekByUser(TimeSpan.FromSeconds(Math.Clamp(seconds,0,IslandDuration)));
     }
     internal bool Listening => _listenMode;
     internal bool IslandMuted => _engine?.IsMuted == true || _engine?.Volume == 0;

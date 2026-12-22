@@ -44,8 +44,11 @@ public sealed partial class DynamicDetailPage : Page
     private EmotePickerControl? _emotePicker;
     private bool _initialized;
 
-    public DynamicDetailPage(DynamicItem item)
+    private MessageNotification? _notice;
+
+    public DynamicDetailPage(DynamicItem item, MessageNotification? notice = null)
     {
+        _notice = notice;
         InitializeComponent();
         _item = item;
         MainCard.IsDetail = true;
@@ -250,6 +253,19 @@ public sealed partial class DynamicDetailPage : Page
             CommentHeader.Text = total > 0 ? $"评论 ({VideoItem.FormatCount(total)})" : "评论";
             long.TryParse(oid, out var oidNum);
 
+            CommentItem? focused = null;
+            if (reset && _notice is { } notice)
+            {
+                focused = await CoreSvc.Api.FindNoticeThreadAsync(oidNum, type, notice.ReplyId, notice.RootReplyId);
+                if (gen != _commentGen) return;
+                if (focused != null) items.Insert(0, focused);
+                else
+                {
+                    CommentsStatusText.Text = "暂时找不到这条评论，可能已删除或不可见";
+                    CommentsStatusText.Visibility = Visibility.Visible;
+                }
+                _notice = null;
+            }
             foreach (var c in items)
             {
                 if (c.Rpid > 0 && !_seenRpids.Add(c.Rpid)) continue;
@@ -281,6 +297,11 @@ public sealed partial class DynamicDetailPage : Page
                     _seenRpids.Remove(deleted.Rpid);
                 };
                 CommentsStack.Children.Add(ctrl);
+                if (ReferenceEquals(c, focused))
+                {
+                    ctrl.HighlightNotice();
+                    DispatcherQueue.TryEnqueue(() => { if (gen == _commentGen && ctrl.IsLoaded) ctrl.StartBringIntoView(); });
+                }
             }
 
             _page++;

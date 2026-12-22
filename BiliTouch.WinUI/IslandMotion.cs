@@ -131,60 +131,104 @@ internal static class IslandMotion
     internal static void Attach(FrameworkElement source, Func<IslandTask?> get, Controls.PlayerView? player = null)
     {
         Point start = default;
-        uint? id = null;
         MainWindow? owner = null;
+        UIElement? root = null;
+        Pointer? active = null;
         IslandTask? drag = null;
         long suppressed = 0;
+        PointerEventHandler move = null!, release = null!, cancel = null!;
+        move = Move;
+        release = Release;
+        cancel = CancelPointer;
         void Cancel()
         {
-            id = null;
+            if (root == null || active == null) return;
+            var surface = root;
+            var pointer = active;
+            root = null;
+            active = null;
+            surface.RemoveHandler(UIElement.PointerMovedEvent, move);
+            surface.RemoveHandler(UIElement.PointerReleasedEvent, release);
+            surface.RemoveHandler(UIElement.PointerCanceledEvent, cancel);
+            surface.PointerCaptureLost -= Lost;
+            surface.PointerExited -= Exit;
             if (drag == null) return;
             suppressed = Environment.TickCount64;
             drag = null;
             owner?.EndDrag();
-            source.ReleasePointerCaptures();
+            surface.ReleasePointerCapture(pointer);
         }
-        source.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_,e) =>
+        void CancelPointer(object sender, PointerRoutedEventArgs e)
         {
-            var p = e.GetCurrentPoint(source);
-            if (!p.Properties.IsRightButtonPressed || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
-            owner = Helpers.WinUiSeamlessTransition.MainWindow as MainWindow;
-            if (owner == null || (player == null && owner.Content.XamlRoot != source.XamlRoot)) return;
-            start = p.Position;
-            id = e.Pointer.PointerId;
-        }), true);
-        source.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
+            if (active?.PointerId == e.Pointer.PointerId) Cancel();
+        }
+        void Exit(object sender, PointerRoutedEventArgs e)
         {
-            if (id != e.Pointer.PointerId || owner == null) return;
-            var p = e.GetCurrentPoint(source);
-            if (!p.Properties.IsRightButtonPressed) { Cancel(); return; }
+            if (ReferenceEquals(e.OriginalSource, root) && drag == null) CancelPointer(sender,e);
+        }
+        void Lost(object sender, PointerRoutedEventArgs e)
+        {
+            // A ButtonBase or TextBox may lose *its own* capture during the
+            // transfer. Keep the root subscription until this press ends.
+            if (!ReferenceEquals(e.OriginalSource,root) || active?.PointerId != e.Pointer.PointerId) return;
+            var properties = e.GetCurrentPoint(root).Properties;
+            // Some mouse drivers report capture loss before PointerReleased, with
+            // PointerUpdateKind.Other. Only commit an actual button-up on a live drag.
+            if (drag != null && !properties.IsCanceled && !properties.IsRightButtonPressed &&
+                properties.PointerUpdateKind is Microsoft.UI.Input.PointerUpdateKind.RightButtonReleased or
+                    Microsoft.UI.Input.PointerUpdateKind.Other)
+                Release(sender,e);
+            else Cancel();
+        }
+        void Release(object sender, PointerRoutedEventArgs e)
+        {
+            if (active?.PointerId != e.Pointer.PointerId || owner == null) return;
+            if (drag == null) { Cancel(); return; }
+            e.Handled = true;
+            owner.MoveDrag(e);
+            var apply = owner.DropAction();
+            Cancel();
+            if (apply != null) source.DispatcherQueue.TryEnqueue(() => apply());
+        }
+        void Move(object sender, PointerRoutedEventArgs e)
+        {
+            if (root == null || active?.PointerId != e.Pointer.PointerId || owner == null) return;
+            var p = e.GetCurrentPoint(root);
+            if (!p.Properties.IsRightButtonPressed) { Release(sender,e); return; }
             if (drag == null)
             {
                 if (Math.Abs(p.Position.X-start.X)+Math.Abs(p.Position.Y-start.Y)<6) return;
                 var item = get();
-                if (item == null || !source.CapturePointer(e.Pointer)) { id = null; return; }
+                if (item == null) { Cancel(); return; }
+                root.CapturePointer(e.Pointer);
+                if (root == null) return;
                 drag = item;
                 owner.BeginDrag(item, player, Cancel);
+                (root as FrameworkElement)?.UpdateLayout();
             }
             suppressed = Environment.TickCount64;
             owner.MoveDrag(e);
             e.Handled = true;
-        }), true);
-        source.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_,e) =>
+        }
+        source.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_,e) =>
         {
-            if (id != e.Pointer.PointerId) return;
-            id = null;
-            if (drag == null || owner == null) return;
-            e.Handled = true;
-            suppressed = Environment.TickCount64;
-            owner.MoveDrag(e);
-            var apply = owner.DropAction();
+            if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
+                !e.GetCurrentPoint(source).Properties.IsRightButtonPressed) return;
             Cancel();
-            // Let WinUI finish routing PointerReleased and capture loss before moving windows.
-            if (apply!=null) source.DispatcherQueue.TryEnqueue(() => apply());
+            owner = Helpers.WinUiSeamlessTransition.MainWindow as MainWindow;
+            var xamlRoot = source.XamlRoot;
+            if (owner == null || xamlRoot?.Content is not UIElement content ||
+                (player == null && owner.Content?.XamlRoot != xamlRoot)) return;
+            root = content;
+            active = e.Pointer;
+            start = e.GetCurrentPoint(root).Position;
+            root.AddHandler(UIElement.PointerMovedEvent, move, true);
+            root.AddHandler(UIElement.PointerReleasedEvent, release, true);
+            root.AddHandler(UIElement.PointerCanceledEvent, cancel, true);
+            root.PointerCaptureLost += Lost;
+            root.PointerExited += Exit;
         }), true);
-        source.PointerCaptureLost += (_,_) => Cancel();
-        source.PointerCanceled += (_,_) => Cancel();
+        source.Unloaded += (_,_) => Cancel();
         source.RightTapped += (_,e) => { if (drag != null || Environment.TickCount64 - suppressed < 180) e.Handled = true; };
     }
 }
