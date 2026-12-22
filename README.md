@@ -14,7 +14,7 @@ Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
 ## 0.5.1 有哪些变化
 
-把搜索留在超级岛上，切回去接着找。打开消息就能看到有未读的栏目，点「查看」可以回到对应评论。再打开看过的视频时，可以选择从上次离开的地方继续。
+把搜索留在超级岛上，切回去接着找。打开消息就能看到有未读的栏目，点「查看」可以回到对应评论。再打开看过的视频时，可以选择从上次离开的地方继续。想重看一遍，点进度条上方的「从头播放」就行。
 
 | 把搜索框拖进超级岛 | 在实际设置页里调手势 |
 | :---: | :---: |
@@ -27,16 +27,18 @@ Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 - **桌面体验**　启动窗口避开任务栏，托盘图标适配系统缩放。右键托盘可直达搜索、稍后再看、设置和已打开的播放器。首页直播增加「关注」入口。
 - **网络与滚动**　延续 0.5.0 系列对 Windows 10 封面加载、触控板滚动和超级岛触摸操作的修复，增加图片解析失败时的 IPv4 回退和可选更新镜像。
 
+感谢 [@bgGuo](https://github.com/bgGuo) 在 [PR #5](https://github.com/zhongsanZN/BiliTouch/pull/5) 里加上「从头播放」浮窗和双指轻点菜单，还专门换了台电脑，反复测了续播后往回拖又跳回原处的问题。
+
 ## 下载安装
 
-到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。下表是 0.5.1 的文件名。旧版本的平台支持以各自的附件为准。
+到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。也可以直接点击下表中的文件名下载 0.5.1。旧版本的平台支持以各自的附件为准。
 
 | 系统和处理器 | 选择这个文件 |
 | :--- | :--- |
-| Windows x64 · Intel / AMD | `BiliTouch-0.5.1-setup.exe` |
-| Windows ARM64 · 骁龙版 Surface 等 | `BiliTouch-0.5.1-setup-arm64.exe` |
-| Linux（实验性） x64 | `BiliTouch-0.5.1-linux-x64.tar.gz` |
-| Linux（实验性） ARM64 | `BiliTouch-0.5.1-linux-arm64.tar.gz` |
+| Windows x64 · Intel / AMD | [`BiliTouch-0.5.1-setup.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-setup.exe) |
+| Windows ARM64 · 骁龙版 Surface 等 | [`BiliTouch-0.5.1-setup-arm64.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-setup-arm64.exe) |
+| Linux（实验性） x64 | [`BiliTouch-0.5.1-linux-x64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-linux-x64.tar.gz) |
+| Linux（实验性） ARM64 | [`BiliTouch-0.5.1-linux-arm64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-linux-arm64.tar.gz) |
 
 **Windows**　安装包自带 .NET 10、Windows App SDK 与 libmpv，按需离线安装相应架构的 VC++ 运行库。后续可在应用内检查更新。
 
@@ -52,7 +54,7 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 
 | 场景 | 操作 |
 | :--- | :--- |
-| 触摸屏看视频 | 横滑调整进度，左侧上下滑调亮度，右侧上下滑调音量，长按临时加速 |
+| 触摸屏看视频 | 横滑调整进度，左侧上下滑调亮度，右侧上下滑调音量，长按临时加速，双指轻点打开播放菜单 |
 | 触控板 | 双指滚动浏览信息流，在「设置 → 播放」可开启双指横滑调整进度，或反转播放区域的滚动音量方向 |
 | 鼠标 | 右键视频卡片打开菜单，按住右键拖入超级岛。滚轮调音量的步长可选 1%、2% 或 5% |
 | 评论与收藏 | 点评论图片在栏内查看，长按收藏可选收藏夹，长按点赞可一键三连 |
