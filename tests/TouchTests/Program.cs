@@ -51,6 +51,11 @@ internal static class Program
             else if(args.Contains("--ci")) RunCiSuite();
             else if(args.Contains("--foundation")) FoundationTests.Run(Check);
             else if(args.Contains("--audit-fixes")) AuditFixesTests.Run(Check);
+            else if(args.Contains("--v041-fixes")) V041StabilizationTests.Run(Check);
+            else if(args.Contains("--v043-fixes")) V043AuditFixesTests.Run(Check);
+            else if(args.Contains("--v045-fixes")) V045FeedbackFixesTests.Run(Check);
+            else if(args.Contains("--v051-fixes")) V051FeedbackTests.Run(Check);
+            else if(args.Contains("--v050-fixes")) V050FeedbackFixesTests.Run(Check);
             else if(args.Contains("--decoder-settings")) VideoDecodeTests.Settings(Check);
             else if(args.Contains("--decoder-hardware")) VideoDecodeTests.Hardware(Check, args);
             else if(args.Contains("--precision-touchpad")) PrecisionTouchpadTests.Run(Check);
@@ -198,6 +203,12 @@ internal static class Program
         Release034Tests.Run(Check);
         CommentFixesTests.Run(Check);
         FollowSortTests.Run(Check, Artifacts);
+        CorePlaybackTests.Run(Check);
+        V041StabilizationTests.Run(Check);
+        V043AuditFixesTests.Run(Check);
+        V045FeedbackFixesTests.Run(Check);
+        V050FeedbackFixesTests.Run(Check);
+        V051FeedbackTests.Run(Check);
     }
 
     private static void Check(bool condition, string description)

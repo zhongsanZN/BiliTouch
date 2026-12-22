@@ -1,5 +1,25 @@
 # BiliTouch 系统架构总览
 
+WinUI 3 分支的桌面多任务入口见 [超级岛与共享转场](超级岛-WinUI.md)。下文的 WPF / LibVLC 说明适用于旧宿主。
+
+### 共用界面与播放状态
+
+Windows 使用 WinUI 3 与 libmpv 的 D3D11 输出。Linux（实验性）由 BiliTouch.Linux.Uno 链接界面、Core 和资源，在 Shims 里适配桌面平台与 Skia 输出。[构建和运行](Linux-打包.md)
+
+每个播放器分别记录历史上报节流状态。切换稿件或分 P 先结算旧进度并清理时间轴，新流首帧就绪且账号匹配才允许上报。切画质复用当前分 P 的弹幕。手动定位让未完成的续播请求失效。
+
+### WinUI 入门与消息
+
+- `MainWindow.Guide.cs` 通过主窗口导航和 `SettingsPage.GuideTarget` 选择真实页面。分页器落位后根据控件坐标在遮罩上开孔，控件仍使用原本的设置和保存逻辑。退出时恢复原页与滚动位置。
+- 搜索与页面入口共用 `IslandMotion.Attach`。松开时先确定目标，再撤掉占位和指针捕获，最后把任务提交到选中的位置。收岛时显式传入目标，避免改写下一次入场的来源。
+- `CoreMessageUnreadService` 同时驱动侧栏和消息分栏。只在当前分栏首页请求成功后确认相应未读。通知的分页游标与评论 ID 分开保存，视频和动态共用 `FindNoticeThreadAsync` 查找指定评论。
+
+### WinUI 播放合成与托盘
+
+- `MpvSwapChainEngine` 将 `video-timing-offset` 置零，避免 libmpv 在共享渲染线程上提前等待下一帧。活跃滚动弹幕按显示器时钟推进，复用缓存视频纹理。静止画面按需更新，关闭最后一条覆盖内容也要提交一帧。`--ui-audit` 配合 `BILITOUCH_DM_BENCH` 指向本地视频时，`frames.csv` 记录逐次提交和视频更新，`states.csv` 记录暂停、清屏、跳转和恢复后的计数。前者仅反映应用提交时间。
+- 返回动画在主窗口临时创建第二个 `SwapChainPanel` 引用原交换链，不接管播放、改变分辨率或回读显存。`CompositionVisualSurface` 单独镜像播放器外围界面。完成、取消和超时共用 `StopReturnMorph` 解绑，之后再回收或隐藏播放会话。
+- `WinUiTrayService` 处理 Shell 图标注册、任务栏重建和缩放变更。`TrayMenuWindow` 独立测量菜单和屏幕工作区，关闭菜单与恢复主窗口分开。`BILITOUCH_TRAY_AUDIT=1` 配合 `--ui-audit` 验证显示和隐藏两种情况。
+
 > 技术栈：**WPF · .NET 10 (`net10.0-windows` / x64) · LibVLC 3.0.24 · Direct3D11/D3D9 合成 · WebView2**
 
 ## 1. 顶层分层

@@ -62,8 +62,22 @@ internal static class Release034Tests
         check(issText.Contains($"#define MyAppVersion \"{csprojVer}\"", StringComparison.Ordinal)
               && issText.Contains($"#define MyFileVersion \"{fileVer}\"", StringComparison.Ordinal),
             $"installer.iss defines {csprojVer} and {fileVer}");
-        check(psText.Contains("BiliTouch.csproj", StringComparison.Ordinal),
-            "发布.ps1 reads default version from BiliTouch.csproj single source of truth");
+        check(psText.Contains("BiliTouch.WinUI.csproj", StringComparison.Ordinal)
+              || psText.Contains("BiliTouch.csproj", StringComparison.Ordinal),
+            "发布.ps1 reads default version from csproj single source of truth");
+
+        var winuiCsprojPath = Path.Combine(root, "BiliTouch.WinUI", "BiliTouch.WinUI.csproj");
+        var issV04Path = Path.Combine(root, "Publish", "installer-v04.iss");
+        if (File.Exists(winuiCsprojPath) && File.Exists(issV04Path))
+        {
+            var winuiVer = System.Xml.Linq.XDocument.Load(winuiCsprojPath).Descendants("Version").FirstOrDefault()?.Value?.Trim() ?? "";
+            var issV04Text = File.ReadAllText(issV04Path);
+            var winuiFileVer = winuiVer.Split('-')[0] + ".0";
+            check(!string.IsNullOrEmpty(winuiVer)
+                  && issV04Text.Contains($"#define MyAppVersion \"{winuiVer}\"", StringComparison.Ordinal)
+                  && issV04Text.Contains($"#define MyFileVersion \"{winuiFileVer}\"", StringComparison.Ordinal),
+                $"installer-v04.iss matches BiliTouch.WinUI.csproj ({winuiVer} / {winuiFileVer})");
+        }
     }
 
     private static void TestPressRingAdorner(Action<bool, string> check)

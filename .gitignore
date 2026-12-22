@@ -10,6 +10,7 @@ obj/
 发布包/
 Publish/*
 !Publish/installer.iss
+!Publish/installer-v04.iss
 !Publish/ChineseSimplified.isl
 !Publish/github_release.py
 !Publish/RELEASE_POLICY.md

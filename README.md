@@ -8,7 +8,7 @@
 
 Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
-[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.1 更新说明](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/release-notes/v0.5.1.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/feat/v0.4-winui3) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues)
+[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.1 更新说明](docs/release-notes/v0.5.1.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues)
 
 </div>
 
@@ -21,7 +21,7 @@ Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 | ![首页搜索框与超级岛空位同时高亮](docs/guide-island.png) | ![深色模式下聚焦双指横滑、长按加速与音量方向](docs/guide-gestures.png) |
 
 - **第一次打开**　点「带我试试」，跟着六步引导直接调外观、快捷入口、播放布局和手势。随时可从「设置 → 使用入门」再走一遍。
-- **超级岛**　按住鼠标右键把视频、动态、页面标题或搜索框拖进空位。空搜索框用来发起新搜索，带关键词的搜索框保留这次查询。在侧栏固定收藏和稍后再看，不占用岛的位置。[了解超级岛](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/超级岛-WinUI.md)
+- **超级岛**　按住鼠标右键把视频、动态、页面标题或搜索框拖进空位。空搜索框用来发起新搜索，带关键词的搜索框保留这次查询。在侧栏固定收藏和稍后再看，不占用岛的位置。[了解超级岛](docs/超级岛-WinUI.md)
 - **播放与弹幕**　Windows 播放器按显示刷新节奏更新滚动弹幕，改善低帧率视频上的弹幕卡顿。关闭视频、收进岛和重新展开时，画面与两侧任务一起过渡。切换分 P 和画质时保留正确的弹幕与进度。
 - **消息与评论**　按栏目刷新未读，私信按会话确认。带定位信息的通知可以打开视频或动态下的原评论和楼中楼。切换视频时清除上一条的评论数。
 - **桌面体验**　启动窗口避开任务栏，托盘图标适配系统缩放。右键托盘可直达搜索、稍后再看、设置和已打开的播放器。首页直播增加「关注」入口。
@@ -42,7 +42,7 @@ Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
 **Windows**　安装包自带 .NET 10、Windows App SDK 与 libmpv，按需离线安装相应架构的 VC++ 运行库。后续可在应用内检查更新。
 
-**Linux（实验性）**　需要 X11 或 XWayland、fontconfig 和系统的 `libmpv.so.2`。内嵌网页还需要 WebKitGTK 4.1。解压到独立目录，运行 `./bilitouch-run.sh` 试用，或运行 `./install.sh` 安装到当前用户。暂用手动更新，窗口、输入法、托盘和视频输出表现取决于桌面环境。[安装、升级和回退](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/Linux-打包.md)
+**Linux（实验性）**　需要 X11 或 XWayland、fontconfig 和系统的 `libmpv.so.2`。内嵌网页还需要 WebKitGTK 4.1。解压到独立目录，运行 `./bilitouch-run.sh` 试用，或运行 `./install.sh` 安装到当前用户。暂用手动更新，窗口、输入法、托盘和视频输出表现取决于桌面环境。[安装、升级和回退](docs/Linux-打包.md)
 
 GitHub 自动生成的 Source code 是源码。需要直接运行客户端时，请选择上表里的安装包或压缩包。
 
@@ -65,7 +65,7 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 - **动态和个人内容**　浏览关注动态、历史、收藏、稍后再看和缓存。搜索支持视频、直播间、番剧与用户。
 - **外观**　可调整界面缩放、字体、主题色、明暗模式与装扮。窗口特效取决于系统支持。
 
-[版本记录](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/RELEASES.md) · [架构说明](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/ARCHITECTURE.md) · [改动说明](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/MODIFICATIONS.md) · [上游鸣谢](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/ACKNOWLEDGEMENTS.md)
+[版本记录](docs/RELEASES.md) · [架构说明](docs/ARCHITECTURE.md) · [改动说明](docs/MODIFICATIONS.md) · [上游鸣谢](docs/ACKNOWLEDGEMENTS.md)
 
 ## 快捷键
 
@@ -83,7 +83,9 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 
 ## 从源码构建
 
-本页所在的 main 保留早期 WPF 工程。当前 Windows 和 Linux 源码都在 [WinUI 开发分支](https://github.com/zhongsanZN/BiliTouch/tree/feat/v0.4-winui3)。复现某一发行版时，请检出该版本的标签。Linux 构建见 [Linux（实验性）](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/Linux-打包.md)。
+默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.1](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.1)。
+
+Windows 开发请在 `BiliTouch.sln` 中选择 `BiliTouch.WinUI` 作为启动项目。`BiliTouch/` 下的 WPF 工程用于兼容性回归，资源也由当前版本复用。Linux 构建见[打包说明](docs/Linux-打包.md)。
 
 构建 Windows 版需要 Windows 10+ 和 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（x64 或 ARM64）。在仓库根目录执行下列命令。
 
@@ -95,6 +97,6 @@ WinUI 版从 `../.tools/libmpv/win-x64/` 或 `../.tools/libmpv/win-arm64/` 读�
 
 ## 来源与许可
 
-BiliTouch 由中三独立维护，基于 ABing（ABING1111）的 [BiliDesk](https://github.com/ABING1111/BiliDesk) 开发，保留上游署名与 [GPL-3.0](LICENSE) 许可。上游贡献与本分支改动分别记录在 [鸣谢](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/ACKNOWLEDGEMENTS.md)、[NOTICE](NOTICE) 和 [改动说明](https://github.com/zhongsanZN/BiliTouch/blob/feat/v0.4-winui3/docs/MODIFICATIONS.md)。字体、依赖和美术资源遵循各自的许可或权利说明。
+BiliTouch 由中三独立维护，基于 ABing（ABING1111）的 [BiliDesk](https://github.com/ABING1111/BiliDesk) 开发，保留上游署名与 [GPL-3.0](LICENSE) 许可。上游贡献与本分支改动分别记录在 [鸣谢](docs/ACKNOWLEDGEMENTS.md)、[NOTICE](NOTICE) 和 [改动说明](docs/MODIFICATIONS.md)。字体、依赖和美术资源遵循各自的许可或权利说明。
 
 本项目为非官方、非商业的第三方客户端，与哔哩哔哩官方无关联，平台内容权利归相应权利人所有。

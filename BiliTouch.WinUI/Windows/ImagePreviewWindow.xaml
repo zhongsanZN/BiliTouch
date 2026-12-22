@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="BiliTouch.WinUI.AppWindows.ImagePreviewWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="图片预览 - BiliTouch">
+
+    <Grid x:Name="RootGrid" Background="#F0101114" KeyDown="OnKeyDown">
+        <ContentControl x:Name="GalleryHost"
+                        Margin="12"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Stretch" />
+    </Grid>
+</Window>

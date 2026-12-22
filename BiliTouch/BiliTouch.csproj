@@ -161,6 +161,10 @@
   </Target>
 
   <ItemGroup>
+    <ProjectReference Include="..\BiliTouch.Core\BiliTouch.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="TouchTests" />
   </ItemGroup>
 </Project>

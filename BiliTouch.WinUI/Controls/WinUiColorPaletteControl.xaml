@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="BiliTouch.WinUI.Controls.WinUiColorPaletteControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 1:1 复刻原版 WPF Views/Controls/ColorPalette.xaml：HSV 饱和度×明度二维方块 + 色相竖条 -->
+    <Grid x:Name="Root" Background="Transparent" Height="168">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="10" />
+            <ColumnDefinition Width="24" />
+        </Grid.ColumnDefinitions>
+
+        <!-- 饱和度 × 明度 方块 -->
+        <Border Grid.Column="0" CornerRadius="8" BorderThickness="1"
+                BorderBrush="{StaticResource BiliInputBorderBrush}">
+            <Grid x:Name="SvHost" Background="Transparent"
+                  PointerPressed="OnSvPointerPressed"
+                  PointerMoved="OnSvPointerMoved"
+                  PointerReleased="OnSvPointerReleased"
+                  PointerCaptureLost="OnHostCaptureLost"
+                  SizeChanged="OnPaletteSizeChanged">
+                <Grid CornerRadius="7">
+                    <!-- 1. 纯色相底 -->
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <SolidColorBrush x:Name="HueBase" Color="#FB7299" />
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <!-- 2. 横向白→透明（饱和度） -->
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#FFFFFFFF" Offset="0" />
+                                <GradientStop Color="#00FFFFFF" Offset="1" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <!-- 3. 纵向透明→黑（明度） -->
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#00000000" Offset="0" />
+                                <GradientStop Color="#FF000000" Offset="1" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Grid>
+
+                <!-- 双环取色游标（外黑内白，亮暗区域都清晰可见） -->
+                <Canvas IsHitTestVisible="False">
+                    <Grid x:Name="SvMarker" Width="14" Height="14">
+                        <Ellipse Stroke="#88000000" StrokeThickness="1.2" />
+                        <Ellipse Margin="1.5" Stroke="White" StrokeThickness="2" />
+                    </Grid>
+                </Canvas>
+            </Grid>
+        </Border>
+
+        <!-- 色相竖条 -->
+        <Border Grid.Column="2" CornerRadius="6" BorderThickness="1"
+                BorderBrush="{StaticResource BiliInputBorderBrush}">
+            <Grid x:Name="HueHost" Background="Transparent"
+                  PointerPressed="OnHuePointerPressed"
+                  PointerMoved="OnHuePointerMoved"
+                  PointerReleased="OnHuePointerReleased"
+                  PointerCaptureLost="OnHostCaptureLost"
+                  SizeChanged="OnPaletteSizeChanged">
+                <Grid CornerRadius="5">
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Color="#FFFF0000" Offset="0" />
+                                <GradientStop Color="#FFFFFF00" Offset="0.1667" />
+                                <GradientStop Color="#FF00FF00" Offset="0.3333" />
+                                <GradientStop Color="#FF00FFFF" Offset="0.5" />
+                                <GradientStop Color="#FF0000FF" Offset="0.6667" />
+                                <GradientStop Color="#FFFF00FF" Offset="0.8333" />
+                                <GradientStop Color="#FFFF0000" Offset="1" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Grid>
+
+                <!-- 色相指示游标 -->
+                <Canvas IsHitTestVisible="False">
+                    <Grid x:Name="HueMarker" Width="22" Height="8">
+                        <Border CornerRadius="3" Background="White" BorderBrush="#88000000" BorderThickness="1" />
+                    </Grid>
+                </Canvas>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>
