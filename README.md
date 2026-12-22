@@ -27,6 +27,8 @@ Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 - **桌面体验**　启动窗口避开任务栏，托盘图标适配系统缩放。右键托盘可直达搜索、稍后再看、设置和已打开的播放器。首页直播增加「关注」入口。
 - **网络与滚动**　延续 0.5.0 系列对 Windows 10 封面加载、触控板滚动和超级岛触摸操作的修复，增加图片解析失败时的 IPv4 回退和可选更新镜像。
 
+感谢 [@bgGuo](https://github.com/bgGuo) 在 [PR #5](https://github.com/zhongsanZN/BiliTouch/pull/5) 里加上「从头播放」浮窗和双指轻点菜单，还专门换了台电脑，反复测了续播后往回拖又跳回原处的问题。
+
 ## 下载安装
 
 到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。下表是 0.5.1 的文件名。旧版本的平台支持以各自的附件为准。

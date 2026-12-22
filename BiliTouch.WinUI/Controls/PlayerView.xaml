@@ -383,7 +383,7 @@
                     </Border>
 
                     <!-- ============ 底部沉浸渐变播控栏 ============ -->
-                    <Border x:Name="ControlBar"
+                    <Border x:Name="ControlBar" SizeChanged="OnResumeHintSizeChanged"
                             RequestedTheme="Dark"
                             VerticalAlignment="Bottom"
                             Padding="14,8,14,8"
@@ -573,6 +573,23 @@
                             </Grid>
                         </StackPanel>
                     </Border>
+                </Grid>
+                <Grid x:Name="HistoryAnchor" Visibility="Collapsed" VerticalAlignment="Bottom"
+                      PointerEntered="OnControlBarPointerEntered" PointerExited="OnControlBarPointerExited"
+                      Margin="14,0,14,80" Height="54" RequestedTheme="Dark">
+                    <Button x:Name="BtnResumeFromStart" HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Padding="12,7" Height="40" MinWidth="0" MinHeight="0" CornerRadius="12"
+                            BorderThickness="1" BorderBrush="#33FFFFFF" Background="#F0202026" Foreground="White"
+                            AutomationProperties.Name="从头播放" Click="OnRestartPlayback" SizeChanged="OnResumeHintSizeChanged">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <FontIcon Glyph="&#xE72C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" />
+                            <TextBlock Text="从头播放" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ResumePositionText" Foreground="#D8FFFFFF" FontSize="13" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Border x:Name="HistoryMarker" Height="11" Width="4" CornerRadius="2"
+                            Background="{StaticResource BiliAccentBrush}" VerticalAlignment="Bottom"
+                            HorizontalAlignment="Left" IsHitTestVisible="False" />
                 </Grid>
                 <Border x:Name="ResumeBar" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                         Margin="6,0,6,92" Padding="6" CornerRadius="14" Background="#EB1A1B22">

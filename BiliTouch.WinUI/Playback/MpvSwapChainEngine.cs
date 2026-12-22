@@ -250,6 +250,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private bool _isPaused;
     private bool _isBuffering;
     private bool _isSeeking;
+    private readonly PendingOpenSeek _openSeek = new();
+    private long _startedEntry;
     private bool _isIdle = true;
     private volatile bool _isOpening;
     private volatile bool _fileLoaded;
@@ -662,14 +664,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             SetMutedLocked(request.InitialMuted);
             SetRateLocked(request.InitialRate);
 
-            if (request.StartPositionSeconds > 0.5)
-            {
-                LibMpvNative.mpv_set_property_string(_mpv, "start", request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                LibMpvNative.mpv_set_property_string(_mpv, "start", "none");
-            }
+            // DASH 外挂音轨会继承 start。文件就绪后只定位一次，回拖时不重开流。
+            _openSeek.Cancel();
+            bool seekAfterLoad = PendingOpenSeek.AfterLoad(request.StartPositionSeconds, request.AudioUri, request.IsLive);
+            LibMpvNative.mpv_set_property_string(_mpv, "start",
+                !seekAfterLoad && request.StartPositionSeconds > 0.5
+                    ? request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
+                    : "none");
 
             if (IslandAudioOnly)
             {
@@ -765,6 +766,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             UpdateState(PlaybackState.Opening);
 
             var rc = LibMpvNative.Command(_mpv, "loadfile", request.VideoUri, "replace");
+            if (rc >= 0 && seekAfterLoad)
+                _openSeek.Arm(LibMpvNative.GetPropertyString(_mpv, "playlist/0/id"), request.StartPositionSeconds);
             if (rc < 0)
             {
                 _isOpening = false;
@@ -855,6 +858,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             _isOpening = false;
             _isBuffering = false;
             _isSeeking = false;
+            _openSeek.Cancel();
             _isPaused = false;
             _isIdle = true;
             _awaitingFirstFramePauseGate = false;
@@ -879,6 +883,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            _openSeek.Cancel();
             _eofReached = false;
             Interlocked.Exchange(ref _eofNotified, 0);
             var sec = Math.Max(0, position.TotalSeconds);
@@ -891,6 +896,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            _openSeek.Cancel();
             _eofReached = false;
             Interlocked.Exchange(ref _eofNotified, 0);
             LibMpvNative.Command(_mpv, "seek", deltaSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "relative");
@@ -2873,9 +2879,19 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
                 switch (ev.EventId)
                 {
+                    case LibMpvNative.MPV_EVENT_START_FILE:
+                        _startedEntry = ev.Data == IntPtr.Zero ? 0 : *(long*)ev.Data;
+                        break;
                     case LibMpvNative.MPV_EVENT_FILE_LOADED:
-                        _isOpening = false;
-                        _fileLoaded = true;
+                        lock (_mpvLock)
+                        {
+                            if (_disposed || _mpv == IntPtr.Zero) return;
+                            var startSec = _openSeek.Take(_startedEntry);
+                            if (startSec > 0.5)
+                                LibMpvNative.Command(_mpv, "seek", startSec.ToString("F3", System.Globalization.CultureInfo.InvariantCulture), "absolute");
+                            _isOpening = false;
+                            _fileLoaded = true;
+                        }
                         _eofReached = false;
                         Interlocked.Exchange(ref _eofNotified, 0);
                         EnsureExternalAudioAttached();

@@ -48,6 +48,7 @@ public sealed partial class PlayerView
         ++_resumeTicket;
         _resumeAccount = null;
         ResumeBar.Visibility = Visibility.Collapsed;
+        HistoryAnchor.Visibility = Visibility.Collapsed;
     }
 
     private void SeekByUser(TimeSpan position)
@@ -87,9 +88,51 @@ public sealed partial class PlayerView
             CancelResume();
             return;
         }
-        SeekByUser(target);
+        if (target == TimeSpan.Zero)
+        {
+            SeekByUser(target);
+            ShowHud("从头播放");
+        }
+        else
+        {
+            _engine.Seek(target);
+            ShowHud($"已续播至 {FormatTime(target)}");
+            ShowResumeHint(target);
+        }
         _engine.Danmaku.ResetClock(target.TotalSeconds);
-        ShowHud(target == TimeSpan.Zero ? "从头播放" : $"已续播至 {FormatTime(target)}");
+    }
+
+    private void ShowResumeHint(TimeSpan target)
+    {
+        ResumeBar.Visibility = Visibility.Collapsed;
+        _resumeTarget = target;
+        ResumePositionText.Text = FormatTime(target);
+        ResetControlAutoHide();
+        HistoryAnchor.Visibility = Visibility.Visible;
+        UpdateResumeHint();
+        _ = ExpireResumeHintAsync(++_resumeTicket);
+    }
+
+    private async Task ExpireResumeHintAsync(int ticket)
+    {
+        await Task.Delay(8000);
+        if (!_disposed && ticket == _resumeTicket) CancelResume();
+    }
+
+    private void OnResumeHintSizeChanged(object sender, SizeChangedEventArgs e) => UpdateResumeHint();
+
+    // 跟随上次观看的位置。按钮在窄窗和两端避让，刻度保留在原位置。
+    private void UpdateResumeHint()
+    {
+        if (HistoryAnchor?.Visibility != Visibility.Visible || SeekSlider.ActualWidth <= 0) return;
+        double width = SeekSlider.ActualWidth;
+        double x = Math.Clamp(_resumeTarget.TotalSeconds / Math.Max(1, SeekSlider.Maximum), 0, 1) * width;
+        double bw = BtnResumeFromStart.ActualWidth > 0 ? BtnResumeFromStart.ActualWidth : 150;
+        double left = Math.Clamp(x - bw / 2, 0, Math.Max(0, width - bw));
+        BtnResumeFromStart.Margin = new Thickness(left, 0, 0, 0);
+        HistoryMarker.Margin = new Thickness(Math.Clamp(x - 2, 0, Math.Max(0, width - 4)), 0, 0, 0);
+        double bottom = ControlBar.ActualHeight - ControlBar.Padding.Top - SeekSlider.ActualHeight / 2 + 5;
+        HistoryAnchor.Margin = new Thickness(ControlBar.Padding.Left, 0, ControlBar.Padding.Right, Math.Max(0, bottom));
     }
 
     private void OnContinuePlayback(object sender, RoutedEventArgs args) => ResumeAt(_resumeTarget);

@@ -1281,7 +1281,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         catch { }
     }
 
-    private void OnSeekSliderSizeChanged(object sender, SizeChangedEventArgs e) => RenderSponsorMarks();
+    private void OnSeekSliderSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        RenderSponsorMarks();
+        UpdateResumeHint();
+    }
 
     private void RenderSponsorMarks()
     {
@@ -1798,6 +1802,47 @@ public sealed partial class PlayerView : UserControl, IDisposable
     // ---- 自动化烟雾探针（保留 --poc-smoke 像素级弹幕验证） ----
 
 #if WINDOWS
+    internal async Task AuditResumeAsync(string folder, Func<string, Task> capture)
+    {
+        string video = IOPath.Combine(folder, "clip.mp4");
+        string audio = IOPath.Combine(folder, "music.m4a");
+        await PlayLocalFileAsync(video, "分离音轨定位测试", muted: true, audioUri: audio);
+        var engine = _engine ?? throw new InvalidOperationException("Missing player");
+        async Task WaitForPosition(double target)
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                await Task.Delay(80);
+                double pos = engine.Position.TotalSeconds;
+                if (pos >= target + .3 && pos <= target + 4) return;
+            }
+            throw new InvalidOperationException($"Expected {target}s, got {engine.Position}");
+        }
+        await WaitForPosition(0);
+        await engine.OpenAsync(new MediaSourceRequest
+        {
+            VideoUri = video, AudioUri = audio, InitialMuted = true, StartPositionSeconds = 65
+        });
+        await WaitForPosition(65);
+        ShowResumeHint(TimeSpan.FromSeconds(65));
+        await capture("history.png");
+        if (BtnResumeFromStart.ActualWidth <= 0 || HistoryAnchor.Visibility != Visibility.Visible)
+            throw new InvalidOperationException("Resume marker missing");
+        SeekByUser(TimeSpan.FromSeconds(30));
+        if (HistoryAnchor.Visibility != Visibility.Collapsed)
+            throw new InvalidOperationException("Stale resume marker");
+        await WaitForPosition(30);
+        await Task.Delay(3200);
+        if (engine.Position.TotalSeconds is < 32 or > 40)
+            throw new InvalidOperationException("Seek jumped back: " + engine.Position);
+        ShowResumeHint(TimeSpan.FromSeconds(109));
+        await capture("history-end.png");
+        if (BtnResumeFromStart.Margin.Left + BtnResumeFromStart.ActualWidth > SeekSlider.ActualWidth + 1)
+            throw new InvalidOperationException("Resume marker clipped");
+        SeekByUser(TimeSpan.Zero);
+        await WaitForPosition(0);
+    }
+
     internal async Task MeasureDanmakuAsync(string path, string folder)
     {
         await PlayLocalFileAsync(path, "弹幕帧间隔测试", muted: true);
@@ -3276,6 +3321,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
         _updatingSlider = false;
         RenderSponsorMarks();
+        UpdateResumeHint();
     }
 
     private void OnStateChanged(PlaybackState state)
@@ -3563,6 +3609,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnSeekSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_updatingSlider) return;
+        CancelResume();
         TimeText.Text = $"{FormatTime(TimeSpan.FromSeconds(e.NewValue))} / {FormatTime(TimeSpan.FromSeconds(SeekSlider.Maximum))}";
         // 仅当指针实际按下拖拽（存在 PointerCapture）时延迟至抬手提交；键盘方向键/直接点按无捕获时立刻生效，避免锁死 _seekingByDrag
         if (SeekSlider.PointerCaptures is { Count: > 0 })
@@ -5448,6 +5495,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void SetControlBarVisible(bool visible)
     {
         _controlBarVisible = visible;
+        if (!visible && HistoryAnchor.Visibility == Visibility.Visible) CancelResume();
         ControlBar.Opacity = visible ? 1.0 : 0.0;
         ControlBar.IsHitTestVisible = visible;
         if (!visible) _controlAutoHideTimer?.Stop();
@@ -5477,6 +5525,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return true;
         return false;
     }
+
+    private readonly TwoFingerTap _twoFingerTap = new();
 
     private double CurrentPinchDistance()
     {
@@ -5580,6 +5630,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         _controlAutoHideTimer?.Stop();
         _activeTouches[e.Pointer.PointerId] = pt.Position;
+        _twoFingerTap.Press(e.Pointer.PointerId, pt.Position.X, pt.Position.Y, _lastTouchInputTick,
+            e.Pointer.PointerDeviceType == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
         if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 1)
             _capturedTouchPointer = e.Pointer;
 
@@ -5638,6 +5690,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.ContainsKey(e.Pointer.PointerId)) return;
         var pt = e.GetCurrentPoint(VideoStage).Position;
+        _twoFingerTap.Move(e.Pointer.PointerId, pt.X, pt.Y);
         _activeTouches[e.Pointer.PointerId] = pt;
 
         if (_activeTouches.Count >= 2)
@@ -5724,6 +5777,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        var releasePoint = e.GetCurrentPoint(VideoStage).Position;
+        bool twoFingerMenu = _twoFingerTap.Release(e.Pointer.PointerId, releasePoint.X, releasePoint.Y,
+            _lastTouchInputTick, _activeTouches.Count, _pinchTriggered || _holdSpeedActive);
         try { VideoStage.ReleasePointerCapture(e.Pointer); } catch { }
         if (_activeTouches.Count < 2) _pinchActive = false;
         if (_pinchSessionLocked)
@@ -5738,6 +5794,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
             CancelSingleTouchGesture();
             e.Handled = true;
+            if (twoFingerMenu) ShowStageContextMenu(releasePoint);
             return;
         }
 
@@ -5790,6 +5847,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnStagePointerCanceled(object sender, PointerRoutedEventArgs e)
     {
+        _twoFingerTap.Reset();
         _activeTouches.Remove(e.Pointer.PointerId);
         if (_activeTouches.Count < 2) _pinchActive = false;
         if (_activeTouches.Count == 0) { _pinchSessionLocked = false; _pinchTriggered = false; }
@@ -5801,7 +5859,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_capturedTouchPointer != null && e.Pointer.PointerId == _capturedTouchPointer.PointerId)
             _capturedTouchPointer = null;
-        if (_activeTouches.Remove(e.Pointer.PointerId) && _activeTouches.Count == 0)
+        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        _twoFingerTap.Reset();
+        if (_activeTouches.Count == 0)
         {
             _pinchActive = false;
             _pinchSessionLocked = false;
@@ -5856,7 +5916,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return;
         }
         e.Handled = true;
+        ShowStageContextMenu(e.GetPosition(VideoStage));
+    }
 
+    private void ShowStageContextMenu(Windows.Foundation.Point pos)
+    {
+        if (_disposed || _flyoutOpen || VideoStage.XamlRoot == null) return;
         var menu = new MenuFlyout();
 
         var isPlaying = _engine != null && PlaybackStateResolver.ShouldShowPauseIcon(_engine.State, _engine.IsPausedByUser);
@@ -6058,7 +6123,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         menu.Items.Add(helpItem);
 
         BindControlBarFlyout(menu);
-        menu.ShowAt(VideoStage, new FlyoutShowOptions { Position = e.GetPosition(VideoStage) });
+        menu.ShowAt(VideoStage, new FlyoutShowOptions { Position = pos });
     }
 
     private string? GetCurrentShareUrl()
@@ -6864,6 +6929,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _sendingDanmaku = false;
         DanmakuInput.Text = "";
         DmCharCountText.Visibility = Visibility.Collapsed;
+        _twoFingerTap.Reset();
         _activeTouches.Clear();
         _touchSession = null;
         _updatingSlider = true;

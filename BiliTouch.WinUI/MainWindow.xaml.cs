@@ -933,6 +933,13 @@ public sealed partial class MainWindow : Window
                     File.WriteAllText(Path.Combine(outDir, "playback.json"), System.Text.Json.JsonSerializer.Serialize(result));
                     if (!result.Passed) throw new InvalidOperationException(result.Error ?? "Playback probe failed");
                 }
+#if WINDOWS
+                if (Environment.GetEnvironmentVariable("BILITOUCH_DASH_PROBE") is { Length: > 0 } media)
+                {
+                    await player.AuditResumeAsync(media, name => ResizeDipAndCapture(1120, 710, name));
+                    File.AppendAllText(Path.Combine(outDir, "manifest.txt"), "PASS DASH 65s → 30s → 0s, resume hint and edge bounds\n");
+                }
+#endif
                 player.ResetForReuse();
                 if (tab.Content?.ToString() != "评论") throw new InvalidOperationException("Stale reuse label");
             }

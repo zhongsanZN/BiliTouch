@@ -6,6 +6,8 @@ internal static class V051FeedbackTests
 {
     public static void Run(Action<bool,string> check)
     {
+        CheckPlayerGestures(check);
+        CheckOpenSeek(check);
         foreach (int flags in new[] { 0, 1, 2, 3, 22, 23, 54, 55 })
         {
             var parsed = FavoriteAccess.Read(JsonSerializer.SerializeToElement(new { attr = flags }));
@@ -102,5 +104,69 @@ internal static class V051FeedbackTests
             prop.SetValue(null, original);
             root.Delete(recursive:true);
         }
+    }
+
+    private static void CheckPlayerGestures(Action<bool, string> check)
+    {
+        var tap = new TwoFingerTap();
+        void Begin(int delay = 60, bool touch = true)
+        {
+            tap.Press(10, 0, 5, 1000, touch, 1);
+            tap.Press(11, 100, 5, 1000 + delay, true, 2);
+        }
+        bool Finish(int elapsed = 230, bool pinch = false, double x = 100)
+        {
+            if (tap.Release(10, 0, 5, 1200, 1, pinch)) throw new Exception("menu before both fingers lifted");
+            return tap.Release(11, x, 5, 1000 + elapsed, 0, false);
+        }
+        Begin();
+        check(Finish(), "two quick contacts open menu once");
+        check(!Finish(), "no repeat on trailing release");
+        Begin(151);
+        check(!Finish(), "late second finger");
+        Begin(touch: false);
+        check(!Finish(), "pen plus touch");
+        Begin();
+        check(!Finish(321), "long press");
+        Begin();
+        check(!Finish(pinch: true), "pinch wins even on a small initial span");
+        Begin();
+        check(!Finish(x: 112), "movement reported only on release");
+        Begin();
+        tap.Press(12, 45, 10, 1100, true, 3);
+        check(!Finish(), "third finger cancels menu");
+        Begin();
+        tap.Reset();
+        check(!Finish(), "canceled contact");
+        tap.Press(10, 0, 5, 1000, true, 1);
+        tap.Move(10, 20, 5);
+        tap.Press(11, 100, 5, 1100, true, 2);
+        check(!Finish(), "drag before second contact");
+        foreach (int direction in new[] { -1, 0, 1 })
+        {
+            Begin();
+            for (int step = 1; step <= 7; step++)
+            {
+                tap.Move(10, 5 * step * (direction == 0 ? 1 : -direction), 5);
+                tap.Move(11, 100 + 5 * step * (direction == 0 ? 1 : direction), 5);
+            }
+            check(!Finish(290), $"cumulative movement and return {direction}");
+        }
+    }
+
+    private static void CheckOpenSeek(Action<bool, string> check)
+    {
+        check(PendingOpenSeek.AfterLoad(65, "audio", false), "external DASH seek deferred");
+        check(!PendingOpenSeek.AfterLoad(0, "audio", false), "no seek on normal start");
+        check(!PendingOpenSeek.AfterLoad(65, null, false), "single track retains normal start");
+        check(!PendingOpenSeek.AfterLoad(65, "audio", true), "no live seek");
+        var pending = new PendingOpenSeek();
+        pending.Arm("13", 18);
+        pending.Arm("14", 65);
+        check(pending.Take(13) == 0, "old file cannot consume new seek");
+        check(pending.Take(14) == 65 && pending.Take(14) == 0, "seek once for matching file");
+        pending.Arm("15", 39);
+        pending.Cancel();
+        check(pending.Take(15) == 0, "manual seek overrides pending seek");
     }
 }

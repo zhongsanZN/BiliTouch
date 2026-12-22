@@ -220,6 +220,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private volatile bool _userRequestedPause;
     private volatile bool _isBuffering;
     private volatile bool _isSeeking;
+    private readonly PendingOpenSeek _openSeek = new();
+    private long _startedEntry;
     private volatile bool _eofReached;
     private volatile bool _isCurrentStreamLive;
     private int _awaitingFirstFramePauseGate;
@@ -598,9 +600,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             SetMutedLocked(request.InitialMuted);
             SetRateLocked(request.InitialRate);
 
+            // DASH 外挂音轨会继承 start。文件就绪后只定位一次，回拖时不重开流。
+            _openSeek.Cancel();
+            bool seekAfterLoad = PendingOpenSeek.AfterLoad(request.StartPositionSeconds, request.AudioUri, request.IsLive);
             LibMpvNative.mpv_set_property_string(_mpv, "start",
-                request.StartPositionSeconds > 0.5
-                    ? request.StartPositionSeconds.ToString("F2", CultureInfo.InvariantCulture)
+                !seekAfterLoad && request.StartPositionSeconds > 0.5
+                    ? request.StartPositionSeconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
                     : "none");
 
             if (IslandAudioOnly)
@@ -678,6 +683,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             UpdateState(PlaybackState.Opening);
 
             var rc = LibMpvNative.Command(_mpv, "loadfile", request.VideoUri, "replace");
+            if (rc >= 0 && seekAfterLoad)
+                _openSeek.Arm(LibMpvNative.GetPropertyString(_mpv, "playlist/0/id"), request.StartPositionSeconds);
             if (rc < 0)
             {
                 _isOpening = false;
@@ -737,6 +744,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            _openSeek.Cancel();
             _isOpening = false;
             _fileLoaded = false;
             _hasVideoFrame = false;
@@ -756,6 +764,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            _openSeek.Cancel();
             var sec = Math.Max(0, position.TotalSeconds).ToString("F3", CultureInfo.InvariantCulture);
             LibMpvNative.CommandAsync(_mpv, "seek", sec, "absolute", "exact");
             _danmaku.ResetClock(position.TotalSeconds);
@@ -768,6 +777,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         lock (_mpvLock)
         {
             if (!IsInitialized) return;
+            _openSeek.Cancel();
             LibMpvNative.CommandAsync(_mpv, "seek", deltaSeconds.ToString("F3", CultureInfo.InvariantCulture), "relative");
             _danmaku.ResetClock(Math.Max(0, Position.TotalSeconds + deltaSeconds));
         }
@@ -1352,11 +1362,19 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             switch (ev.EventId)
             {
                 case LibMpvNative.MPV_EVENT_START_FILE:
+                    _startedEntry = ev.Data == IntPtr.Zero ? 0 : *(long*)ev.Data;
                     _isOpening = true;
                     UpdateState(PlaybackState.Opening);
                     break;
 
                 case LibMpvNative.MPV_EVENT_FILE_LOADED:
+                    lock (_mpvLock)
+                    {
+                        if (_disposed || _mpv == IntPtr.Zero) return;
+                        var startSec = _openSeek.Take(_startedEntry);
+                        if (startSec > 0.5)
+                            LibMpvNative.CommandAsync(mpv, "seek", startSec.ToString("F3", CultureInfo.InvariantCulture), "absolute");
+                    }
                     _fileLoaded = true;
                     _isOpening = false;
                     RefreshCachedMetadataOnEventThread(mpv);
