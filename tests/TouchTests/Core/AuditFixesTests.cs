@@ -349,12 +349,40 @@ internal static class AuditFixesTests
             var root2 = (Grid)second.FindName("VideoAreaRoot")!;
             var help2 = (Border)second.FindName("TouchHelp")!;
             var controls2 = (Border)second.FindName("ControlBar")!;
-            var f2 = new SyntheticTouchFinger(root2);
-            f2.Down(root2.ActualWidth / 2, root2.ActualHeight / 2);
-            f2.Up(root2.ActualWidth / 2, root2.ActualHeight / 2);
-            Pump(450);
-            check(help2.Visibility == Visibility.Collapsed && !controls2.IsHitTestVisible,
-                "opening a new PlayerWindow never re-shows TouchHelp and handles the first finger tap normally");
+            // Verify the actual touch-driven hide transition rather than sampling at a
+            // fixed wall-clock instant. On a busy CI desktop the 300 ms dispatcher tap
+            // timer can fire late, and unrelated mouse movement can reveal the bar again.
+            bool controlsHiddenByTap = false;
+            bool helpReappeared = false;
+            var hiddenField = typeof(PlayerWindow).GetField("_controlsHidden", AnyPrivate)!;
+            DependencyPropertyChangedEventHandler onControlsChanged = (_, _) =>
+            {
+                if (!controls2.IsHitTestVisible && (bool)hiddenField.GetValue(second)!)
+                    controlsHiddenByTap = true;
+            };
+            DependencyPropertyChangedEventHandler onHelpChanged = (_, _) =>
+            {
+                if (help2.Visibility == Visibility.Visible) helpReappeared = true;
+            };
+            check(help2.Visibility == Visibility.Collapsed && controls2.IsHitTestVisible,
+                "new player starts with the controls shown and TouchHelp hidden");
+            controls2.IsHitTestVisibleChanged += onControlsChanged;
+            help2.IsVisibleChanged += onHelpChanged;
+            try
+            {
+                var f2 = new SyntheticTouchFinger(root2);
+                f2.Down(root2.ActualWidth / 2, root2.ActualHeight / 2);
+                f2.Up(root2.ActualWidth / 2, root2.ActualHeight / 2);
+                var timeout = System.Diagnostics.Stopwatch.StartNew();
+                while (!controlsHiddenByTap && timeout.ElapsedMilliseconds < 2000) Pump(50);
+                check(!helpReappeared && help2.Visibility == Visibility.Collapsed && controlsHiddenByTap,
+                    $"opening a new PlayerWindow never re-shows TouchHelp and handles the first finger tap normally (help={help2.Visibility}, hidden transition={controlsHiddenByTap}, controls={controls2.IsHitTestVisible})");
+            }
+            finally
+            {
+                controls2.IsHitTestVisibleChanged -= onControlsChanged;
+                help2.IsVisibleChanged -= onHelpChanged;
+            }
         }
         finally
         {
