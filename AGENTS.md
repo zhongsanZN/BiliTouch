@@ -11,13 +11,15 @@
 
 ## 2. 架构速览（详见 `docs/ARCHITECTURE.md`）
 
+日常开发与 PR 以 `main` 为基线。需要回看特定版本时检出相应标签。
+
 | 层次 | 关键入口与边界 |
 | :--- | :--- |
-| **API 传输与业务域** | `BiliTouch/Services/ApiClient.cs`（核心传输 + 唯一出站口 `SendThrottledAsync` + 限速/WBI/风控）+ 按域拆分的 `ApiClient.{Feed,PlayUrl,Dynamic,Search,Comments,UserLibrary,Live,Message,Publish}.cs` |
-| **全站状态联动** | `Services/UserStateBus.cs`（`Svc.UserState`，弱引用、UI 线程派发、支持 `AlreadyAppliedTo` 去重） |
-| **播放器子系统** | `Views/Windows/PlayerWindow.xaml.cs`（生命周期与状态复位）+ `PlayerWindow.{Playback,SeekWatchdog,Quality,ListenMode,FullscreenChrome,InputAndPopups,Actions,Comments,Danmaku,DanmakuSend,Enhancement,Episodes,Recovery,SeamlessMorph,SponsorBlock,Touch,WebLayout,Wheel}.cs` |
-| **输入与手势内核** | `Helpers/HorizontalSwipePhysics.cs`（统一阻尼/提交阈值/冻结缓动）、`Helpers/IHorizontalSwipeHost.cs`（统一横滑路由）、`Helpers/PrecisionTouchpadInput.cs` |
-| **渲染与持久化基元** | `Helpers/AtomicFile.cs`（防损坏原子写盘）、`Helpers/VisualTreeUtil.cs`（兼容 `ContentElement` 的安全树遍历）、`Helpers/SkinActionIcon.cs`（默认 `Stretch=Uniform` + 皮肤失败自动回退原生矢量） |
+| Windows 客户端 | `BiliTouch.WinUI` 为启动项目。窗口与超级岛在 `MainWindow*.cs`，播放界面在 `Controls/PlayerView*`，播放引擎在 `Playback/`。 |
+| 共享逻辑 | `BiliTouch.Core/Services/` 中的 `ApiClient.*`、`UserStateBus` 和设置服务。写入持久化数据时复用 `BiliTouch.Core/Helpers/AtomicFile.cs`。 |
+| 输入与手势 | `BiliTouch.WinUI/Helpers/Touch/` 处理横滑、精密触控板和滚动。 |
+| Linux（实验性） | `BiliTouch.Linux.Uno/` 复用主线代码。改动共享界面后用 `python tools/linux_pair.py --check --working` 检查适配点。 |
+| 旧版宿主 | `BiliTouch/` 保留 WPF 回归宿主和共享资产。`tests/TouchTests` 依赖该宿主，桌面界面需另用 WinUI 验证。 |
 
 ## 3. 单一真理源与标准工作流
 
@@ -25,12 +27,14 @@
 ```powershell
 $env:DOTNET_ROOT = (Resolve-Path "..\.tools\dotnet").Path
 $env:PATH = "$env:DOTNET_ROOT;$env:PATH"
-$env:NUGET_PACKAGES = (Resolve-Path "..\.tools\nuget").Path
+# WinUI 资源工具使用标准用户 NuGet 缓存，避免 MakePri 在重定向目录中失败
+Remove-Item Env:NUGET_PACKAGES -ErrorAction SilentlyContinue
 ```
 
 ### 构建与一键回归验证（务必在 `BiliTouch` 仓库根目录执行）
 ```powershell
-# Debug / Release 均须保持 0 错误 0 警告（BiliTouch.sln 已同时纳管主工程与 TouchTests）
+# Debug / Release 均须保持 0 错误 0 警告
+dotnet restore BiliTouch.sln
 dotnet build BiliTouch.sln -c Debug --no-restore
 dotnet build BiliTouch.sln -c Release --no-restore
 
@@ -45,15 +49,7 @@ dotnet build BiliTouch.sln -c Release --no-restore
 ```
 
 ### 版本号与打包发布
-- **版本单一真理源**：`BiliTouch/BiliTouch.csproj` 的 `<Version>`（`发布.ps1` 自动读取；发版时同步更新 `App.xaml.cs` `DefaultVersion`、`Publish/installer.iss`、`README.md`、`docs/RELEASES.md` 与 `docs/release-notes/vX.Y.Z.md`）。
-- **本地打包（安装器 + 便携包）**：`powershell -ExecutionPolicy Bypass -File 发布.ps1`
-- **GitHub Release 发布**（只上传单个 `setup.exe`，详见 `Publish/RELEASE_POLICY.md`）：
-  ```powershell
-  git tag -a vX.Y.Z -m "BiliTouch X.Y.Z"
-  # 仅推送本次 Tag（勿用 --tags，本地含上游 BiliDesk 历史 Tag）
-  git push origin main vX.Y.Z
-  python Publish/github_release.py --version X.Y.Z --setup Publish/BiliTouch-X.Y.Z-setup.exe --notes docs/release-notes/vX.Y.Z.md
-  ```
+版本取自 `BiliTouch.WinUI/BiliTouch.WinUI.csproj`。日常按需构建 Windows，准备正式发行时按 [发布约定](Publish/RELEASE_POLICY.md) 从同一份源码生成 Windows 和 Linux（实验性）双架构包。只推送本次发布的标签，保留历史版本和上游标签。
 
 ## 4. 验证红线
 

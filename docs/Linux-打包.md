@@ -4,7 +4,7 @@
 
 ## 从同一份源码打包
 
-日常 Windows 开发使用 `发布.ps1`。准备发版时，使用 Git 检出对应标签或 WinUI 开发分支。在仓库根目录用 Python 3.11+、.NET 10 SDK 和 PowerShell 运行以下命令。Linux（实验性）适配工程随主线源码提供，不需要单独下载分支。
+日常 Windows 开发使用 `发布.ps1`。准备发版时，使用 Git 检出对应标签或主分支 `main`。在仓库根目录用 Python 3.11+、.NET 10 SDK 和 PowerShell 运行以下命令。Linux（实验性）适配工程随主线源码提供，不需要单独下载分支。
 
 ```powershell
 # 只检查源文件和 Uno 适配规则

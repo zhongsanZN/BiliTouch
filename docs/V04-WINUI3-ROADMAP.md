@@ -1,6 +1,6 @@
 # BiliTouch v0.4.0（WinUI 3 + libmpv D3D11 + Win2D）全量迁移说明
 
-> 开发分支：`feat/v0.4-winui3`（独立工作树 `BiliTouch-v04/`，与 `main` 分支完全隔离）。
+> 本文记录 0.4.0 的迁移过程。Windows 与 Linux（实验性）的开发已合入 `main`，请从主分支开始工作。
 
 ## 1. 架构分层
 

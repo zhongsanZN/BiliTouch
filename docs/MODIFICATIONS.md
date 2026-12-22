@@ -1,10 +1,16 @@
 # 本分支改动说明
 
-维护者：中三（zhongsanZN）；持续维护至 `0.3.7`。
+由中三（zhongsanZN）维护。当前发布记录见[版本历史](RELEASES.md)。
 
 本项目基于 ABing / ABING1111 的 BiliDesk，沿用原 GPL-3.0 许可，保留原作者及上游来源。它是独立维护的衍生项目，不是上游官方发行。仓库、问题反馈和更新均指向 https://github.com/zhongsanZN/BiliTouch 。上游地址仅作来源和鸣谢使用。
 
-## 主要改动范围
+## 当前主分支
+
+自 0.4.0 起，Windows 播放和界面迁移至 WinUI 3 与 libmpv。0.5 系列加入超级岛、聚焦引导、历史续播和 Linux（实验性）适配。0.5.1 发布后，`main` 合入该开发线。旧版 WPF 工程和回归测试继续保留。详见[架构说明](ARCHITECTURE.md)和 [0.5.1 更新说明](release-notes/v0.5.1.md)。
+
+程序沿用 GPLv3。另行许可的独立资料见 [NoAnthropic](../NOANTHROPIC.md)。
+
+## 早期版本改动
 
 - **0.3.7**：修复音频全链路劣化（LibVLC 显式启用 Speex 10/10 最高品质重采样、杜比音轨改为清晰度菜单按需可选并保留空间音频插件、非 Hi-Res/杜比在线播放同步展示当前音频码率、修复官方客户端缓存 192k 排序反转与 DASH 缓冲下限）；修复反复进退全屏或打开视频偶发“画面卡死但声音继续”（`D3DImage` 前台缓冲恢复重绑、D3D9Ex 状态检查、GPU 帧同步看门狗、`PlayVideo`/`OnLoaded` 并发防重与遮罩防死锁）；修复最大化窗口下切换平板模式偶发半截黑屏（最大化期冻结 `Window.MinWidth` 写改、不再向 WPF 吞掉 `WM_GETMINMAXINFO`、解耦姿态动画并刷新最大化帧表面）。详见 [v0.3.7.md](release-notes/v0.3.7.md)。
 - **0.3.6**：新增面向 Windows 平板竖屏的「平板模式」（`Off` 默认 / `Auto` / `Always`、Surface 设备首次提醒、底部四项导航栏、单窗口内嵌播放与直播、对齐安卓端 B 站的视频下方 `简介 | 评论` 标签页 + 竖屏视频高视口与底部半屏评论抽屉、动态页顶部 UP 主横向头像条、私信二级下钻）与桌面端「竖屏视频优化」（网页布局竖屏视频左置 + 评论区并排右置）；新增原生 Windows ARM64 构建，自本版起每次 Release 同步发布 x64 与 ARM64 双架构安装器。详见 [v0.3.6.md](release-notes/v0.3.6.md)。
