@@ -197,6 +197,7 @@ public partial class ApiClient
                     Title = GetStr(e, "title").StripHtml(),
                     Author = author,
                     OwnerMid = GetLongSafe(e, "uid"),
+                    AuthorFace = UrlUtil.Normalize(GetStr(e, "face")),
                     Cover = UrlUtil.Normalize(cover),
                     Duration = "直播中",
                     ViewCount = Math.Max(0, GetLongSafe(e, "online"))

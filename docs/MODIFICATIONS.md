@@ -6,7 +6,7 @@
 
 ## 当前主分支
 
-自 0.4.0 起，Windows 播放和界面迁移至 WinUI 3 与 libmpv。0.5 系列加入超级岛、聚焦引导、历史续播和 Linux（实验性）适配。0.5.1 发布后，`main` 合入该开发线。旧版 WPF 工程和回归测试继续保留。详见[架构说明](ARCHITECTURE.md)和 [0.5.1 更新说明](release-notes/v0.5.1.md)。
+自 0.4.0 起，Windows 播放和界面迁移至 WinUI 3 与 libmpv。0.5 系列加入超级岛、聚焦引导、历史续播、编码偏好、首页图标表情、动态长按三连和 Linux（实验性）适配。0.5.1 发布后，`main` 合入该开发线。旧版 WPF 工程和回归测试继续保留。详见[架构说明](ARCHITECTURE.md)和 [0.5.2 更新说明](release-notes/v0.5.2.md)。
 
 程序沿用 GPLv3。另行许可的独立资料见 [NoAnthropic](../NOANTHROPIC.md)。
 

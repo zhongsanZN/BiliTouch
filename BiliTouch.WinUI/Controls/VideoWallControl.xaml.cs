@@ -16,8 +16,6 @@ namespace BiliTouch.WinUI.Controls;
 /// </summary>
 public sealed partial class VideoWallControl : UserControl
 {
-    private const double TextAreaHeight = 68.0;
-    private const double CardVerticalMargin = 20.0; // Margin="8,10" -> top 10 + bottom 10
 
     private readonly List<VideoItem> _rawItems = new();
     private readonly HashSet<VideoCardControl> _realizedCards = new();
@@ -44,6 +42,8 @@ public sealed partial class VideoWallControl : UserControl
     public event Action<double>? ScrollOffsetChanged;
 
     private bool _loadingMore;
+    internal bool IsBusy => _loadingMore || CenterRing.IsActive;
+    private double _slotWidth;
     private int _currentColumns;
     private double _currentCoverHeight = 132.0;
     private Action? _errorBannerAction;
@@ -92,7 +92,11 @@ public sealed partial class VideoWallControl : UserControl
     private void OnElementClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
     {
         if (args.Element is VideoCardControl card)
+        {
             _realizedCards.Remove(card);
+            card.ExtraActionClicked -= OnCardExtraAction;
+            card.Item = null;
+        }
     }
 
     private void OnCardExtraAction(VideoItem item) => ExtraActionClicked?.Invoke(item);
@@ -114,8 +118,14 @@ public sealed partial class VideoWallControl : UserControl
             if (filter.Matches(item))
                 VisibleItems.Add(item);
         }
-        if (VisibleItems.Count > 0)
-            HideCenterState();
+        UpdateFilterState();
+    }
+
+    private void UpdateFilterState()
+    {
+        if (VisibleItems.Count > 0) HideCenterState();
+        else if (_rawItems.Count > 0) ShowEmpty("本页内容已全部过滤", showRetry: true);
+        else ShowEmpty();
     }
 
     public void RemoveItem(VideoItem item)
@@ -126,6 +136,9 @@ public sealed partial class VideoWallControl : UserControl
 
     public void Clear()
     {
+        HideCenterState();
+        HideErrorBanner();
+        SetLoadingMore(false);
         _rawItems.Clear();
         VisibleItems.Clear();
     }
@@ -133,6 +146,7 @@ public sealed partial class VideoWallControl : UserControl
     public void ShowLoading(string message = "加载中…")
     {
         HideErrorBanner();
+        SetLoadingMore(false);
         CenterStatePanel.Visibility = Visibility.Visible;
         CenterRing.IsActive = true;
         CenterRing.Visibility = Visibility.Visible;
@@ -192,6 +206,7 @@ public sealed partial class VideoWallControl : UserControl
         {
             if (filter.Matches(item)) VisibleItems.Add(item);
         }
+        if (_rawItems.Count > 0) UpdateFilterState();
     }
 
     private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e) => UpdateGridColumns(e.NewSize.Width);
@@ -204,10 +219,12 @@ public sealed partial class VideoWallControl : UserControl
         var avail = Math.Max(180.0, viewportWidth - pad.Left - pad.Right);
         var posture = WinUiResponsive.CurrentPosture;
         var (cols, slotW, _, coverH) = WinUiCardWall.Compute(avail, _currentColumns, posture, 16.0 / 9.0);
+        if (_currentColumns == cols && _slotWidth == slotW && _currentCoverHeight == coverH) return;
+        _slotWidth = slotW;
         _currentColumns = cols;
         _currentCoverHeight = coverH;
 
-        var slotH = coverH + TextAreaHeight + CardVerticalMargin;
+        var slotH = coverH + VideoCardControl.NonCoverHeight;
 
         WallLayout.MinColumnSpacing = 0;
         WallLayout.MinRowSpacing = 0;
@@ -229,7 +246,7 @@ public sealed partial class VideoWallControl : UserControl
 
         ScrollOffsetChanged?.Invoke(offset);
 
-        if (!_loadingMore && Scroller.ScrollableHeight > 80 && offset >= Scroller.ScrollableHeight - 240)
+        if (!IsBusy && Scroller.ScrollableHeight > 80 && offset >= Scroller.ScrollableHeight - 240)
         {
             LoadMoreRequested?.Invoke();
         }

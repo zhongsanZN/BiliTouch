@@ -32,6 +32,7 @@ public sealed partial class PlayerView
     internal void SetIslandParked(bool parked)
     {
         _islandParked=parked;
+        Owner?.SyncBrandDomains();
         _islandPreview=false;
         _engine?.SetParked(parked);
         ScheduleIslandCooling();

@@ -33,17 +33,19 @@ public partial class App : Application
     public static bool IsFreshProfile { get; private set; }
     public static bool IsAutomatedMode { get; private set; }
 
+    internal static string? BuildIdentity => typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
     private static string ResolveVersionText()
     {
         var asm = typeof(App).Assembly;
-        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var info = BuildIdentity;
         if (!string.IsNullOrWhiteSpace(info))
         {
             var plus = info.IndexOf('+');
             return (plus > 0 ? info[..plus] : info).Trim();
         }
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.1";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.2";
     }
 
     private WinUiDispatcher? _uiDispatcher;
@@ -127,7 +129,10 @@ public partial class App : Application
         {
             SingleInstanceService.ShowRequested += () => _uiDispatcher?.BeginInvoke(() => WinUiTrayService.Instance.RestoreFromTray());
         }
-        _mainWindow.Activate();
+        // The isolated audit must not steal focus from another BiliTouch window.
+        if (!string.IsNullOrWhiteSpace(uiAuditOut) && Environment.GetEnvironmentVariable("BILITOUCH_BRAND_DOMAINS_ONLY") == "1")
+            _mainWindow.AppWindow.Show(false);
+        else _mainWindow.Activate();
 
         if (!string.IsNullOrWhiteSpace(uiAuditOut))
         {

@@ -40,6 +40,11 @@ public static class WinUiSeamlessTransition
         public int VideoHeight { get; init; }
         public WeakReference<Window>? SourceWindow { get; init; }
         public WeakReference<FrameworkElement>? SourceElement { get; init; }
+        internal WeakReference<Models.VideoItem>? SourceItem { get; init; }
+
+        internal bool Matches(FrameworkElement element) => SourceItem == null ||
+            (SourceItem.TryGetTarget(out var item) && ReferenceEquals(element.DataContext, item));
+
         public required long CapturedAtTick { get; init; }
     }
 
@@ -99,6 +104,7 @@ public static class WinUiSeamlessTransition
             VideoHeight = videoHeight,
             SourceWindow = new WeakReference<Window>(win),
             SourceElement = new WeakReference<FrameworkElement>(coverVisual),
+            SourceItem = coverVisual.DataContext is Models.VideoItem item ? new(item) : null,
             CapturedAtTick = Environment.TickCount64
         };
         if (remember) _pending = _lastActive = anchor;
@@ -815,7 +821,7 @@ public static class WinUiSeamlessTransition
             {
                 endRadius = Math.Max(6.0, anchor.CornerRadius);
                 if (anchor.SourceElement != null && anchor.SourceElement.TryGetTarget(out var el) &&
-                    el.IsLoaded && el.XamlRoot == rootPanel.XamlRoot && el.Visibility == Visibility.Visible && el.ActualWidth >= 8 && el.ActualHeight >= 8)
+                    anchor.Matches(el) && el.IsLoaded && el.XamlRoot == rootPanel.XamlRoot && el.Visibility == Visibility.Visible && el.ActualWidth >= 8 && el.ActualHeight >= 8)
                 {
                     try
                     {
@@ -832,6 +838,7 @@ public static class WinUiSeamlessTransition
 
             if (endRect.Width < 8 || endRect.Height < 8 || endRect.Right <= 0 || endRect.Left >= rootW || endRect.Bottom <= 0 || endRect.Top >= rootH)
             {
+                liveSourceEl = null;
                 var cw = Math.Clamp(rootW * 0.22, 220, 340);
                 var ch = cw * 9.0 / 16.0;
                 endRect = new Rect((rootW - cw) * 0.5, (rootH - ch) * 0.5, cw, ch);
@@ -853,11 +860,20 @@ public static class WinUiSeamlessTransition
             if (!fromPull) MirrorForReturn(player, shell);
 #endif
 
+            // 用起点舞台比例绘制视频，封面则独立按原图比例裁切。复用舞台裁切会让
+            // 非 16:9 窗口的封面在交给真实卡片时突然改变取景。
+            if (liveSourceEl != null && anchor?.CoverImage != null) coverImage = anchor.CoverImage;
+            var artwork = coverImage as BitmapSource;
+            var hasPixels = artwork is { PixelWidth: > 0, PixelHeight: > 0 };
+            double aspect = hasPixels ? (double)artwork!.PixelWidth / artwork.PixelHeight : baseW / baseH;
+            (double X, double Y) CoverScale(Rect rect) =>
+                (Math.Max(1, aspect * rect.Height / rect.Width), Math.Max(1, rect.Width / (aspect * rect.Height)));
+
             var heroImg = new Image
             {
                 Width = baseW,
                 Height = baseH,
-                Stretch = Stretch.UniformToFill,
+                Stretch = hasPixels ? Stretch.Fill : Stretch.UniformToFill,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -937,7 +953,7 @@ public static class WinUiSeamlessTransition
             // 先锁定精确 p=0 初始状态，使主窗口在播放器隐藏前已提交严丝合缝的首帧
             var initSx = Math.Max(0.02, startRect.Width / baseW);
             var initSy = Math.Max(0.02, startRect.Height / baseH);
-            var (initArtSx, initArtSy) = SpringMotion.ComputeAspectPreservingInnerScale(initSx, initSy);
+            var (initArtSx, initArtSy) = CoverScale(startRect);
             heroVisual.Properties.InsertVector3("Translation", new((float)startRect.X, (float)startRect.Y, 0f));
             heroVisual.Scale = new Vector3((float)initSx, (float)initSy, 1f);
             heroImgVisual.Scale = new Vector3((float)initArtSx, (float)initArtSy, 1f);
@@ -961,6 +977,8 @@ public static class WinUiSeamlessTransition
                 var heroPosAnim = compositor.CreateVector3KeyFrameAnimation();
                 var heroScaleAnim = compositor.CreateVector3KeyFrameAnimation();
                 var artScaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                var videoScale = frame == null ? null : compositor.CreateVector3KeyFrameAnimation();
+                if (videoScale != null) videoScale.Duration = duration;
                 var radiusAnim = compositor.CreateVector2KeyFrameAnimation();
                 var shellPosAnim = compositor.CreateVector3KeyFrameAnimation();
                 var shellScaleAnim = compositor.CreateVector3KeyFrameAnimation();
@@ -982,7 +1000,12 @@ public static class WinUiSeamlessTransition
                     if (fromPull) rect.Y+=Math.Min(58,rootH*.07)*4*p*(1-p);
                     var sx = Math.Max(0.02, rect.Width / baseW);
                     var sy = Math.Max(0.02, rect.Height / baseH);
-                    var (artSx, artSy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
+                    var (artSx, artSy) = CoverScale(rect);
+                    if (videoScale != null)
+                    {
+                        var (vx, vy) = SpringMotion.ComputeAspectPreservingInnerScale(sx, sy);
+                        videoScale.InsertKeyFrame(t, new((float)vx, (float)vy, 1), linear);
+                    }
                     var r = SpringMotion.InterpolateRadius(startRadius, endRadius, p);
                     var rx = (float)Math.Clamp(r / sx, 0, baseW * 0.5);
                     var ry = (float)Math.Clamp(r / sy, 0, baseH * 0.5);
@@ -1010,17 +1033,14 @@ public static class WinUiSeamlessTransition
                 shellVisual.StartAnimation("Translation", shellPosAnim);
                 shellVisual.StartAnimation("Scale", shellScaleAnim);
                 shellVisual.StartAnimation("Opacity", shellOpacityAnim);
-                frame?.StartAnimation("Scale", artScaleAnim);
+                if (videoScale != null) frame!.StartAnimation("Scale", videoScale);
                 frame?.StartAnimation("Opacity", videoOpacity);
-                if (liveSourceEl == null || heroImg.Source == null)
-                {
-                    // Local files and recycled source tiles have no matching artwork to land on.
-                    var fade = compositor.CreateScalarKeyFrameAnimation();
-                    fade.Duration = duration;
-                    fade.InsertKeyFrame(.68f, 1);
-                    fade.InsertKeyFrame(1, 0);
-                    heroVisual.StartAnimation("Opacity", fade);
-                }
+                // 在最后几帧逐步交还真实卡片的角标、悬停缩放与像素取整差异。
+                var fade = compositor.CreateScalarKeyFrameAnimation();
+                fade.Duration = duration;
+                fade.InsertKeyFrame(liveSourceEl == null || heroImg.Source == null ? .64f : .79f, 1);
+                fade.InsertKeyFrame(1, 0);
+                heroVisual.StartAnimation("Opacity", fade);
                 backdropVisual.StartAnimation("Opacity", backdropOpacityAnim);
                 var watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(ReturnSeconds + .35) };
                 void Land()
@@ -1028,7 +1048,8 @@ public static class WinUiSeamlessTransition
                     watchdog.Stop();
                     if (_returnGen != gen || !ReferenceEquals(_returnOverlay, overlay)) return;
                     StopReturnMorph(invokeComplete: true);
-                    PlaySourceCardLandingBounce(liveSourceEl);
+                    if (liveSourceEl != null && anchor?.Matches(liveSourceEl) == true)
+                        SpringMotion.CardScale(liveSourceEl, landing: true);
                 }
                 batch.Completed += (_, _) => rootPanel.DispatcherQueue.TryEnqueue(Land);
                 watchdog.Tick += (_, _) => Land();
@@ -1117,24 +1138,6 @@ public static class WinUiSeamlessTransition
             Opacity = isHeader ? 0.24 : 0.14,
             IsHitTestVisible = false
         });
-    }
-
-    private static void PlaySourceCardLandingBounce(FrameworkElement? el)
-    {
-        if (el == null || !el.IsLoaded || el.ActualWidth < 8 || el.ActualHeight < 8) return;
-        try
-        {
-            var vis = ElementCompositionPreview.GetElementVisual(el);
-            var comp = vis.Compositor;
-            vis.CenterPoint = new Vector3((float)(el.ActualWidth * 0.5), (float)(el.ActualHeight * 0.5), 0f);
-            var anim = comp.CreateVector3KeyFrameAnimation();
-            anim.Duration = TimeSpan.FromMilliseconds(180);
-            var ease = comp.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f));
-            anim.InsertKeyFrame(0f, new Vector3(0.955f, 0.955f, 1f));
-            anim.InsertKeyFrame(1f, Vector3.One, ease);
-            vis.StartAnimation("Scale", anim);
-        }
-        catch { }
     }
 
     public static void StopReturnMorph(bool invokeComplete = false)

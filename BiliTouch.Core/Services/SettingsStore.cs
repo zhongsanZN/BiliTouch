@@ -24,6 +24,7 @@ public class SettingsStore
 
     public AppTheme ThemeMode { get; set; } = AppTheme.System;
     public string SkinId { get; set; } = "";
+    public BrandMode BrandMotionMode { get; set; } = BrandMode.Natural;
     public bool SkinEffects { get; set; } = true;
     public bool SkinUseAccent { get; set; } = true;
     public string FontId {get;set;}="System";
@@ -423,6 +424,9 @@ public class SettingsStore
     /// </summary>
     public int PreferredQualityQn { get; set; } = QualityPreference.DefaultQn;
 
+    /// <summary>普通视频和番剧的同档编码偏好。缺省值为自动。</summary>
+    public Models.VideoCodecPreference PreferredVideoCodec { get; set; }
+
     /// <summary>
     /// 音轨偏好(2026-11-04)。Auto = 有 Hi-Res 用 Hi-Res, 否则用最高 AAC。
     ///
@@ -787,6 +791,7 @@ public class SettingsStore
     {
         ThemeMode = s.ThemeMode;
         SkinId = CoreHost.IsKnownSkinId(s.SkinId) ? s.SkinId : "";
+        BrandMotionMode = Enum.IsDefined(s.BrandMotionMode) ? s.BrandMotionMode : BrandMode.Natural;
         SkinEffects = s.SkinEffects;
         SkinUseAccent = s.SkinUseAccent;
 
@@ -903,6 +908,7 @@ public class SettingsStore
         // ★ 默认画质要 Normalize: 手改过的配置可能有 0 / 已下线的档位 / 串到别处
         //   的值, 直接流进取流请求会变成一个谁也不认识的 qn(表现为画质莫名其妙)。
         PreferredQualityQn = QualityPreference.Normalize(s.PreferredQualityQn);
+        PreferredVideoCodec = Enum.IsDefined(s.PreferredVideoCodec) ? s.PreferredVideoCodec : Models.VideoCodecPreference.Auto;
         PreferredAudioQuality = Enum.IsDefined(s.PreferredAudioQuality)
             ? s.PreferredAudioQuality : Models.AudioQuality.Auto;
 
@@ -1108,6 +1114,7 @@ public class SettingsStore
     {
         ThemeMode = ThemeMode,
         SkinId = SkinId,
+        BrandMotionMode = BrandMotionMode,
         SkinEffects = SkinEffects,
         SkinUseAccent = SkinUseAccent,
         FontId=FontId,
@@ -1161,6 +1168,7 @@ public class SettingsStore
         FilterBlockedUps = CopyListSafe(FilterBlockedUps),
         FilterBlockedTitles = CopyListSafe(FilterBlockedTitles),
         PreferredQualityQn = PreferredQualityQn,
+        PreferredVideoCodec = PreferredVideoCodec,
         PreferredAudioQuality = PreferredAudioQuality,
         RecommendSource = RecommendSource,
         AccentColor = AccentColor,

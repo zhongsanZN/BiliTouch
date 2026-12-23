@@ -6,6 +6,7 @@
 
 | 版本 | 归档状态 |
 | --- | --- |
+| 0.5.2 | 视频编码偏好（HEVC / AV1 / AVC）与选流修复、首页图标表情与操作反馈、动态长按三连、返回转场平滑、卡片两行标题对齐、关注在播头像条与列表/图片缓存优化，同步提供 Windows 与 Linux（实验性）x64 / ARM64 构建。[说明](release-notes/v0.5.2.md) · [Linux 打包](Linux-打包.md) |
 | 0.5.1 | 六步聚焦引导、消息定位、搜索入岛、分 P 续播、弹幕与托盘优化，新增 Linux（实验性）。[说明](release-notes/v0.5.1.md) · [Linux 打包](Linux-打包.md) |
 | 0.5.0-fix3 | 深度修复 Windows 10 / LTSC 2021 封面图仍不显示及超级岛控制图标显示方块的问题：补齐超级岛 `Segoe MDL2 Assets` 字体回退、Win10 默认禁用 WebP 并移除触发 Win10 回归的 `DecodePixelType.Logical`、增加内存流与 `WriteableBitmap` 三级解码兜底、代理异常直连兜底及封面图床网络诊断。[更新说明](release-notes/v0.5.0-fix3.md) |
 | 0.5.0-fix2 | 修复 Windows 10 LTSC 2021 等无 WebP 图像扩展系统无法加载视频封面/图片、老式非精密触控板滚动灵敏度过高且灵敏度滑块未生效，以及点右上角关闭键绕过最小化到托盘等问题。[更新说明](release-notes/v0.5.0-fix2.md) |

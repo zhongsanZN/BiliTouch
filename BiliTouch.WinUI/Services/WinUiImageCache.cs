@@ -44,7 +44,7 @@ public static class WinUiImageCache
     private static long _directDohPreferredUntilTicks;
     private const long DirectDohPromoteDurationMs = 5 * 60 * 1000;
 
-    private static readonly ConcurrentDictionary<string, Task<CachedImagePayload?>> InFlight = new();
+    private static readonly ConcurrentDictionary<string, Lazy<Task<CachedImagePayload?>>> InFlight = new();
     private static readonly ConcurrentDictionary<string, byte[]> MemoryFallbackCache = new();
     private const int MaxMemoryFallbackEntries = 96;
 
@@ -404,23 +404,9 @@ public static class WinUiImageCache
                 return;
             }
 
-            // 命中本地磁盘缓存直接贴图；否则先清空旧条目图片，防止虚拟化复用卡片在下载期间显示上一项的错图
-            CachedImagePayload? payload = null;
-            var quickLocal = TryGetCachedLocalPath(targetUrl);
-            if (quickLocal != null)
-            {
-                payload = new CachedImagePayload(quickLocal, null, BiliImageUrlHelper.DetectFileFormat(quickLocal));
-            }
-            else if (MemoryFallbackCache.TryGetValue(targetUrl, out var cachedMem))
-            {
-                payload = new CachedImagePayload(null, cachedMem, BiliImageUrlHelper.DetectFormat(cachedMem));
-            }
-            else
-            {
-                if (!ignoreImageCache)
-                    ApplySource(d, null);
-                payload = await EnsureCachedPayloadAsync(targetUrl, decodeW);
-            }
+            // 文件查询、文件头识别及下载共用一次后台任务，滚动期间不在 UI 线程打开磁盘缓存。
+            if (!ignoreImageCache) ApplySource(d, null);
+            var payload = await EnsureCachedPayloadAsync(targetUrl, decodeW);
 
             // 防止容器虚拟化复用后或窗口已关闭时把旧图贴到新条目上
             if (token.Generation != gen || GetUrl(d) != raw) return;
@@ -455,9 +441,7 @@ public static class WinUiImageCache
             }
 
             var localPath = payload.LocalPath;
-            var detectedFmt = payload.Format != ImageBytesFormat.Unknown
-                ? payload.Format
-                : BiliImageUrlHelper.DetectFileFormat(localPath);
+            var detectedFmt = payload.Format;
             var isGif = detectedFmt == ImageBytesFormat.Gif || localPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
 
             // 与已验证在 Win10 LTSC 2021 正常工作的本地皮肤图路径保持一致：
@@ -472,7 +456,7 @@ public static class WinUiImageCache
             var recoveryStarted = 0;
             void TriggerRecovery(string errMsg)
             {
-                if (Interlocked.Exchange(ref recoveryStarted, 1) != 0) return;
+                if (token.Generation != gen || Interlocked.Exchange(ref recoveryStarted, 1) != 0) return;
                 DetachImageFailedHandler(d, token);
                 _ = RecoverAfterUriDecodeFailureAsync(d, raw, decodeW, token, gen, targetUrl, localPath, payload.Bytes, allowUrlFallback, errMsg);
             }
@@ -858,13 +842,14 @@ public static class WinUiImageCache
         try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 
-    private static bool IsUsableCachedFile(string filePath)
+    private static bool TryReadCachedFormat(string filePath, out ImageBytesFormat fmt)
     {
+        fmt = ImageBytesFormat.Unknown;
         try
         {
             var info = new FileInfo(filePath);
             if (!info.Exists || info.Length <= 64) return false;
-            var fmt = BiliImageUrlHelper.DetectFileFormat(filePath);
+            fmt = BiliImageUrlHelper.DetectFileFormat(filePath);
             if (BiliImageUrlHelper.IsSupportedFormat(fmt, SupportsWebp, SupportsAvif))
                 return true;
 
@@ -875,21 +860,6 @@ public static class WinUiImageCache
         catch
         {
             return false;
-        }
-    }
-
-    private static string? TryGetCachedLocalPath(string url)
-    {
-        try
-        {
-            if (string.IsNullOrWhiteSpace(url)) return null;
-            if (File.Exists(url)) return url;
-            var filePath = ResolveCacheFilePath(url);
-            return IsUsableCachedFile(filePath) ? filePath : null;
-        }
-        catch
-        {
-            return null;
         }
     }
 
@@ -936,25 +906,26 @@ public static class WinUiImageCache
     internal static async Task<CachedImagePayload?> EnsureCachedPayloadAsync(string url, int decodeWidth)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
-        if (File.Exists(url))
-            return new CachedImagePayload(url, null, BiliImageUrlHelper.DetectFileFormat(url));
-
-        var filePath = ResolveCacheFilePath(url);
-        if (IsUsableCachedFile(filePath))
-            return new CachedImagePayload(filePath, null, BiliImageUrlHelper.DetectFileFormat(filePath));
-
         if (MemoryFallbackCache.TryGetValue(url, out var memBytes))
             return new CachedImagePayload(null, memBytes, BiliImageUrlHelper.DetectFormat(memBytes));
 
-        var task = InFlight.GetOrAdd(url, _ => DownloadToCacheAsync(url, filePath, decodeWidth));
+        // GetOrAdd 的工厂可并发运行多次。只启动字典实际选中的任务。
+        var pending = InFlight.GetOrAdd(url, key => new Lazy<Task<CachedImagePayload?>>(() => Task.Run(async () =>
+        {
+            if (File.Exists(key))
+                return new CachedImagePayload(key, null, BiliImageUrlHelper.DetectFileFormat(key));
+            var path = ResolveCacheFilePath(key);
+            if (TryReadCachedFormat(path, out var format))
+                return new CachedImagePayload(path, null, format);
+            return await DownloadToCacheAsync(key, path, decodeWidth).ConfigureAwait(false);
+        })));
         try
         {
-            return await task.ConfigureAwait(false);
+            return await pending.Value.ConfigureAwait(false);
         }
         finally
         {
-            // 按精确 (key, task) 对移除，绝不误删其他并发调用者新创建的在飞任务
-            InFlight.TryRemove(new KeyValuePair<string, Task<CachedImagePayload?>>(url, task));
+            InFlight.TryRemove(new KeyValuePair<string, Lazy<Task<CachedImagePayload?>>>(url, pending));
         }
     }
 
@@ -964,9 +935,6 @@ public static class WinUiImageCache
         var tmp = AtomicFile.BuildTempPath(filePath);
         try
         {
-            if (IsUsableCachedFile(filePath))
-                return new CachedImagePayload(filePath, null, BiliImageUrlHelper.DetectFileFormat(filePath));
-
             var bytes = await DownloadImageBytesAsync(url).ConfigureAwait(false);
             if (bytes == null) return null;
 

@@ -6,6 +6,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using BiliTouch.Models;
 using BiliTouch.Services;
+using BiliTouch.WinUI.Controls;
 using BiliTouch.WinUI.Helpers;
 using BiliTouch.WinUI.Helpers.Touch;
 using BiliTouch.WinUI.Services;
@@ -64,7 +65,24 @@ public sealed partial class FollowPage : Page
         FollowVideoWall.RetryRequested += () => _ = LoadVideoFeedAsync(reset: true);
         _cardWallMode = CoreSvc.Settings.FollowCardWall;
 
-        CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() => _ = ReloadAllAsync());
+        CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() =>
+        {
+            ++_allFeedGen;
+            ++_videoFeedGen;
+            _allLoading = _videoLoading = false;
+            _selectedMid = 0;
+            _upLatestDynKey.Clear();
+            _upLatestTs.Clear();
+            _upFollowOrder.Clear();
+            _allUps.Clear();
+            _visibleUps.Clear();
+            _allDynamics.Clear();
+            _videoDynamics.Clear();
+            FollowVideoWall.Clear();
+            FollowingLiveItems.Children.Clear();
+            FollowingLiveCard.Visibility = Visibility.Collapsed;
+            if (_initialized) _ = ReloadAllAsync();
+        });
         UserStateBus.Instance.SubscribeFollow(this, static (p, ev) => { if (p._initialized) _ = p.ReloadAllAsync(); });
         UserStateBus.Instance.SubscribeDynamicPublished(this, static (p, item) =>
         {
@@ -134,8 +152,13 @@ public sealed partial class FollowPage : Page
             _ = ReloadAllAsync();
     }
 
+    private int _reloadGeneration;
+
     public async Task ReloadAllAsync()
     {
+        var generation = ++_reloadGeneration;
+        var account = CoreSvc.Session.CaptureAccount();
+        bool Current() => generation == _reloadGeneration && account.IsCurrent;
         if (!CoreSvc.Session.HasLogin)
         {
             NotLoggedInPanel.Visibility = Visibility.Visible;
@@ -147,8 +170,9 @@ public sealed partial class FollowPage : Page
         NotLoggedInPanel.Visibility = Visibility.Collapsed;
         MainContentGrid.Visibility = Visibility.Visible;
 
-        await LoadFollowUsersAsync();
-        _ = LoadFollowingLiveAsync();
+        _ = LoadFollowingLiveAsync(Current);
+        await LoadFollowUsersAsync(Current);
+        if (!Current()) return;
         _allowFeedSortOnce = _selectedMid == 0;
         _allLoaded = false;
         _videoLoaded = false;
@@ -158,79 +182,26 @@ public sealed partial class FollowPage : Page
 
     private readonly Dictionary<long, string> _upLatestDynKey = new();
 
-    private async Task LoadFollowingLiveAsync()
+    private async Task LoadFollowingLiveAsync(Func<bool> current)
     {
         try
         {
             var (ok, _, lives) = await CoreSvc.Api.GetFollowingLiveAsync();
-            FollowingLiveItems.Children.Clear();
-            if (!ok || lives == null || lives.Count == 0)
-            {
-                FollowingLiveCard.Visibility = Visibility.Collapsed;
-                return;
-            }
-            FollowingLiveHeader.Text = $"正在直播 ({lives.Count})";
-            FollowingLiveCard.Visibility = Visibility.Visible;
-            foreach (var lv in lives)
-            {
-                var item = lv;
-                var avatar = new Image { Stretch = Stretch.UniformToFill };
-                WinUiImageCache.SetDecodeWidth(avatar, 96);
-                WinUiImageCache.SetUrl(avatar, !string.IsNullOrWhiteSpace(item.AuthorFace) ? item.AuthorFace : item.Cover);
-
-                var avatarRing = new Border
-                {
-                    Width = 42,
-                    Height = 42,
-                    CornerRadius = new CornerRadius(21),
-                    BorderThickness = new Thickness(2),
-                    BorderBrush = Application.Current.Resources["BiliAccentBrush"] as Brush,
-                    Background = Application.Current.Resources["BiliPlaceholderBrush"] as Brush,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    Child = avatar
-                };
-
-                var col = new StackPanel { Width = 96, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Center };
-                col.Children.Add(avatarRing);
-                col.Children.Add(new TextBlock
-                {
-                    Text = item.Author,
-                    FontSize = 12,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-                col.Children.Add(new TextBlock
-                {
-                    Text = item.Title,
-                    FontSize = 10.5,
-                    Foreground = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-
-                var chip = new Border
-                {
-                    Padding = new Thickness(8, 6, 8, 6),
-                    CornerRadius = new CornerRadius(10),
-                    Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush,
-                    Child = col
-                };
-                ToolTipService.SetToolTip(chip, $"{item.Author}：{item.Title}");
-                chip.Tapped += (_, _) =>
-                {
-                    if (item.RoomId > 0) AppShell.OpenLiveRoom(item.RoomId, item.Title);
-                };
-                FollowingLiveItems.Children.Add(chip);
-            }
+            if (!current()) return;
+            var count = FollowingLiveStrip.Populate(FollowingLiveItems, ok ? lives : null, compact: false);
+            FollowingLiveHeader.Text = $"正在直播 ({count})";
+            FollowingLiveCard.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        catch { FollowingLiveCard.Visibility = Visibility.Collapsed; }
+        catch (Exception ex)
+        {
+            if (current()) FollowingLiveCard.Visibility = Visibility.Collapsed;
+            CoreHost.ReportError(ex);
+        }
     }
 
-    private async Task LoadFollowUsersAsync()
+    private async Task LoadFollowUsersAsync(Func<bool> current)
     {
-        _allUps.Clear();
-        _allUps.Add(new FollowUser { Mid = 0, Name = "全部关注", Face = "" });
+        var users = new List<FollowUser> { new() { Mid = 0, Name = "全部关注", Face = "" } };
 
         if (long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) && myMid > 0)
         {
@@ -239,13 +210,14 @@ public sealed partial class FollowPage : Page
             for (var page = 1; page <= 20; page++)
             {
                 var (ok, _, list) = await CoreSvc.Api.GetFollowingsAsync(myMid, page, 50);
+                if (!current()) return;
                 if (!ok || list == null || list.Count == 0) break;
                 var added = 0;
                 foreach (var u in list)
                 {
                     if (u.Mid > 0 && seenMids.Add(u.Mid))
                     {
-                        _allUps.Add(u);
+                        users.Add(u);
                         added++;
                     }
                 }
@@ -253,10 +225,13 @@ public sealed partial class FollowPage : Page
             }
 
             var unread = await CoreSvc.Api.GetDynamicUnreadAuthorsAsync();
-            foreach (var u in _allUps)
+            if (!current()) return;
+            foreach (var u in users)
                 if (u.Mid > 0 && unread.Contains(u.Mid)) u.NewCount = 1;
         }
 
+        _allUps.Clear();
+        _allUps.AddRange(users);
         FollowCountText.Text = $"· 关注 {Math.Max(0, _allUps.Count - 1)} 位 UP";
         ApplyUpSortAndFilter();
     }

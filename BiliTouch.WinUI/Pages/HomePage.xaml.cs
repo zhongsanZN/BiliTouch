@@ -36,7 +36,19 @@ public sealed partial class HomePage : Page
     private const double BangumiTextAreaHeight = 52;
     private const double CardVerticalMargin = 20;
 
-    private static readonly Random GreetRand = new();
+    internal event Action<BrandCue>? BrandReaction;
+    internal event Action? NetworkLoadFailed;
+
+    private int _failureVersion;
+    private void ReportNetworkFailure(int tab, string? error)
+    {
+        if (_activeTab != tab) return;
+        _failureVersion++;
+        if (BrandSignals.IsNetworkFailure(error)) NetworkLoadFailed?.Invoke();
+    }
+    private GreetingPeriod? _greeting;
+    internal event Action<bool>? SearchInputActivity;
+    internal event Action<long>? ScrollActivity;
 
     private int _activeTab;
     private bool _syncingTabs;
@@ -66,7 +78,7 @@ public sealed partial class HomePage : Page
     private WinUiHorizontalSwipe? _tabSwipe;
     private WinUiModuleGestures? _moduleGestures;
 
-    public event Action<FrameworkElement?>? PartitionToggleRequested;
+    public event Action<FrameworkElement>? PartitionToggleRequested;
     public WinUiHorizontalSwipe? SwipeHostController => _tabSwipe;
     public FrameworkElement SearchInputElement => SearchInputHost;
     public FrameworkElement PartitionButtonElement => HomePartitionButton;
@@ -216,41 +228,22 @@ public sealed partial class HomePage : Page
         RefreshSkinGlyph.Refresh();
     }
 
-    // ---- 分时段问候语（1:1 复刻 HomeViewModel.RefreshGreeting） ----
-
-    private void RefreshGreeting()
+    internal void RefreshGreeting()
     {
-        var hour = DateTime.Now.Hour;
-        string text;
-        string[] faces;
-        if (hour is >= 5 and < 11)
+        var period = GreetingPeriod.At(DateTime.Now);
+        if (_greeting == period) return;
+        _greeting = period;
+        GreetingText.Text = period.Text;
+        // 在同一时段保留原来的文字表情，窗口反复激活时不闪换。
+        string[] faces = period.Clip switch
         {
-            text = "早上好";
-            faces = ["(｡･ω･｡)", "(＾▽＾)", "(・ω・)"];
-        }
-        else if (hour is >= 11 and < 13)
-        {
-            text = "中午好";
-            faces = ["(￣▽￣)", "(＾ω＾)", "(・ω・)"];
-        }
-        else if (hour is >= 13 and < 18)
-        {
-            text = "下午好";
-            faces = ["(´・ω・`)", "(・ω・)ノ", "(￣ω￣)"];
-        }
-        else if (hour is >= 18 and < 23)
-        {
-            text = "晚上好";
-            faces = ["(￣▽￣)ノ", "(・ω・)ﾉ", "(＾▽＾)"];
-        }
-        else
-        {
-            text = "夜深了";
-            faces = ["(。-ω-)zzz", "(-ω-)zZ", "(´-ω-`)"];
-        }
-
-        GreetingText.Text = text;
-        GreetingFaceText.Text = faces[GreetRand.Next(faces.Length)];
+            BrandClip.Arrive => ["(｡･ω･｡)", "(＾▽＾)", "(・ω・)"],
+            BrandClip.Lunch => ["(￣▽￣)", "(＾ω＾)", "(・ω・)"],
+            BrandClip.Drink => ["(´・ω・`)", "(・ω・)ノ", "(￣ω￣)"],
+            BrandClip.Rose => ["(￣▽￣)ノ", "(・ω・)ﾉ", "(＾▽＾)"],
+            _ => ["(。-ω-)zzz", "(-ω-)zZ", "(´-ω-`)"]
+        };
+        GreetingFaceText.Text = faces[Random.Shared.Next(faces.Length)];
     }
 
     // ---- 标签切换与 20x3 滑动下划线 ----
@@ -372,6 +365,7 @@ public sealed partial class HomePage : Page
 
     private void UpdateBackToTop(double offset)
     {
+        ScrollActivity?.Invoke(Environment.TickCount64);
         var show = offset > BackToTopThreshold;
         BtnTop.Opacity = show ? 1.0 : 0.0;
         BtnTop.IsHitTestVisible = show;
@@ -394,7 +388,11 @@ public sealed partial class HomePage : Page
 
     private async Task RefreshAndScrollTopAsync()
     {
+        var tab = _activeTab;
+        var version = _failureVersion;
         await RefreshActiveTabAsync();
+        if (tab != _activeTab) return;
+        if (version == _failureVersion) BrandReaction?.Invoke(BrandCue.Refresh);
         OnBackToTopClick(this, new RoutedEventArgs());
     }
 
@@ -409,18 +407,26 @@ public sealed partial class HomePage : Page
 
     // ---- 5 个标签页数据拉取 ----
 
+    private int _recommendGen, _popularGen, _rankingGen;
+
     private async Task LoadRecommendAsync(bool reset)
     {
+        if (!reset && RecommendWall.IsBusy) return;
+        var myGen = reset ? ++_recommendGen : _recommendGen;
         if (reset) RecommendWall.ShowLoading("加载中…");
         else RecommendWall.SetLoadingMore(true);
 
         var (ok, err, items) = await CoreSvc.Api.GetRecommendAsync(reset: reset);
+        if (myGen != _recommendGen) return;
         RecommendWall.SetLoadingMore(false);
 
         if (!ok || items == null || items.Count == 0)
         {
             if (reset)
+            {
+                if (!ok) ReportNetworkFailure(0, err);
                 RecommendWall.ShowErrorBanner(err ?? "加载失败，请重试", "重试", false, () => _ = LoadRecommendAsync(reset: true));
+            }
             return;
         }
 
@@ -430,6 +436,8 @@ public sealed partial class HomePage : Page
 
     private async Task LoadPopularAsync(bool reset)
     {
+        if (!reset && PopularWall.IsBusy) return;
+        var myGen = reset ? ++_popularGen : _popularGen;
         if (!reset && !_popularHasMore) return;
 
         if (reset)
@@ -444,12 +452,16 @@ public sealed partial class HomePage : Page
         }
 
         var (ok, err, items) = await CoreSvc.Api.GetPopularAsync(_popularPage);
+        if (myGen != _popularGen) return;
         PopularWall.SetLoadingMore(false);
 
         if (!ok || items == null || items.Count == 0)
         {
             if (reset)
+            {
+                if (!ok) ReportNetworkFailure(1, err);
                 PopularWall.ShowErrorBanner(err ?? "热门视频加载失败", "重试", false, () => _ = LoadPopularAsync(reset: true));
+            }
             else
             {
                 _popularHasMore = false;
@@ -471,10 +483,13 @@ public sealed partial class HomePage : Page
 
     private async Task LoadRankingAsync()
     {
+        var generation = ++_rankingGen;
         RankingWall.ShowLoading("加载中…");
         var (ok, err, items) = await CoreSvc.Api.GetRegionRankAsync(0);
+        if (generation != _rankingGen) return;
         if (!ok || items == null || items.Count == 0)
         {
+            if (!ok) ReportNetworkFailure(2, err);
             RankingWall.ShowErrorBanner(
                 err ?? "排行榜接口暂时受限，可打开网页版查看",
                 "打开网页版排行榜",
@@ -492,32 +507,21 @@ public sealed partial class HomePage : Page
     private async Task LoadOnAirAsync()
     {
         var generation = ++_onAirGeneration;
-        var account = CoreSvc.Session.Current.DedeUserID;
+        var account = CoreSvc.Session.CaptureAccount();
         if (!CoreSvc.Session.HasLogin) return;
         try
         {
             var (ok, _, lives) = await CoreSvc.Api.GetFollowingLiveAsync();
-            if (generation != _onAirGeneration || account != CoreSvc.Session.Current.DedeUserID) return;
-            OnAirItems.Children.Clear();
-            OnAirRow.Visibility = Visibility.Collapsed;
-            if (!ok || lives == null) return;
-            var seen = new HashSet<long>();
-            foreach (var live in lives)
-            {
-                if (live.RoomId <= 0 || !seen.Add(live.RoomId)) continue;
-                var chip = new Button { MinHeight = 44, CornerRadius = new CornerRadius(22), Padding = new Thickness(14, 6, 14, 6),
-                    Content = new TextBlock { Text = live.Author, MaxWidth = 132, TextTrimming = TextTrimming.CharacterEllipsis } };
-                ToolTipService.SetToolTip(chip, live.Title);
-                chip.Click += (_, _) => AppShell.OpenLiveRoom(live.RoomId, live.Title);
-                OnAirItems.Children.Add(chip);
-            }
-            if (seen.Count > 0) OnAirRow.Visibility = Visibility.Visible;
+            if (generation != _onAirGeneration || !account.IsCurrent) return;
+            var count = FollowingLiveStrip.Populate(OnAirItems, ok ? lives : null, compact: true);
+            OnAirRow.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception ex) { CoreHost.ReportError(ex); }
     }
 
     private async Task LoadLiveAsync(bool reset)
     {
+        if (!reset && LiveWall.IsBusy) return;
         if (!reset && !_liveHasMore) return;
         var myGen = reset ? ++_liveGen : _liveGen;
         if (reset)
@@ -539,7 +543,10 @@ public sealed partial class HomePage : Page
         if (!ok || items == null || items.Count == 0)
         {
             if (reset)
+            {
+                if (!ok) ReportNetworkFailure(3, err);
                 LiveWall.ShowErrorBanner(err ?? "直播列表加载失败", "重试", false, () => _ = LoadLiveAsync(reset: true));
+            }
             else
                 _liveHasMore = false;
             return;
@@ -649,6 +656,7 @@ public sealed partial class HomePage : Page
             {
                 if (reset && _bangumiRecommend.Count == 0)
                 {
+                    if (!rec.ok) ReportNetworkFailure(4, rec.err);
                     BangumiErrorText.Text = rec.err ?? "番剧推荐加载失败";
                     BangumiErrorBanner.Visibility = Visibility.Visible;
                 }
@@ -745,6 +753,7 @@ public sealed partial class HomePage : Page
     {
         if (_searchOpen) return;
         _searchOpen = true;
+        SearchInputActivity?.Invoke(false);
 
         SearchScrim.Visibility = Visibility.Visible;
         SearchCard.HorizontalAlignment = HorizontalAlignment.Center;
@@ -796,6 +805,7 @@ public sealed partial class HomePage : Page
     {
         if (!_searchOpen) return;
         _searchOpen = false;
+        SearchInputActivity?.Invoke(false);
         _searchFocused = false;
 
         SearchScrim.Visibility = Visibility.Collapsed;
@@ -874,6 +884,7 @@ public sealed partial class HomePage : Page
     private void OnSearchKeywordLostFocus(object sender, RoutedEventArgs e)
     {
         _searchFocused = false;
+        SearchInputActivity?.Invoke(false);
         if (!_searchOpen) SearchInputRing.Opacity = 0;
         RefreshSearchPlaceholder();
     }
@@ -922,6 +933,7 @@ public sealed partial class HomePage : Page
     {
         RefreshSearchPlaceholder();
         var text = SearchKeywordBox.Text.Trim();
+        SearchInputActivity?.Invoke(_searchOpen && _searchFocused && text.Length != 0);
         _suggestCts?.Cancel();
 
         if (string.IsNullOrEmpty(text))

@@ -61,10 +61,12 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBox x:Name="ReplyBox" PlaceholderText="发表友善评论… (Ctrl+Enter 发送)"
                                  AcceptsReturn="False" MaxLength="500" KeyDown="OnReplyKeyDown" />
-                        <Button x:Name="BtnSendComment" Grid.Column="1" Content="发送"
+                        <Viewbox x:Name="TypingSlot" Grid.Column="1" Width="46" Height="46" VerticalAlignment="Center" IsHitTestVisible="False" />
+                        <Button x:Name="BtnSendComment" Grid.Column="2" Content="发送"
                                 Style="{StaticResource BiliAccentButtonStyle}" Click="OnSendCommentClick" />
                     </Grid>
                 </StackPanel>

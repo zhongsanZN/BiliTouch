@@ -700,13 +700,30 @@ public partial class ApiClient
     /// 起播与跳转的缓冲自然短。
     /// av01 放最后: 体积更小, 但硬解支持面窄(软解 4K AV1 基本跑不动), 不主动选。
     /// </summary>
-    private static int CodecRank(string codec)
+    private static int CodecRank(VideoCodecPreference codec, VideoCodecPreference preferred) =>
+        codec != VideoCodecPreference.Auto && codec == preferred ? 4 : codec switch
+        {
+            VideoCodecPreference.HEVC => 3,
+            VideoCodecPreference.AVC => 2,
+            VideoCodecPreference.AV1 => 1,
+            _ => 0
+        };
+
+    private static VideoCodecPreference ReadVideoCodec(JsonElement stream)
     {
+        var codec = GetStr(stream, "codecs");
         if (codec.StartsWith("hev", StringComparison.OrdinalIgnoreCase) ||
-            codec.StartsWith("hvc", StringComparison.OrdinalIgnoreCase)) return 3;   // hev1 / hvc1
-        if (codec.StartsWith("avc", StringComparison.OrdinalIgnoreCase)) return 2;   // avc1
-        if (codec.StartsWith("av01", StringComparison.OrdinalIgnoreCase)) return 1;  // av01
-        return 0;
+            codec.StartsWith("hvc", StringComparison.OrdinalIgnoreCase)) return VideoCodecPreference.HEVC;
+        if (codec.StartsWith("avc", StringComparison.OrdinalIgnoreCase)) return VideoCodecPreference.AVC;
+        if (codec.StartsWith("av01", StringComparison.OrdinalIgnoreCase) ||
+            codec.StartsWith("av1", StringComparison.OrdinalIgnoreCase)) return VideoCodecPreference.AV1;
+        return GetInt(stream, "codecid") switch
+        {
+            7 => VideoCodecPreference.AVC,
+            12 => VideoCodecPreference.HEVC,
+            13 => VideoCodecPreference.AV1,
+            _ => VideoCodecPreference.Auto
+        };
     }
 
     /// <summary>

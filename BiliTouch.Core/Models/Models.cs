@@ -17,8 +17,7 @@ public class VideoItem : System.ComponentModel.INotifyPropertyChanged
     public string Author { get; set; } = "";
 
     /// <summary>
-    /// UP 主头像地址。**只有动态流需要**(动态卡片顶部要摆头像)——
-    /// 首页/搜索那些列表接口不带头像, 那里保持空串即可, 界面按"没有就不显示"处理。
+    /// 动态与关注在播使用的 UP 主头像地址，接口未返回时留空。
     /// </summary>
     public string AuthorFace { get; set; } = "";
 
@@ -256,6 +255,10 @@ public class VideoItem : System.ComponentModel.INotifyPropertyChanged
 /// <summary>视频详情</summary>
 public class VideoDetail
 {
+    public int RegionId { get; set; }
+    public int RegionIdV2 { get; set; }
+    public string RegionName { get; set; } = "";
+    public string RegionNameV2 { get; set; } = "";
     public long? ReplyTotal { get; set; }
     public string Bvid { get; set; } = "";
     public string Title { get; set; } = "";
@@ -1573,6 +1576,7 @@ public class AppSettings
 
     public AppTheme ThemeMode { get; set; } = AppTheme.System;
     public string SkinId { get; set; } = "";
+    public Services.BrandMode BrandMotionMode { get; set; } = Services.BrandMode.Natural;
     public bool SkinEffects { get; set; } = true;
     public bool SkinUseAccent { get; set; } = true;
     /// <summary>
@@ -1773,6 +1777,9 @@ public class AppSettings
     /// 写死的 qn=80 一致, 老用户升级后起播画质不变。
     /// </summary>
     public int PreferredQualityQn { get; set; } = QualityPreference.DefaultQn;
+
+    /// <summary>普通视频和番剧的同档编码偏好。缺省值为自动。</summary>
+    public VideoCodecPreference PreferredVideoCodec { get; set; }
 
     /// <summary>
     /// 音轨偏好(2026-11-04)。Auto = 有 Hi-Res 用 Hi-Res, 否则最高 AAC。
@@ -2689,6 +2696,8 @@ public class DynamicItem : System.ComponentModel.INotifyPropertyChanged
     public string AuthorTimeText =>
         string.IsNullOrEmpty(PubTimeText) ? AuthorName : AuthorName + " · " + PubTimeText;
 }
+public enum VideoCodecPreference { Auto, HEVC, AV1, AVC }
+
 /// <summary>
 /// 音轨档位(2026-11-04)。
 ///

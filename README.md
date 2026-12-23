@@ -8,37 +8,34 @@
 
 Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
-[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.1 更新说明](docs/release-notes/v0.5.1.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues) · [NoAnthropic](NOANTHROPIC.md)
+[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.2 更新说明](docs/release-notes/v0.5.2.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues) · [NoAnthropic](NOANTHROPIC.md)
 
 </div>
 
-## 0.5.1 有哪些变化
+## 0.5.2 有哪些变化
 
-把搜索留在超级岛上，切回去接着找。打开消息就能看到有未读的栏目，点「查看」可以回到对应评论。再打开看过的视频时，可以选择从上次离开的地方继续。想重看一遍，点进度条上方的「从头播放」就行。
+现在可以为普通视频和番剧指定偏好的视频编码，旧设备更容易避开 AV1 软解。动态视频卡片支持长按赞按钮一键三连；侧栏左上角加入按时段循环与操作响应的图标表情，可在外观设置里自由切换频率或设为静态。同时改进了播放器返回转场、卡片对齐、关注在播头像条与列表图片加载。
 
 | 把搜索框拖进超级岛 | 在实际设置页里调手势 |
 | :---: | :---: |
 | ![首页搜索框与超级岛空位同时高亮](docs/guide-island.png) | ![深色模式下聚焦双指横滑、长按加速与音量方向](docs/guide-gestures.png) |
 
-- **第一次打开**　点「带我试试」，跟着六步引导直接调外观、快捷入口、播放布局和手势。随时可从「设置 → 使用入门」再走一遍。
-- **超级岛**　按住鼠标右键把视频、动态、页面标题或搜索框拖进空位。空搜索框用来发起新搜索，带关键词的搜索框保留这次查询。在侧栏固定收藏和稍后再看，不占用岛的位置。[了解超级岛](docs/超级岛-WinUI.md)
-- **播放与弹幕**　Windows 播放器按显示刷新节奏更新滚动弹幕，改善低帧率视频上的弹幕卡顿。关闭视频、收进岛和重新展开时，画面与两侧任务一起过渡。切换分 P 和画质时保留正确的弹幕与进度。
-- **消息与评论**　按栏目刷新未读，私信按会话确认。带定位信息的通知可以打开视频或动态下的原评论和楼中楼。切换视频时清除上一条的评论数。
-- **桌面体验**　启动窗口避开任务栏，托盘图标适配系统缩放。右键托盘可直达搜索、稍后再看、设置和已打开的播放器。首页直播增加「关注」入口。
-- **网络与滚动**　延续 0.5.0 系列对 Windows 10 封面加载、触控板滚动和超级岛触摸操作的修复，增加图片解析失败时的 IPv4 回退和可选更新镜像。
-
-感谢 [@bgGuo](https://github.com/bgGuo) 在 [PR #5](https://github.com/zhongsanZN/BiliTouch/pull/5) 里加上「从头播放」浮窗和双指轻点菜单，还专门换了台电脑，反复测了续播后往回拖又跳回原处的问题。
+- **编码与播放**　在「设置 → 播放」和清晰度菜单中支持选择视频编码偏好（自动 / HEVC / AV1 / AVC），优先保清晰度并自动回退同档可用编码。改进低画质选流、切流/切号时的回调隔离，以及播放器返回封面的裁切与末段过渡。
+- **首页图标表情**　左上角常驻图标按本机时段循环表情，并在打字、摸头、听音乐、入岛、静音、赞/币/藏和缓存完成等场景给出带冷却的轻反馈；可在「设置 → 通用 → 外观 → 首页图标表情」选择静态、仅问候、自然或活泼。
+- **动态长按三连**　视频动态与转发视频动态支持长按点赞按钮唤出横向圆角进度环，满圈后直接向原视频提交三连，并衔接当前装扮的互动效果。
+- **卡片、在播与列表**　统一视频卡片两行标题高度与按压回弹；首页直播与动态共用独立拉取的关注在播头像条；历史记录翻页增量追加，Windows 图片缓存按 URL 合并并发请求。
+- **超级岛与入门**　延续 0.5.1 的六步聚焦引导、超级岛右键拖拽暂存（含搜索框与常用页面）、消息未读定位与分 P 历史续播。[了解超级岛](docs/超级岛-WinUI.md)
 
 ## 下载安装
 
-到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。也可以直接点击下表中的文件名下载 0.5.1。旧版本的平台支持以各自的附件为准。
+到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。也可以直接点击下表中的文件名下载 0.5.2。旧版本的平台支持以各自的附件为准。
 
 | 系统和处理器 | 选择这个文件 |
 | :--- | :--- |
-| Windows x64 · Intel / AMD | [`BiliTouch-0.5.1-setup.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-setup.exe) |
-| Windows ARM64 · 骁龙版 Surface 等 | [`BiliTouch-0.5.1-setup-arm64.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-setup-arm64.exe) |
-| Linux（实验性） x64 | [`BiliTouch-0.5.1-linux-x64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-linux-x64.tar.gz) |
-| Linux（实验性） ARM64 | [`BiliTouch-0.5.1-linux-arm64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.1/BiliTouch-0.5.1-linux-arm64.tar.gz) |
+| Windows x64 · Intel / AMD | [`BiliTouch-0.5.2-setup.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.2/BiliTouch-0.5.2-setup.exe) |
+| Windows ARM64 · 骁龙版 Surface 等 | [`BiliTouch-0.5.2-setup-arm64.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.2/BiliTouch-0.5.2-setup-arm64.exe) |
+| Linux（实验性） x64 | [`BiliTouch-0.5.2-linux-x64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.2/BiliTouch-0.5.2-linux-x64.tar.gz) |
+| Linux（实验性） ARM64 | [`BiliTouch-0.5.2-linux-arm64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.2/BiliTouch-0.5.2-linux-arm64.tar.gz) |
 
 **Windows**　安装包自带 .NET 10、Windows App SDK 与 libmpv，按需离线安装相应架构的 VC++ 运行库。后续可在应用内检查更新。
 
@@ -85,7 +82,7 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 
 ## 从源码构建
 
-默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.1](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.1)。
+默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.2](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.2)。
 
 Windows 开发请在 `BiliTouch.sln` 中选择 `BiliTouch.WinUI` 作为启动项目。`BiliTouch/` 下的 WPF 工程用于兼容性回归，资源也由当前版本复用。Linux 构建见[打包说明](docs/Linux-打包.md)。
 

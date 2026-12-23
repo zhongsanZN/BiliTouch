@@ -22,7 +22,7 @@
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
     <RollForward>Major</RollForward>
-    <Version>0.5.1</Version>
+    <Version>0.5.2</Version>
     <Product>BiliTouch</Product>
     <Authors>中三</Authors>
     <IsArm64Target>false</IsArm64Target>
@@ -48,6 +48,7 @@
 
   <ItemGroup>
     <Content Include="..\BiliTouch\Assets\app.png" Link="Assets\app.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\BrandMotion\*.png" Link="Assets\BrandMotion\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\app.ico" Link="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Skins\**\*.png" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

@@ -48,13 +48,13 @@
                             CornerRadius="12"
                             HorizontalAlignment="Center"
                             Margin="0,18,0,20"
-                            ToolTipService.ToolTip="BiliTouch"
-                            Tapped="OnBrandLogoTapped"
+                            Background="Transparent"
+                            IsTapEnabled="False" IsDoubleTapEnabled="False" IsHoldingEnabled="False"
                             PointerEntered="OnBrandLogoPointerEntered"
-                            PointerExited="OnBrandLogoPointerExited">
-                        <Border.Background>
-                            <ImageBrush ImageSource="ms-appx:///Assets/app.png" Stretch="UniformToFill" />
-                        </Border.Background>
+                            PointerExited="OnBrandLogoPointerExited" PointerPressed="OnPetPressed"
+                            PointerMoved="OnPetMoved" PointerReleased="EndContact"
+                            PointerCanceled="EndContact" PointerCaptureLost="EndContact">
+                        <controls:BrandMark x:Name="HomeBrand" IsHitTestVisible="False" />
                     </Border>
 
                     <!-- 星动派对装扮专属快捷按钮（仅 StarParty 皮肤显示） -->

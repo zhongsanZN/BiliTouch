@@ -370,6 +370,10 @@ public partial class ApiClient
             var d = data.Value;
             var detail = new VideoDetail
             {
+                RegionId = int.TryParse(GetStr(d, "tid"), out var tid) ? tid : 0,
+                RegionIdV2 = int.TryParse(GetStr(d, "tid_v2"), out var tidV2) ? tidV2 : 0,
+                RegionName = GetStr(d, "tname"),
+                RegionNameV2 = GetStr(d, "tname_v2"),
                 Bvid = bvid,
                 Title = GetStr(d, "title").StripHtml(),
                 Pic = UrlUtil.Normalize(GetStr(d, "pic")),

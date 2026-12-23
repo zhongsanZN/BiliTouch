@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>中三的一天 · BiliTouch</title>
+<style>
+* {box-sizing:border-box}
+body{--paper:#fff;--ink:#34222b;--muted:#806c73;--tint:#fff1f4;--line:#efdee3;--accent:#be275f;--stage:#ffebef;--shadow:#b25a7720;margin:0;background:#fbf7f6;color:var(--ink);font:15px/1.55 'Segoe UI','Microsoft YaHei',sans-serif}
+body.dark{--paper:#282329;--ink:#fff4f7;--muted:#cbb3be;--tint:#482838;--line:#473840;--accent:#ff94b7;--stage:#39282f;--shadow:#0002;background:#1b181b}
+main{max-width:1030px;margin:0 auto;padding:34px 28px}
+header,.line,footer,button,.tools,.row{display:flex;align-items:center;gap:12px}
+header,footer,.line{justify-content:space-between}
+header{margin-bottom:24px}
+h1,h2,p{margin:0}
+h1{letter-spacing:.02em;font-size:30px}
+h2{font-size:18px}
+small,p,footer{color:var(--muted);font-size:13px}
+b{font-weight:600}
+.kicker{font:700 12px/1.8 'Segoe UI',sans-serif;letter-spacing:.17em;color:var(--accent)}
+button{border:1px solid var(--line);background:var(--paper);color:inherit;cursor:pointer;font:inherit;text-align:left;border-radius:13px;padding:9px 13px}
+button:hover,button[aria-pressed=true]{border-color:var(--accent);background:var(--tint)}
+button:focus-visible{outline:3px solid var(--accent)}
+.layout{display:grid;grid-template-columns:1fr 1.12fr;gap:20px;align-items:stretch}
+section{background:var(--paper);border:1px solid var(--line);border-radius:24px;padding:22px}
+.stage{display:flex;flex-direction:column;box-shadow:0 14px 46px var(--shadow)}
+.row{padding:0 0 18px;gap:18px}
+.row strong{font-size:25px}.row span{font-size:13px}.row small{margin-left:auto}
+canvas{display:block;flex:none;width:42px;height:42px;border-radius:28.57%}
+.hero{flex:1;min-height:250px;display:grid;place-items:center;background:radial-gradient(var(--line) 1px,transparent 1.2px) 0 0/14px 14px,var(--stage);border-radius:16px;position:relative}
+#zoom{height:168px;width:168px;box-shadow:0 12px 26px var(--shadow)}
+.hero small{position:absolute;right:14px;bottom:9px}
+.line{margin:19px 0 4px}
+#hint{min-height:3.1em}
+.tools{margin-top:16px}
+input{accent-color:var(--accent);min-width:48px;flex:1}
+#play{justify-content:center;border:0;background:var(--ink);color:var(--paper);min-width:80px;font-size:14px}
+#time{font-variant-numeric:tabular-nums}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.choices button{min-height:67px}.choices small{display:block;font-size:12px}
+.choices button:first-child{grid-column:1/-1}
+footer{padding:18px 2px 0;flex-wrap:wrap}
+@media(max-width:820px){.layout{grid-template-columns:1fr}main{max-width:560px;padding:18px 12px}section{padding:16px}.hero{min-height:210px}#zoom{width:142px;height:142px}#hint{min-height:auto}}
+@media(max-width:415px){.choices button{gap:7px;padding:8px}.choices canvas{width:32px;height:32px}.row{gap:10px}}
+</style>
+<main>
+<header><div><div class="kicker">BILITOUCH &nbsp; / &nbsp; 首页图标</div><h1>中三的一天</h1></div><button id="theme">切换深色</button></header>
+<div class="layout">
+<section class="stage">
+<div class="row"><canvas id="actual"></canvas><strong id="page">首页</strong><span id="greeting"></span><small>42 × 42</small></div>
+<div class="hero"><canvas id="zoom"></canvas><small>放大查看</small></div>
+<div class="line"><h2 id="label"></h2><small id="time"></small></div>
+<p id="hint" aria-live="polite">正在准备表情…</p>
+<div class="tools"><button id="play">播放</button><input id="seek" aria-label="查看动画帧" type="range" min="0" step="1" value="0"></div>
+</section>
+<section><h2>选择一个瞬间</h2><div class="choices" id="choices"></div></section>
+</div>
+<footer><span>预览可随时重播，应用内按所选频率触发。</span><span>设置　/　通用　/　外观　/　首页图标表情</span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const clips = [
+  ['Peek',43,1,'探头入场','启动一次','探头只播一次，随后循环播放当前时段的完整动图。Touch 条只在探头时出现。'],
+  ['Arrive',69,1,'到达','05:00 – 11:00','早晨从下方探出头。手动刷新首页时也会出现。','早上好'],
+  ['Lunch',21,2,'开饭','11:00 – 13:00','午间持续播放开饭动图。','中午好'],
+  ['Drink',21,2,'喝饮料','13:00 – 18:00','下午持续播放喝饮料动图。','下午好'],
+  ['Rose',43,1,'玫瑰','18:00 – 23:00','晚上持续播放送玫瑰动图。','晚上好'],
+  ['Sleep',88,1,'打瞌睡','23:00 – 05:00','深夜循环打瞌睡，跨过零点继续播放。','夜深了'],
+  ['Pat',21,2,'摸头','悬停 0.55 秒','指针停留在图标上才触发。点击角色不会打开分区。'],
+  ['Typing',32,1,'打字','搜索和写评论','搜索首次输入时出现。默认主题下，写视频、动态和专栏评论时，在输入框旁打字。'],
+  ['Shy',32,1,'害羞','浏览间歇','自然模式下间隔约 4–7 分钟。连续滚动或长时间无人操作时跳过。'],
+  ['Mute',32,1,'静音','播放器提示','主动静音或把音量调到零时出现在播放器的音量提示中。后台自动静音时不出现。'],
+  ['Record',32,1,'记录','收藏和稍后再看','收进超级岛时在侧栏记录。默认主题下，收藏或加入稍后再看成功后也会在操作处记录。'],
+  ['Ten',66,1,'十分','一键三连成功','默认主题专属。动态或详情页三连成功后，在点赞按钮上方举牌。其他装扮沿用各自的互动效果。'],
+  ['Like',32,1,'点赞','视频、动态和评论','点赞成功后在按钮上方出现。取消点赞时不出现。'],
+  ['Dislike',32,1,'反向点赞','评论点踩','点踩成功后出现。取消点踩时不出现。'],
+  ['Money',32,1,'钱','投币成功','投币同时点赞时只播钱。三连统一播十分。'],
+  ['Cheer',32,2,'荧光棒','播放音乐','音乐类视频持续有声播放约 3 秒后挥两下。每次播放最多一次，两次至少间隔 2 分钟。'],
+  ['Smile',32,1,'笑','缓存完成','新下载写入成功后笑一下。批量下载时，90 秒内最多出现一次。'],
+  ['Sweat',43,1,'汗','网络加载失败','首页或播放器最终报出连接错误时出现。连续失败时，3 分钟内最多出现一次。']
+]
+const h = new Date().getHours(), now = h<5 || h>=23 ? 5 : h<11 ? 1 : h<13 ? 2 : h<18 ? 3 : 4
+const root = '../BiliTouch/Assets/'
+async function load(file) {
+  return new Promise((resolve,reject)=>{
+    const img = new Image()
+    img.onload=()=>resolve(img)
+    img.onerror=reject
+    img.src = root + file + '.png'
+  })
+}
+const seek = $('seek'), play = $('play'), list = $('choices')
+const duration = i => clips[i][1] * clips[i][2] * 30
+let logo, sheets, selected, raf, start, total
+function draw(canvas, index, t, thumbnail=false) {
+  const ctx=canvas.getContext('2d')
+  ctx.clearRect(0,0,126,126)
+  const period = index>=1 && index<=5 ? index : now
+  const f = Math.floor(t/30) % clips[period][1]
+  ctx.fillStyle='#fa7197'
+  ctx.fillRect(0,0,126,126)
+  ctx.drawImage(sheets[period],(f%8)*126,Math.floor(f/8)*126,126,126,-3,-3,132,132)
+  if(index===period) return
+  function layer(i,elapsed) {
+    if(elapsed < 0) return
+    const d = duration(i)
+    let a = (d+50-elapsed)/160
+    if(!thumbnail) a = Math.min(1,i ? elapsed/110 : 1,a)
+    if(a <= 0) return
+    const f = Math.min(Math.floor(elapsed/30),d/30-1) % clips[i][1]
+    // 先合成整帧，透明度只作用于合成后的图层。
+    const g = frame.getContext('2d')
+    g.fillStyle='#fa7197'
+    g.fillRect(0,0,126,126)
+    g.drawImage(sheets[i],(f%8)*126, Math.floor(f/8)*126,126,126,-3,-3,132,132)
+    if(!i) {
+      g.save()
+      g.beginPath()
+      g.rect(0,0,32.1,102)
+      g.clip()
+      g.drawImage(logo,0,0,126,126)
+      g.restore()
+    }
+    ctx.globalAlpha=a
+    ctx.drawImage(frame,0,0)
+    ctx.globalAlpha=1
+  }
+  layer(index,t)
+}
+const frame = document.createElement('canvas')
+for(const c of [frame,$('zoom'),$('actual')]) c.width=c.height=126
+function show(t) {
+  seek.value=t
+  $('time').textContent=(t/1000).toFixed(2)+' / '+(total/1000).toFixed(2)+' 秒'
+  for(const id of ['actual','zoom']) draw($(id),selected,t)
+}
+function stop() {
+  cancelAnimationFrame(raf)
+  raf=0
+  play.textContent=+seek.value>=total?'重播':'播放'
+}
+function tick(ms) {
+  const elapsed = Math.max(0,Math.round(ms-start))
+  show(Math.min(elapsed,total))
+  if(elapsed>=total) {
+    stop()
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const idle = time => {
+        for(const id of ['actual','zoom']) draw($(id),selected,time-start)
+        raf=requestAnimationFrame(idle)
+      }
+      raf=requestAnimationFrame(idle)
+    }
+  }
+  else raf=requestAnimationFrame(tick)
+}
+function run() {
+  start=performance.now()-(+seek.value>=total?0:+seek.value)
+  play.textContent='暂停'
+  raf=requestAnimationFrame(tick)
+}
+function select(i,auto=true) {
+  stop()
+  selected=i
+  total=duration(i)+50+(i===0?5000:0)
+  seek.max=total
+  Array.from(list.children).forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+  $('page').textContent=i===9?'播放器':i===11?'动态':i===13?'评论':i>15?'首页':i>=12?'播放器':'首页'
+  $('greeting').textContent=i===9?'已静音':i>=15?clips[i][4]:i>=11?clips[i][3]:clips[i][6]||clips[now][6]
+  $('label').textContent=clips[i][3]+(i===0?'  →  '+clips[now][3]+'循环':i<=5?' · 循环':'')
+  $('hint').textContent=clips[i][5]
+  show(0)
+  if(auto) run()
+}
+$('theme').onclick=()=>{$('theme').textContent=document.body.classList.toggle('dark')?'切换浅色':'切换深色'}
+async function init() {
+  logo=await load('app')
+  sheets=await Promise.all(clips.map(c=>load('BrandMotion/'+c[0])))
+  clips.forEach((c,i)=>{
+    const btn=document.createElement('button')
+    btn.innerHTML='<canvas width="126" height="126"></canvas><div><b>'+c[3]+'</b><small>'+c[4]+'</small></div>'
+    draw(btn.firstChild,i,i===11?1580:Math.floor(c[1]*18),true)
+    btn.onclick=()=>select(i)
+    list.append(btn)
+  })
+  play.onclick=()=>{if (raf && +seek.value < total) stop(); else {stop();run()}}
+  seek.oninput=()=>{stop();show(+seek.value)}
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+  select(now,!matchMedia('(prefers-reduced-motion: reduce)').matches)
+}
+init().catch(()=>{$('hint').textContent='无法读取图标资源。请从项目的 tools 目录打开本页。'})
+</script>
+</html>

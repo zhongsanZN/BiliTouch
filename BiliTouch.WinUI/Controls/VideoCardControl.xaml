@@ -13,10 +13,8 @@
                 PointerExited="OnCardPointerExited"
                 PointerPressed="OnCardPointerPressed"
                 PointerReleased="OnCardPointerReleased"
-                PointerCanceled="OnCardPointerReleased">
-        <StackPanel.ScaleTransition>
-            <Vector3Transition Duration="0:0:0.14" />
-        </StackPanel.ScaleTransition>
+                PointerCanceled="OnCardPointerCanceled"
+                PointerCaptureLost="OnCardPointerCanceled">
         <!-- 1:1 复刻 WPF VideoCard 封面容器（圆角 8，无底部黑渐变遮罩，悬停 GPU 缩放 + 角标淡出） -->
         <Grid x:Name="CoverHost"
               Height="132"
@@ -143,7 +141,8 @@
                        FontSize="13"
                        FontWeight="Bold"
                        LineHeight="19"
-                       MaxHeight="40"
+                       Height="40"
+                       LineStackingStrategy="BlockLineHeight"
                        MaxLines="2"
                        TextTrimming="CharacterEllipsis"
                        TextWrapping="Wrap"

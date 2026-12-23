@@ -56,7 +56,7 @@ public sealed partial class BangumiCardControl : UserControl
         _suppressTapAfterHold = VideoCardContextMenuHelper.AttachGesture(
             RootPanel,
             ShowContextMenu,
-            onBeforeShow: () => RootPanel.Scale = Vector3.One);
+            onBeforeShow: ResetPress);
     }
 
     private static void OnItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -66,6 +66,7 @@ public sealed partial class BangumiCardControl : UserControl
 
     private void BindItem(BangumiItem? item)
     {
+        ResetPress();
         PosterImg.Scale = Vector3.One;
         BadgeBorder.Opacity = 1;
         TypeBadge.Opacity = 1;
@@ -76,6 +77,7 @@ public sealed partial class BangumiCardControl : UserControl
         {
             TitleText.Text = "";
             SubText.Text = "";
+            WinUiImageCache.SetUrl(PosterImg, "");
             PosterImg.Source = null;
             return;
         }
@@ -143,23 +145,37 @@ public sealed partial class BangumiCardControl : UserControl
 
     private void OnPointerExited(object sender, PointerRoutedEventArgs e)
     {
-        RootPanel.Scale = Vector3.One;
+        ResetPress();
         PosterImg.Scale = Vector3.One;
         BadgeBorder.Opacity = 1;
         TypeBadge.Opacity = 1;
         SubBadge.Opacity = 1;
     }
 
+    private bool _pressed;
+
     private void OnCardPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
-        if (RootPanel.ActualWidth > 0 && RootPanel.ActualHeight > 0)
-            RootPanel.CenterPoint = new Vector3((float)(RootPanel.ActualWidth * 0.5), (float)(RootPanel.ActualHeight * 0.5), 0f);
-        RootPanel.Scale = new Vector3(0.972f, 0.972f, 1f);
+        _pressed = true;
+        SpringMotion.CardScale(RootPanel, pressed: true);
     }
 
-    private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>
-        RootPanel.Scale = Vector3.One;
+    private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_pressed) return;
+        _pressed = false;
+        SpringMotion.CardScale(RootPanel);
+    }
+
+    private void OnCardPointerCanceled(object sender, PointerRoutedEventArgs e) => ResetPress();
+
+    private void ResetPress()
+    {
+        if (!_pressed) return;
+        _pressed = false;
+        Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(RootPanel).Scale = Vector3.One;
+    }
 
     private void OnTitlePointerEntered(object sender, PointerRoutedEventArgs e) =>
         TitleText.Foreground = Application.Current.Resources["BiliAccentTextBrush"] as Brush;

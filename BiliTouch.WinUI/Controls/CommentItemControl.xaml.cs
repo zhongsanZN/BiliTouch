@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using BiliTouch.Models;
+using BiliTouch.Services;
 using BiliTouch.WinUI.Helpers;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI.Xaml;
@@ -269,7 +270,11 @@ public sealed partial class CommentItemControl : UserControl
                     if (res.ok)
                     {
                         sub.IsLiked = next;
-                        if (next) sub.IsDisliked = false;
+                        if (next)
+                        {
+                            sub.IsDisliked = false;
+                            ActionReaction.Show(subLikeBtn, BrandCue.Like);
+                        }
                         sub.LikeCount = Math.Max(0, sub.LikeCount + (next ? 1 : -1));
                         var curAccent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
                         var curTertiary = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush;
@@ -363,7 +368,11 @@ public sealed partial class CommentItemControl : UserControl
             if (res.ok)
             {
                 item.IsLiked = next;
-                if (next) item.IsDisliked = false;
+                if (next)
+                {
+                    item.IsDisliked = false;
+                    if (ReferenceEquals(Item, item)) ActionReaction.Show(LikeBtn, BrandCue.Like);
+                }
                 item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
                 if (ReferenceEquals(Item, item)) RefreshActionUi(item);
             }
@@ -393,6 +402,7 @@ public sealed partial class CommentItemControl : UserControl
             if (res.ok)
             {
                 item.IsDisliked = next;
+                if (next && ReferenceEquals(Item, item)) ActionReaction.Show(DislikeBtn, BrandCue.Dislike);
                 if (next && item.IsLiked)
                 {
                     item.IsLiked = false;

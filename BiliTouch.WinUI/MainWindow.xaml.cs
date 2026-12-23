@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
         WindowButtons.AttachWindow(this);
         WinUiSeamlessTransition.RegisterMainWindow(this);
         InitIslands();
+        InitBrandMotion();
         RefreshLibraryPins();
         WinUiThemeManager.RegisterWindow(this);
         WinUiScale.Register(UiScaleHost);
@@ -760,7 +761,8 @@ public sealed partial class MainWindow : Window
                     if (dark) tray.MinimizeToTray();
                     await Task.Delay(250);
                     Check(AppWindow.IsVisible != dark, "Owner visibility");
-                    tray.OpenMenu(710, 700, true);
+                    if (dark) tray.OpenMenu(710, 700, true);
+                    else tray.AuditContextMenu(710, 700);
                     await Task.Delay(480);
                     Check(tray.Menu?.AppWindow.IsVisible == true, "Tray menu visible");
                     var root = (FrameworkElement)tray.Menu!.Content;
@@ -805,6 +807,17 @@ public sealed partial class MainWindow : Window
                 $"{fileName}: {pw}x{ph} (DIP={RootGrid.ActualWidth:F0}x{RootGrid.ActualHeight:F0}, uiScale={WinUiScale.Percent}%, dpi={WindowChromeHelper.GetDpiScale(this):F2})\r\n");
         }
 
+        if (Environment.GetEnvironmentVariable("BILITOUCH_BRAND_PROBE") == "1")
+        {
+            await ProbeBrandAsync(outDir);
+            return;
+        }
+
+        if (Environment.GetEnvironmentVariable("BILITOUCH_CARD_PROBE") == "1")
+        {
+            await ProbeVideoCardsAsync(outDir);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("BILITOUCH_051_PROBE") == "1")
         {
             WelcomeCard.Visibility = Visibility.Visible;
@@ -961,8 +974,8 @@ public sealed partial class MainWindow : Window
         await ResizeDipAndCapture(1280, 800, "01b-home-midswipe.png", 350);
         _homePage.ResetTabSwipeForAudit();
 
-        // 05 Light Partitions（左上角 Logo 锚点）+ 05b 首页右上分区按钮正下方锚点验证
-        OpenPartitionPanel(null);
+        // 只从首页右上分区按钮展开。
+        OpenPartitionPanel(_homePage.PartitionButtonElement);
         await ResizeDipAndCapture(1280, 800, "05-light-partitions.png", 350);
         HidePartitionPanel();
         OpenPartitionPanel(_homePage.PartitionButtonElement);
@@ -970,7 +983,7 @@ public sealed partial class MainWindow : Window
         HidePartitionPanel();
 
         // 06 Dark Partitions
-        OpenPartitionPanel(null);
+        OpenPartitionPanel(_homePage.PartitionButtonElement);
         WinUiThemeManager.SetThemeMode(AppTheme.Dark);
         await ResizeDipAndCapture(1280, 800, "06-dark-partitions.png", 350);
 
@@ -1327,6 +1340,9 @@ public sealed partial class MainWindow : Window
                 if (child.Visibility != vis) child.Visibility = vis;
             }
             _visibleTopLevelPage = targetPage;
+            if (!HomeBrand.Looping) HomeBrand.Reset();
+            SyncBrandMotion();
+            _settingsPage?.StopBrandPreview();
         }
         else if (targetPage.Visibility != Visibility.Visible)
         {
@@ -1652,42 +1668,31 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    public void OpenPartitionPanel(FrameworkElement? anchor = null)
+    private void OpenPartitionPanel(FrameworkElement anchor)
     {
+        if (anchor != _homePage.PartitionButtonElement || !anchor.IsLoaded || anchor.ActualWidth <= 0) return;
         EnsurePartitionsBuilt();
         var hostW = RootGrid.ActualWidth > 100 ? RootGrid.ActualWidth : 1280;
         var hostH = RootGrid.ActualHeight > 100 ? RootGrid.ActualHeight : 800;
-
-        if (anchor != null && anchor.IsLoaded && anchor.ActualWidth > 0)
+        var panelW = Math.Min(470, Math.Max(280, hostW - 32));
+        PartitionPanel.Width = panelW;
+        PartitionPanel.MaxHeight = Math.Max(200, hostH - 120);
+        try
         {
-            // 1:1 复刻 WPF MainWindow.OpenPartition(anchor)：从首页右上「分区」按钮正下方右对齐弹出，绝不从左上角飞出
-            var panelW = Math.Min(470, Math.Max(280, hostW - 32));
-            PartitionPanel.Width = panelW;
-            PartitionPanel.MaxHeight = Math.Max(200, hostH - 120);
-            try
-            {
-                var pt = anchor.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(anchor.ActualWidth, anchor.ActualHeight));
-                var left = Math.Clamp(pt.X - panelW, 8, Math.Max(8, hostW - panelW - 8));
-                var top = Math.Clamp(pt.Y + 8, 8, Math.Max(8, hostH - 260));
-                PartitionPanel.Margin = new Thickness(left, top, 0, 0);
-            }
-            catch
-            {
-                PartitionPanel.Margin = new Thickness(Math.Max(8, hostW - panelW - 24), 96, 0, 0);
-            }
+            var pt = anchor.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(anchor.ActualWidth, anchor.ActualHeight));
+            var left = Math.Clamp(pt.X - panelW, 8, Math.Max(8, hostW - panelW - 8));
+            var top = Math.Clamp(pt.Y + 8, 8, Math.Max(8, hostH - 260));
+            PartitionPanel.Margin = new Thickness(left, top, 0, 0);
         }
-        else
+        catch
         {
-            PartitionPanel.Width = Math.Min(470, Math.Max(280, hostW - 28));
-            PartitionPanel.MaxHeight = double.PositiveInfinity;
-            PartitionPanel.Margin = new Thickness(14, 66, 14, 0);
+            PartitionPanel.Margin = new Thickness(Math.Max(8, hostW - panelW - 24), 96, 0, 0);
         }
-
         PartitionScrim.Visibility = Visibility.Visible;
         PartitionPanel.Visibility = Visibility.Visible;
     }
 
-    private void TogglePartitionPanel(FrameworkElement? anchor = null)
+    private void TogglePartitionPanel(FrameworkElement anchor)
     {
         if (PartitionPanel.Visibility == Visibility.Visible) HidePartitionPanel();
         else OpenPartitionPanel(anchor);
@@ -1699,9 +1704,6 @@ public sealed partial class MainWindow : Window
         PartitionPanel.Visibility = Visibility.Collapsed;
     }
 
-    private void OnBrandLogoTapped(object sender, TappedRoutedEventArgs e) => TogglePartitionPanel(null);
-    private void OnBrandLogoPointerEntered(object sender, PointerRoutedEventArgs e) => BrandLogo.Opacity = 0.88;
-    private void OnBrandLogoPointerExited(object sender, PointerRoutedEventArgs e) => BrandLogo.Opacity = 1.0;
     private void OnPartitionScrimTapped(object sender, TappedRoutedEventArgs e) => HidePartitionPanel();
 
     public StarPartyPage OpenStarPartyPage()

@@ -416,7 +416,7 @@ public partial class PlayerWindow
             var resumeMs = Math.Max(0, _mp.Time);
             ShowLoading("正在切换音质…");
             var (ok, err, main, backups, durMs, qualities, actualQn, audioUrl, remux,
-                audioTracks, actualAudio) =
+                audioTracks, actualAudio, _) =
                 await Svc.Api.GetPlayUrlAsync(bvid, cid, qn, quality);
             if (_closing || generation!=_loadGen) return;
             if (!ok || string.IsNullOrEmpty(main))
@@ -678,7 +678,7 @@ public partial class PlayerWindow
             CancelRemuxPrefetch();
 
             var (_, playErr, main, backups, _, qualities, actualQn, audioUrl, remux,
-                audioTracks, actualAudio) =
+                audioTracks, actualAudio, _) =
                 await Svc.Api.GetPlayUrlAsync(bvid, cid, qn, Svc.Settings.PreferredAudioQuality);
             if (_closing || generation != _loadGen) return;
 

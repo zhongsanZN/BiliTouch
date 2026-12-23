@@ -23,6 +23,8 @@ public sealed class CoreOfflineDownloadService
 
     public ObservableCollection<OfflineEntry> Items { get; } = new();
     public event Action? Changed;
+    // 仅本次下载成功落盘。加载旧索引、导入和进度通知都不触发。
+    public event Action? DownloadCompleted;
 
     private readonly Dictionary<string, CancellationTokenSource> _running = new();
     private readonly HashSet<string> _removedIds = new(StringComparer.Ordinal);
@@ -402,6 +404,7 @@ public sealed class CoreOfflineDownloadService
                 entry.Notify();
                 Save();
                 Changed?.Invoke();
+                DownloadCompleted?.Invoke();
             });
         }
         catch (OperationCanceledException)

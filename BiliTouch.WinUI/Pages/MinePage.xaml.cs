@@ -26,8 +26,6 @@ namespace BiliTouch.WinUI.Pages;
 
 public sealed partial class MinePage : Page
 {
-    private const double CardTextAreaHeight = 68.0;
-    private const double CardVerticalMargin = 20.0;
 
     private int _activeTab;
     private readonly bool[] _tabLoaded = new bool[5];
@@ -517,7 +515,7 @@ public sealed partial class MinePage : Page
 
         MyVideosLayout.MaximumRowsOrColumns = cols;
         MyVideosLayout.MinItemWidth = slotW;
-        MyVideosLayout.MinItemHeight = coverH + CardTextAreaHeight + CardVerticalMargin;
+        MyVideosLayout.MinItemHeight = coverH + VideoCardControl.NonCoverHeight;
         foreach (var card in _realizedMyCards)
             card.CoverHeight = coverH;
     }
@@ -594,17 +592,19 @@ public sealed partial class MinePage : Page
         if (items.Count < 30) _historyHasMore = false;
         _historyPage++;
         _allHistory.AddRange(items);
-        ApplyHistoryFilter();
+        if (reset) ApplyHistoryFilter();
+        else HistoryWall.AppendItems(FilterHistory(items));
     }
 
-    private void ApplyHistoryFilter()
+    private IEnumerable<VideoItem> FilterHistory(IEnumerable<VideoItem> items)
     {
         var kw = HistorySearchBox.Text.Trim();
-        var filtered = string.IsNullOrEmpty(kw)
-            ? _allHistory
-            : _allHistory.Where(v => v.Title.Contains(kw, StringComparison.OrdinalIgnoreCase) || v.Author.Contains(kw, StringComparison.OrdinalIgnoreCase)).ToList();
-        HistoryWall.SetItems(filtered);
+        return kw.Length == 0 ? items : items.Where(v =>
+            v.Title.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+            v.Author.Contains(kw, StringComparison.OrdinalIgnoreCase));
     }
+
+    private void ApplyHistoryFilter() => HistoryWall.SetItems(FilterHistory(_allHistory));
 
     private void OnHistoryFilterChanged(object sender, TextChangedEventArgs e) => ApplyHistoryFilter();
 
@@ -1497,7 +1497,7 @@ public sealed partial class MinePage : Page
                 ? v => _ = ConfirmDeleteCacheEntriesAsync([ep], ep.DisplayPartTitle)
                 : null
         };
-        var flyout = VideoCardContextMenuHelper.BuildFlyout(menuItem, options);
+        var flyout = VideoCardContextMenuHelper.BuildFlyout(menuItem, options, anchor);
         var miDir = new MenuFlyoutItem { Text = "打开缓存文件夹", Icon = new FontIcon { Glyph = "\uE838" } };
         miDir.Click += (_, _) => OnOpenCacheDirClick(anchor, new RoutedEventArgs());
         var insertAt = options.ExtraActionLabel != null && flyout.Items.Count >= 2 ? flyout.Items.Count - 2 : flyout.Items.Count;

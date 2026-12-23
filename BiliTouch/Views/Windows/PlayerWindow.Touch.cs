@@ -21,6 +21,7 @@ public partial class PlayerWindow
     private double _touchBrightness = 1, _touchStartBrightness;
     private bool _touchDoubleTap, _touchOwnsSeek;
     private bool _lastPlayerInputWasTouch;
+    private Point _mouseAtTouch;
 
     // ---- 双指捏合 = 全屏 / 退出全屏 ----
     // 手机/平板上这是最自然的"放大画面"手势: 两指张开 → 全屏, 捏合 → 退出。
@@ -86,6 +87,7 @@ public partial class PlayerWindow
     private void OnVideoTouchDown(object? sender, TouchEventArgs e)
     {
         if (_closing) return;
+        _mouseAtTouch = Mouse.GetPosition(VideoAreaRoot);
         _lastPlayerInputWasTouch = true;
         if (_videoTouches.Count > 0)
         {

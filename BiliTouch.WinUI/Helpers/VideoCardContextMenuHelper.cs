@@ -4,6 +4,7 @@ using BiliTouch.Helpers;
 using BiliTouch.Models;
 using BiliTouch.Services;
 using BiliTouch.WinUI.Helpers.Touch;
+using BiliTouch.WinUI.Controls;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -143,7 +144,7 @@ public static partial class VideoCardContextMenuHelper
         VideoCardMenuOptions? options = null)
     {
         if (anchor == null || item == null || anchor.XamlRoot == null) return;
-        var flyout = BuildFlyout(item, options);
+        var flyout = BuildFlyout(item, options, anchor);
         if (!item.IsLive && IslandTask.From(item) is { } task && WinUiSeamlessTransition.MainWindow is MainWindow owner)
         {
             ShowVideoActions(anchor, position, flyout, owner, task);
@@ -161,7 +162,7 @@ public static partial class VideoCardContextMenuHelper
         }
     }
 
-    public static MenuFlyout BuildFlyout(VideoItem item, VideoCardMenuOptions? options = null)
+    public static MenuFlyout BuildFlyout(VideoItem item, VideoCardMenuOptions? options = null, FrameworkElement? anchor = null)
     {
         var flyout = new MenuFlyout();
         Action<string> notify = options?.OnFeedback ?? AppShell.ShowToast;
@@ -271,7 +272,9 @@ public static partial class VideoCardContextMenuHelper
                         if (aid <= 0) { notify("无法获取稿件 avid"); return; }
                         var res = await CoreSvc.Api.AddWatchLaterAsync(aid);
                         if (res.ok) UserStateBus.Instance.PublishWatchLater(aid, item.Bvid, added: true);
-                        notify(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
+                        if (!res.ok || (anchor?.DataContext is VideoItem current && current.Bvid != item.Bvid) ||
+                            !ActionReaction.Show(anchor, BrandCue.Record))
+                            notify(res.ok ? "已加入稍后再看" : $"操作失败：{res.err}");
                     }
                     catch (Exception ex) { CoreHost.ReportError(ex); notify($"操作失败：{ex.Message}"); }
                 });

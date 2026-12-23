@@ -571,6 +571,9 @@ internal static class V041StabilizationTests
           "timelength": 120000,
           "dash": {
             "video": [
+              { "id": 120, "codecid": 13, "baseUrl": "https://v-av1.example/4k.m4s" },
+              { "id": 80, "codecs": "av01.0", "baseUrl": "https://v-av1.example/main.m4s" },
+              { "id": 80, "codecs": "hvc1" },
               {
                 "id": 80,
                 "codecs": "avc1.640032",
@@ -600,6 +603,18 @@ internal static class V041StabilizationTests
         {
             var api = new ApiClient();
             var parsed = api.ParseDashPayloadAsync(doc.RootElement, 80, AudioQuality.Auto, allowRemux: false).GetAwaiter().GetResult();
+            foreach (var codec in new[] { VideoCodecPreference.HEVC, VideoCodecPreference.AVC, VideoCodecPreference.AV1 })
+            {
+                var selected = api.ParseDashPayloadAsync(doc.RootElement, 80, AudioQuality.Auto, false, codec).GetAwaiter().GetResult();
+                check(selected.ok && selected.actualCodec == codec && selected.actualQn == 80 &&
+                    selected.url!.Contains("v-" + codec.ToString().ToLowerInvariant()) && selected.audioUrl == parsed.audioUrl,
+                    "DASH respects selected codec without changing quality or audio: " + codec);
+            }
+            var fallback = api.ParseDashPayloadAsync(doc.RootElement, 0, AudioQuality.Auto, true, VideoCodecPreference.HEVC).GetAwaiter().GetResult();
+            check(fallback.ok && fallback.actualQn == 120 && fallback.actualCodec == VideoCodecPreference.AV1,
+                "missing preferred codec falls back at highest requested quality, using codecid");
+            var floor = api.ParseDashPayloadAsync(doc.RootElement, 16, AudioQuality.Auto, false).GetAwaiter().GetResult();
+            check(floor.ok && floor.actualQn == 80, "unavailable low quality never escalates to the highest stream");
             check(parsed.ok
                 && parsed.actualQn == 80
                 && !string.IsNullOrEmpty(parsed.url) && parsed.url.Contains("v-hevc", StringComparison.Ordinal)

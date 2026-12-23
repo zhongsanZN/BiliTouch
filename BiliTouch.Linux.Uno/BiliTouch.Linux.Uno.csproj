@@ -12,7 +12,7 @@
     <UnoFeatures>Skia;WebView</UnoFeatures>
     <UnoDisableHotReload>true</UnoDisableHotReload>
     <UnoImplicitUsings>false</UnoImplicitUsings>
-    <Version>0.5.1</Version>
+    <Version>0.5.2</Version>
     <Product>BiliTouch</Product>
     <DefaultItemExcludes>$(DefaultItemExcludes);CoreLinux\**</DefaultItemExcludes>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -151,7 +151,7 @@
     <!-- 7. VideoCardControl: 补齐 Linux Skia 120Hz 隐式悬停放大、角标淡入淡出、封面 ⋯ 悬停显隐与按压回弹 -->
     <WriteLinesToFile
       File="$(_VideoCardCtrlDst)"
-      Lines="$([System.IO.File]::ReadAllText('$(_VideoCardCtrlSrc)').Replace('RootPanel.Scale = Vector3.One;%0A        CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', 'LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 140);%0A        LinuxMotionHelper.AnimateScale(CoverImg, 1.0, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 0.72, 160);').Replace('CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', 'LinuxMotionHelper.SnapScale(CoverImg, 1.0);%0A        LinuxMotionHelper.SnapScale(RootPanel, 1.0);%0A        LinuxMotionHelper.SnapOpacity(StatsBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(DurationBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(MoreBtn, 0.72);').Replace('CoverImg.Scale = new Vector3(1.04f, 1.04f, 1f);%0A        StatsBadge.Opacity = 0;%0A        DurationBadge.Opacity = 0;', 'LinuxMotionHelper.AnimateScale(CoverImg, 1.045, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 1.0, 140);').Replace('RootPanel.Scale = new Vector3(0.972f, 0.972f, 1f);', 'LinuxMotionHelper.AnimateScale(RootPanel, 0.972, 110);').Replace('private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>%0A        RootPanel.Scale = Vector3.One;', 'private void OnCardPointerReleased(object sender, PointerRoutedEventArgs e) =>%0A        LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 150);'))"
+      Lines="$([System.IO.File]::ReadAllText('$(_VideoCardCtrlSrc)').Replace('// 重置悬停态，避免虚拟化回收复用时残留缩放或透明度%0A        MoreBtn.Opacity = 0.72;%0A        ResetPress();%0A        CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', '// 重置悬停态，避免虚拟化回收复用时残留缩放或透明度%0A        ResetPress();%0A        LinuxMotionHelper.SnapScale(CoverImg, 1.0);%0A        LinuxMotionHelper.SnapScale(RootPanel, 1.0);%0A        LinuxMotionHelper.SnapOpacity(StatsBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(DurationBadge, 1.0);%0A        LinuxMotionHelper.SnapOpacity(MoreBtn, 0.72);').Replace('private void OnCardPointerExited(object sender, PointerRoutedEventArgs e)%0A    {%0A        MoreBtn.Opacity = 0.72;%0A        ResetPress();%0A        CoverImg.Scale = Vector3.One;%0A        StatsBadge.Opacity = 1;%0A        DurationBadge.Opacity = 1;', 'private void OnCardPointerExited(object sender, PointerRoutedEventArgs e)%0A    {%0A        ResetPress();%0A        LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 140);%0A        LinuxMotionHelper.AnimateScale(CoverImg, 1.0, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 1.0, 160);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 0.72, 160);').Replace('CoverImg.Scale = new Vector3(1.04f, 1.04f, 1f);%0A        StatsBadge.Opacity = 0;%0A        DurationBadge.Opacity = 0;', 'LinuxMotionHelper.AnimateScale(CoverImg, 1.045, 210);%0A        LinuxMotionHelper.AnimateOpacity(StatsBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(DurationBadge, 0.0, 150);%0A        LinuxMotionHelper.AnimateOpacity(MoreBtn, 1.0, 140);').Replace('SpringMotion.CardScale(RootPanel, pressed: true);', 'LinuxMotionHelper.AnimateScale(RootPanel, 0.972, 110);').Replace('SpringMotion.CardScale(RootPanel);', 'LinuxMotionHelper.AnimateScale(RootPanel, 1.0, 150);').Replace('Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(RootPanel).Scale = Vector3.One;', 'LinuxMotionHelper.SnapScale(RootPanel, 1.0);'))"
       Overwrite="true"
       WriteOnlyWhenDifferent="true" />
 
@@ -176,6 +176,7 @@
 
   <ItemGroup>
     <Content Include="..\BiliTouch\Assets\app.png" Link="Assets\app.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\BiliTouch\Assets\BrandMotion\*.png" Link="Assets\BrandMotion\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Skins\**\*.png" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Skins\**\*.jpg" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using BiliTouch.WinUI.Services;
+using BiliTouch.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -12,13 +13,17 @@ namespace BiliTouch.WinUI.Controls;
 
 public enum WinUiThemeReaction { Like, Favorite, Coin }
 
-/// <summary>
-/// 1:1 复刻 v0.3 WPF ThemeReactionHost：在吉星派对与崩坏：星穹铁道主题下，
-/// 点赞 / 投币 / 收藏 / 三连时在按钮上方以 740ms 弹性浮现主题精灵反馈动效（纯无交互覆层、零视频遮挡）。
-/// </summary>
+/// <summary>默认主题在操作按钮旁播放表情。有装扮时只使用装扮自身的互动效果。</summary>
 public sealed class WinUiThemeReactionHost : Canvas
 {
     private readonly Grid _spriteHost;
+    private readonly BrandMotion _motion = new();
+    private BrandMark? _mark;
+    private Viewbox? _markHost;
+    private BrandClip _clip;
+    internal BrandClip? ActiveClip => _mark?.Busy == true ? _clip : null;
+    internal bool ShowingTen => ActiveClip == BrandClip.Ten;
+    internal FrameworkElement? MarkHost => _markHost;
     private readonly Image _poseOffImg;
     private readonly Image _poseOnImg;
     private readonly CompositeTransform _spriteTransform;
@@ -31,7 +36,7 @@ public sealed class WinUiThemeReactionHost : Canvas
     private long _lastStarted = long.MinValue / 2;
     private const double DurationMs = 740.0;
 
-    public bool IsPlaying => _anchor != null;
+    public bool IsPlaying => _anchor != null || ActiveClip.HasValue;
 
     public WinUiThemeReactionHost()
     {
@@ -71,12 +76,59 @@ public sealed class WinUiThemeReactionHost : Canvas
         SizeChanged += (_, _) => Clear();
     }
 
+    // 三连共用同一个按钮锚点。装扮始终使用自身互动效果，关闭装扮特效也不回落到默认角色。
+    internal bool ShowTriple(FrameworkElement anchor)
+    {
+        if (!CoreSvc.Settings.SkinEffects || !BrandMark.CanAnimate) return false;
+        if (WinUiThemeManager.IsSkinEnabled) return Show(WinUiThemeReaction.Like, anchor);
+        return ShowDefault(BrandCue.Triple, anchor);
+    }
+
+    internal static bool DefaultEnabled => !WinUiThemeManager.IsSkinEnabled && CoreSvc.Settings.SkinEffects &&
+        BrandMark.CanAnimate && CoreSvc.Settings.BrandMotionMode is BrandMode.Natural or BrandMode.Lively;
+
+    private bool ShowDefault(BrandCue cue, FrameworkElement anchor)
+    {
+        if (!DefaultEnabled || !IsLoaded || !anchor.IsLoaded || anchor.ActualWidth <= 0 || anchor.ActualHeight <= 0 ||
+            ActualWidth < 64 || ActualHeight < 64 || anchor.Visibility != Visibility.Visible) return false;
+        Rect bounds;
+        try { bounds = anchor.TransformToVisual(this).TransformBounds(new Rect(0, 0, anchor.ActualWidth, anchor.ActualHeight)); }
+        catch { return false; }
+        if (bounds.Bottom <= 0 || bounds.Top >= ActualHeight || bounds.Right <= 0 || bounds.Left >= ActualWidth) return false;
+        if (_motion.Request(cue, CoreSvc.Settings.BrandMotionMode, GreetingPeriod.At(DateTime.Now),
+            Environment.TickCount64, IsPlaying) is not { } clip) return false;
+
+        Clear();
+        _clip = clip;
+        if (_markHost == null)
+        {
+            _mark = new BrandMark();
+            _markHost = new Viewbox { Width = 56, Height = 56, Child = _mark, IsHitTestVisible = false };
+            _mark.PlaybackChanged += playing => { if (!playing) _markHost.Visibility = Visibility.Collapsed; };
+            _mark.Loaded += (_, _) => { if (_markHost.Visibility == Visibility.Visible && !_mark.Busy) _mark.Play(_clip); };
+            Children.Add(_markHost);
+        }
+        SetLeft(_markHost, Math.Clamp(bounds.X + bounds.Width / 2 - 28, 4, ActualWidth - 60));
+        SetTop(_markHost, anchor == this ? (ActualHeight - 56) / 2 :
+            Math.Clamp(bounds.Top >= 64 ? bounds.Top - 62 : bounds.Bottom + 6, 4, ActualHeight - 60));
+        _markHost.Visibility = Visibility.Visible;
+        if (_mark!.IsLoaded && !_mark.Busy) _mark.Play(_clip);
+        return true;
+    }
+
     public bool Show(WinUiThemeReaction action, FrameworkElement anchor)
     {
+        if (!WinUiThemeManager.IsSkinEnabled)
+            return ShowDefault(action switch
+            {
+                WinUiThemeReaction.Like => BrandCue.Like,
+                WinUiThemeReaction.Coin => BrandCue.Coin,
+                _ => BrandCue.Record
+            }, anchor);
         if (!WinUiThemeManager.IsStarParty && !WinUiThemeManager.IsHonkaiStarRail) return false;
         if (!CoreSvc.Settings.SkinEffects) return false;
         if (!IsLoaded || anchor == null || anchor.Visibility != Visibility.Visible) return false;
-        if (ActualWidth < 100 || ActualHeight < 90) return false;
+        if (ActualWidth < 100 || ActualHeight < (anchor == this ? 65 : 90)) return false;
         if (Environment.TickCount64 - _lastStarted < 500) return false;
 
         var (offPath, onPath) = ResolveReactionPaths(action);
@@ -103,7 +155,7 @@ public sealed class WinUiThemeReactionHost : Canvas
         _poseOffImg.Source = offBmp;
         _poseOnImg.Source = onBmp;
         SetLeft(_spriteHost, x);
-        SetTop(_spriteHost, y);
+        SetTop(_spriteHost, anchor == this ? (ActualHeight - 66) / 2 : y);
         _spriteHost.Visibility = Visibility.Visible;
         _startTick = Environment.TickCount64;
         _lastStarted = _startTick;
@@ -115,6 +167,8 @@ public sealed class WinUiThemeReactionHost : Canvas
     public void Clear()
     {
         _animTimer.Stop();
+        _mark?.Reset();
+        if (_markHost != null) _markHost.Visibility = Visibility.Collapsed;
         _anchor = null;
         _spriteHost.Visibility = Visibility.Collapsed;
     }

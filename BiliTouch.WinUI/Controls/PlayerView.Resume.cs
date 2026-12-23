@@ -18,6 +18,7 @@ public sealed partial class PlayerView
     // 仅在更换稿件或分 P 时清空时间轴。切画质、重试播放地址仍复用原弹幕。
     private void BeginMediaChange()
     {
+        StopHeaderSignal();
         ReportCurrentHistory(force: true);
         _history.Reset();
         _readyForResume = false;

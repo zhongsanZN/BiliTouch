@@ -33,6 +33,7 @@ public sealed partial class ArticlePage : Page
     public ArticlePage(string id, string? initialTitle = null)
     {
         InitializeComponent();
+        ActionReaction.AttachTyping(ReplyBox, TypingSlot);
         _id = id;
         TitleText.Text = initialTitle ?? "正在加载专栏…";
         Loaded += (_, _) =>

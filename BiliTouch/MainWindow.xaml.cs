@@ -847,13 +847,6 @@ public partial class MainWindow : FluentWindow
     private int _partitionGen;
     private int _toastGen;
 
-    /// <summary>
-    /// 左上角 logo: 点它展开分区面板(2026-10-13 用户要求"改回左上角 logo 点击后显示分区,
-    /// 一切与以前保持一致" —— 这一版与 2026-10-12 之前完全一致)。
-    /// ★ 用 MouseLeftButtonUp 而不是 Click: logo 是 Border, 没有 Click 事件。
-    /// </summary>
-    private void OnBrandLogoClick(object sender, MouseButtonEventArgs e) => OpenPartition();
-
     public void OpenPartition(FrameworkElement? anchor=null)
     {
         if (_partitionOpen) return;

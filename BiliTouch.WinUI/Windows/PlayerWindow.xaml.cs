@@ -23,6 +23,7 @@ public sealed partial class PlayerWindow : Window
     private bool _allowRealClose;
     private bool _isReusableHidden = true;
 
+    internal bool IsActiveForSignals { get; private set; }
     public bool IsClosingSeamless => _isClosingSeamless;
     public bool IsReusableHidden => _isReusableHidden;
 
@@ -112,7 +113,9 @@ public sealed partial class PlayerWindow : Window
         Activated += (_, args) =>
         {
             _precisionTouchpad?.RefreshChildHooks();
-            if (args.WindowActivationState != WindowActivationState.Deactivated)
+            IsActiveForSignals = args.WindowActivationState != WindowActivationState.Deactivated;
+            App.MainWindow?.SyncBrandDomains();
+            if (IsActiveForSignals)
                 Player.Focus(FocusState.Programmatic);
             else Player.CancelHomePull();
         };

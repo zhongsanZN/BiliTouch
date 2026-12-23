@@ -1,5 +1,8 @@
 using System;
 using Windows.Foundation;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Hosting;
+using System.Numerics;
 
 namespace BiliTouch.WinUI.Helpers;
 
@@ -65,5 +68,47 @@ internal static class SpringMotion
         var sy = Math.Max(0.02, containerSy);
         var maxS = Math.Max(sx, sy);
         return (Math.Clamp(maxS / sx, 0.5, 4.0), Math.Clamp(maxS / sy, 0.5, 4.0));
+    }
+
+    private static readonly Windows.UI.ViewManagement.UISettings UiSettings = new();
+
+    internal static void Confirm(FrameworkElement icon)
+    {
+        if (!icon.IsLoaded || !UiSettings.AnimationsEnabled) return;
+        var visual = ElementCompositionPreview.GetElementVisual(icon);
+        visual.CenterPoint = new((float)icon.ActualWidth / 2, (float)icon.ActualHeight / 2, 0);
+        var comp = visual.Compositor;
+        var anim = comp.CreateVector3KeyFrameAnimation();
+        var ease = comp.CreateCubicBezierEasingFunction(new(.22f, .70f), new(.30f, 1));
+        anim.Duration = TimeSpan.FromMilliseconds(280);
+        anim.InsertKeyFrame(.18f, new(.92f, .92f, 1), ease);
+        anim.InsertKeyFrame(.52f, new(1.10f, 1.10f, 1), ease);
+        anim.InsertKeyFrame(1, Vector3.One, ease);
+        visual.StartAnimation("Scale", anim);
+    }
+
+    // 不指定起始关键帧，打断按压或连续点击时由合成器从当前显示值接续。
+    internal static void CardScale(FrameworkElement element, bool pressed = false, bool landing = false)
+    {
+        if (!element.IsLoaded || element.ActualWidth < 8 || element.ActualHeight < 8) return;
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.CenterPoint = new((float)element.ActualWidth / 2, (float)element.ActualHeight / 2, 0);
+        if (!UiSettings.AnimationsEnabled)
+        {
+            visual.Scale = Vector3.One;
+            return;
+        }
+        var comp = visual.Compositor;
+        var anim = comp.CreateVector3KeyFrameAnimation();
+        anim.Duration = TimeSpan.FromMilliseconds(pressed ? 95 : 220);
+        var ease = comp.CreateCubicBezierEasingFunction(new(.22f, .65f), new(.35f, 1));
+        if (pressed) anim.InsertKeyFrame(1, new(.972f, .972f, 1), ease);
+        else
+        {
+            if (landing) anim.InsertKeyFrame(.24f, new(.988f, .988f, 1), ease);
+            anim.InsertKeyFrame(.60f, new(1.006f, 1.006f, 1), ease);
+            anim.InsertKeyFrame(1, Vector3.One, ease);
+        }
+        visual.StartAnimation("Scale", anim);
     }
 }

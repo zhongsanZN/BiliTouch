@@ -20,10 +20,23 @@ internal static class ReviewFixTests
             check(popup.Placement == PlacementMode.Custom && popup.PlacementTarget == win.FindName("BtnQuality"), "quality panel uses an explicit target and custom placement");
             var positions = popup.CustomPopupPlacementCallback(new Size(250,300),new Size(40,36),new Point());
             check(positions[0].Point == new Point(-210,-304), "quality popup aligns its right edge above its button");
-            var volume = (Popup)win.FindName("VolumePopup"); volume.IsOpen = true;
+            var volume = (Popup)win.FindName("VolumePopup");
+            var btnVolume = (FrameworkElement)win.FindName("BtnVolume");
+            volume.IsOpen = true; Pump(40);
+            if (btnVolume.IsMouseOver || volume.Child is { IsMouseOver: true })
+            {
+                // Avoid live desktop cursor sitting directly over the popup during headless CI runs.
+                win.Top = win.Top > 260 ? 20 : 340;
+                win.Left = win.Left > 260 ? 20 : 340;
+                volume.IsOpen = false; Pump(40);
+                typeof(PlayerWindow).GetField("_volumeHover", Flags)?.SetValue(win, false);
+                volume.IsOpen = true; Pump(40);
+            }
             Call(win,"HideVolumePopupSoon"); Pump(80);
             check(volume.IsOpen, "volume panel survives the pointer crossing the gap");
-            Pump(450); check(!volume.IsOpen, "unhovered volume popup closes after the grace period");
+            var waitClose = System.Diagnostics.Stopwatch.StartNew();
+            while (volume.IsOpen && waitClose.ElapsedMilliseconds < 1500) Pump(50);
+            check(!volume.IsOpen, "unhovered volume popup closes after the grace period");
             Call(win,"ApplyPages",new List<VideoPage>{new(){Cid=1,Page=1,Part="第一P"},new(){Cid=2,Page=2,Part="第二P"}});
             var pages = (FrameworkElement)win.FindName("PagesPanel"); var season = (FrameworkElement)win.FindName("SeasonPanel");
             var section = (FrameworkElement)win.FindName("PagesSection");

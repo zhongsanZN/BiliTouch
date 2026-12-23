@@ -8,6 +8,18 @@ Windows 使用 WinUI 3 与 libmpv 的 D3D11 输出。Linux（实验性）由 Bil
 
 每个播放器分别记录历史上报节流状态。切换稿件或分 P 先结算旧进度并清理时间轴，新流首帧就绪且账号匹配才允许上报。切画质复用当前分 P 的弹幕。手动定位让未完成的续播请求失效。
 
+### 图标与操作反馈
+
+首页问候和侧栏表情共用 `GreetingPeriod`。Core 的 `BrandMotion` 判断时段与交互冷却，`BrandSignals` 限制自动反馈频率，`MusicPlaybackCue` 结合视频分区和播放状态识别音乐，WinUI 的 `BrandMark` 将侧栏常驻的时段循环动图与短动作分层，操作反馈结束后只清除前景。静音表情跟随播放器的音量提示，入岛表情跟随主窗口侧栏。播放器互动由 `WinUiThemeReactionHost` 选择默认表情或当前装扮，`ActionReaction` 处理列表按钮和评论输入框。[状态与回归场景](qa/首页图标状态机.md) · [本地预览](../tools/brand-preview.html)
+
+### 在线点播、卡片与直播
+
+- `SettingsStore.PreferredVideoCodec` 保存自动、HEVC、AV1 或 AVC。普通视频与番剧共用 `ApiClient.ParseDashPayloadAsync`。先筛选有地址的清晰度，再在同档按偏好选编码。偏好不可用时使用 HEVC、AVC、AV1 的默认顺序。单流和未知编码返回空的 `actualCodec`。实际选流和设备硬解状态分别查看编码菜单与播放统计。
+- 播放器切换画质、音质或编码时用当前播放会话和取流序号排除旧响应，交接前读取进度与暂停状态。单次回退保留用户设置。离线文件与本地视频不显示在线换流入口。
+- `VideoCardControl.NonCoverHeight` 由两行标题、作者操作行、间距和外边距组成。普通视频墙和个人主页共用该值。虚拟化回收会清除图片地址，重新绑定时按加载代次校验。在 Windows 上，同一 URL 的并发缓存检查和下载共用一个后台任务。
+- 首页直播和动态共用 `FollowingLiveStrip`，用头像、封面和姓名首字依次兜底。换号时丢弃上一登录周期内的在播响应。
+- 返回动画按封面原图与视频舞台各自的比例裁切。只在来源卡片仍匹配时交接缩放反馈。用环境变量 `BILITOUCH_CARD_PROBE=1` 配合 `--ui-audit <输出目录>` 可在隔离配置下检查布局、回收、两种关闭路径和编码设置。详见[回归清单](qa/WinUI-播放与卡片.md)。
+
 ### WinUI 入门与消息
 
 - `MainWindow.Guide.cs` 通过主窗口导航和 `SettingsPage.GuideTarget` 选择真实页面。分页器落位后根据控件坐标在遮罩上开孔，控件仍使用原本的设置和保存逻辑。退出时恢复原页与滚动位置。

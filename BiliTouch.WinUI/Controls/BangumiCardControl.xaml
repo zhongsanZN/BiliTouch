@@ -11,12 +11,10 @@
                 Tapped="OnCardTapped"
                 PointerPressed="OnCardPointerPressed"
                 PointerReleased="OnCardPointerReleased"
-                PointerCanceled="OnCardPointerReleased"
+                PointerCanceled="OnCardPointerCanceled"
+                PointerCaptureLost="OnCardPointerCanceled"
                 PointerEntered="OnPointerEntered"
                 PointerExited="OnPointerExited">
-        <StackPanel.ScaleTransition>
-            <Vector3Transition Duration="0:0:0.14" />
-        </StackPanel.ScaleTransition>
         <!-- 1:1 复刻 WPF BangumiCard 3:4 竖版海报 -->
         <Grid x:Name="PosterHost"
               Height="280"

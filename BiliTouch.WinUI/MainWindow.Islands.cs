@@ -610,7 +610,7 @@ public sealed partial class MainWindow
         return current;
     }
 
-    internal bool Park(PlayerView p, bool animate = true, IslandTask? replace = null, Action? afterHide = null)
+    internal bool Park(PlayerView p, bool animate = true, IslandTask? replace = null, Action? afterHide = null, bool recordDrop = false)
     {
         if (IsTabletPortrait || _playerWindow is not { } win || win.IslandPlayer != p || win.IsClosingSeamless || _islands.Count >= 3) return false;
         int index = replace == null ? (_activeIsland!=null && _activeSlot>=0 ? Math.Min(_activeSlot,_islands.Count) : _islands.Count) : _islands.IndexOf(replace);
@@ -648,15 +648,20 @@ public sealed partial class MainWindow
             p.RightSlot.Children.Clear();
             afterHide?.Invoke();
         }
+        void RecordDrop()
+        {
+            if ((recordDrop || pulling) && _islands.Contains(item)) OnIslandRecorded();
+        }
         if (animate && WinUiSeamlessTransition.Capture(target,item.Key,item.Cover,cornerRadius:target.Height/2,
             sourceWindow:this,remember:false) is { } destination &&
-            p.TriggerReturnMorphToMainWindow(Hide, () => { target.Opacity=1; StopCarry(); }, destination))
+            p.TriggerReturnMorphToMainWindow(Hide, () => { target.Opacity=1; StopCarry(); RecordDrop(); }, destination))
         {
             target.Opacity=0;
             return true;
         }
         Hide();
         Spring(target,1,.74f);
+        RecordDrop();
         return true;
     }
     internal bool KeepLocked(PlayerView p) => _activeIsland?.Locked == true && Park(p);
@@ -824,7 +829,7 @@ public sealed partial class MainWindow
         {
             if (from != null)
             {
-                if (!Park(from,replace:target)) ShowToast("暂时无法收进超级岛，请稍后重试");
+                if (!Park(from,replace:target,recordDrop:true)) ShowToast("暂时无法收进超级岛，请稍后重试");
                 return;
             }
             PlaceIslandTask(incoming,target,position);
@@ -885,6 +890,7 @@ public sealed partial class MainWindow
             _homePage.CloseSearchOverlay();
             _searchPage?.CloseSearchCard();
         }
+        OnIslandRecorded();
         OnGuideTaskAdded(incoming);
     }
     internal void EndDrag()
@@ -920,6 +926,7 @@ public sealed partial class MainWindow
             {
                 if (d.Cid <= 0) { ShowToast("无法解析分 P"); return; }
                 CoreOfflineDownloadService.Instance.Enqueue(video.Bvid,d.Cid,d.Title,d.Owner,d.Pic,CoreSvc.Settings.PreferredQualityQn);
+                OnIslandRecorded();
                 ShowToast("已加入离线缓存");
                 return;
             }
@@ -929,6 +936,7 @@ public sealed partial class MainWindow
             if (!result.ok) { ShowToast(result.err ?? "操作失败"); return; }
             if (target.Special == 2) CoreSvc.UserState.PublishFavorite(d.Aid,video.Bvid,true);
             else CoreSvc.UserState.PublishWatchLater(d.Aid,video.Bvid,true);
+            OnIslandRecorded();
             ShowToast("已加入" + target.Title);
         }
         catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("操作失败，请重试"); }

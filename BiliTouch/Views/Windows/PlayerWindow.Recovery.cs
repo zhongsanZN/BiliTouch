@@ -161,7 +161,7 @@ public partial class PlayerWindow : FluentWindow
         _urlRefreshAttemptAt = Environment.TickCount64;
         try
         {
-            var (ok, err, main, backups, _, _, _, audioUrl, _, _, _) =
+            var (ok, err, main, backups, _, _, _, audioUrl, _, _, _, _) =
                 await Svc.Api.GetPlayUrlAsync(bvid, cid, qn, Svc.Settings.PreferredAudioQuality);
 
             if (_closing || gen != _loadGen || _currentCid != cid) return;

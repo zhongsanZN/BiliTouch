@@ -180,6 +180,9 @@ public partial class PlayerWindow
     private void OnVideoAreaMouseMove(object sender, MouseEventArgs e)
     {
         if (TouchSupport.IsTouchMouse(e)) return;
+        // 触摸收起控制栏会改变命中测试，WPF 可能在指针未移动时重发 MouseMove。
+        // 此时继续保留触摸状态，直到鼠标确实移动或被按下。
+        if (_lastPlayerInputWasTouch && e.GetPosition(VideoAreaRoot) == _mouseAtTouch) return;
         _lastPlayerInputWasTouch = false;
         if (_controlsHidden) ShowControls();
         if (ShouldHideControls()) StartControlsHideCountdown();

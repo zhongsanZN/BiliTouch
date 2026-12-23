@@ -144,7 +144,7 @@ public sealed class WinUiTrayService : IDisposable
             cbSize = (uint)Marshal.SizeOf<NotifyIconData>(), hWnd = _hwnd, uID = 1,
             uFlags = NifMessage | NifIcon | NifTip | NifShowTip, uCallbackMessage = WmAppTray,
             hIcon = icon != IntPtr.Zero ? icon : LoadIcon(IntPtr.Zero, (IntPtr)32512),
-            szTip = "BiliTouch", szInfo = "", szInfoTitle = ""
+            szTip = $"BiliTouch {App.VersionText}", szInfo = "", szInfoTitle = ""
         };
         if (Shell_NotifyIcon(_iconAdded ? NimModify : NimAdd, ref nid) || Shell_NotifyIcon(NimModify, ref nid))
         {
@@ -234,6 +234,17 @@ public sealed class WinUiTrayService : IDisposable
         }
         return DefSubclassProc(hwnd, msg, wParam, lParam);
     }
+
+    internal void AuditContextMenu(int x, int y)
+    {
+        if (!App.IsAutomatedMode || !_iconAdded) throw new InvalidOperationException();
+        // 经过已注册的 HWND 回调验证鼠标右键路径，包含通知版本及坐标解析。
+        SendMessage(_hwnd, WmAppTray, _v4 ? (nuint)(x | (y << 16)) : 1,
+            (nint)(_v4 ? WmContextMenu | (1u << 16) : WmRButtonUp));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(IntPtr hwnd, uint msg, nuint wParam, nint lParam);
 
     internal void OpenMenu(int x, int y, bool keyboard)
     {

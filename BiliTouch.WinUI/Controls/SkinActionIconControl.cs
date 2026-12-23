@@ -164,12 +164,15 @@ public sealed class SkinActionIconControl : Grid
         if (d is SkinActionIconControl c) c.Refresh();
     }
 
+    // 固定深色浮层的图标需要与浮层背景匹配，不能跟随窗口的浅色墨色。
+    internal bool OnDarkSurface { get; init; }
+
     private bool IsCompact => (double.IsFinite(Width) ? Width : ActualWidth) <= 22;
 
     public void Refresh()
     {
         var kind = Kind ?? "Puzzle";
-        var dark = WinUiThemeManager.IsDark;
+        var dark = OnDarkSurface || WinUiThemeManager.IsDark;
 
         if (kind == "Play")
             UpdatePlaybackSize();

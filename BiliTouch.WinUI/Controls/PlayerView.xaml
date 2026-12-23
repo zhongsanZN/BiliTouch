@@ -41,20 +41,28 @@
                     </controls:SkinGlyphControl>
                 </Button>
 
-                <StackPanel x:Name="IslandTitle" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
-                    <TextBlock x:Name="TopTitleText"
-                               Text="BiliTouch 播放器"
-                               FontSize="13.5"
-                               FontWeight="Bold"
-                               Foreground="{StaticResource BiliTextPrimaryBrush}"
-                               TextTrimming="CharacterEllipsis"
-                               VerticalAlignment="Center" />
-                    <TextBlock x:Name="TopPartText"
-                               FontSize="12"
-                               Foreground="{StaticResource BiliTextTertiaryBrush}"
-                               VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                <Grid Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel x:Name="IslandTitle" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <TextBlock x:Name="TopTitleText"
+                                   Text="BiliTouch 播放器"
+                                   FontSize="13.5"
+                                   FontWeight="Bold"
+                                   Foreground="{StaticResource BiliTextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="TopPartText"
+                                   FontSize="12"
+                                   Foreground="{StaticResource BiliTextTertiaryBrush}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Viewbox x:Name="PlaybackMood" Grid.Column="1" Width="36" Height="36" Margin="8,0,0,0"
+                             IsHitTestVisible="False" Visibility="Collapsed" />
+                </Grid>
 
                 <!-- 顶栏右侧动作区（排除在拖动区之外） -->
                 <Viewbox x:Name="IslandActionsHost" Grid.Column="2" Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Center">
@@ -285,12 +293,16 @@
                     <!-- 起播 / 取流失败兜底遮罩（提供一键重试与系统浏览器直达，避免黑屏干等） -->
                     <Border x:Name="ErrorOverlay" Background="#D8000000" Visibility="Collapsed">
                         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420" Padding="24" Spacing="12">
-                            <TextBlock Text="&#xE783;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="30" Foreground="{StaticResource BiliAccentTextBrush}" HorizontalAlignment="Center" />
+                            <Grid Height="50" HorizontalAlignment="Center" IsHitTestVisible="False">
+                                <TextBlock x:Name="ErrorGlyph" Text="&#xE783;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                           FontSize="30" Foreground="{StaticResource BiliAccentTextBrush}" VerticalAlignment="Center" />
+                                <Viewbox x:Name="ErrorMood" Width="50" Height="50" Visibility="Collapsed" />
+                            </Grid>
                             <TextBlock x:Name="ErrorOverlayTitle" Text="视频暂时无法播放" FontSize="15" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
                             <TextBlock x:Name="ErrorOverlayMessage" Text="" FontSize="12.5" Foreground="#C8FFFFFF" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
-                                <Button Content="重试" Style="{StaticResource BiliTagChipStyle}" Padding="18,7" Click="OnErrorRetryClick" />
-                                <Button x:Name="BtnErrorDiagnose" Content="排查原因" Style="{StaticResource BiliTagChipStyle}" Padding="18,7" Click="OnErrorDiagnoseClick" />
+                                <Button Content="重试" Style="{StaticResource BiliTagChipStyle}" Foreground="White" Background="#38FFFFFF" Padding="18,7" Click="OnErrorRetryClick" />
+                                <Button x:Name="BtnErrorDiagnose" Content="排查原因" Style="{StaticResource BiliTagChipStyle}" Foreground="White" Background="#38FFFFFF" Padding="18,7" Click="OnErrorDiagnoseClick" />
                                 <Button x:Name="BtnErrorOpenBrowser" Content="在浏览器中打开" Style="{StaticResource BiliAccentButtonStyle}" Padding="18,7" Click="OnErrorOpenBrowserClick" />
                             </StackPanel>
                         </StackPanel>
@@ -322,12 +334,18 @@
                             Background="#BF000000"
                             IsHitTestVisible="False">
                         <StackPanel Orientation="Horizontal" Spacing="9">
-                            <TextBlock x:Name="GestureHudGlyph"
-                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
-                                       FontSize="16"
-                                       Foreground="White"
-                                       VerticalAlignment="Center"
-                                       Visibility="Collapsed" />
+                            <Grid>
+                                <Viewbox x:Name="MuteBrandHost" Width="28" Height="28" Visibility="Collapsed">
+                                    <controls:BrandMark x:Name="MuteBrand" />
+                                </Viewbox>
+                                <TextBlock x:Name="GestureHudGlyph"
+                                           FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                           FontSize="16"
+                                           Foreground="White"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Visibility="Collapsed" />
+                            </Grid>
                             <TextBlock x:Name="GestureHudText" Foreground="White" FontSize="14.5" FontWeight="Bold" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
@@ -680,17 +698,6 @@
                                     </StackPanel>
                                 </Button>
                                 <controls:WinUiPressRingOverlay x:Name="LikePressRing" StrokeColor="#F43F5E" />
-                                <Border x:Name="TripleBadge"
-                                        HorizontalAlignment="Center"
-                                        VerticalAlignment="Top"
-                                        Margin="0,-20,0,0"
-                                        Padding="8,2"
-                                        CornerRadius="9"
-                                        Background="#F43F5E"
-                                        Visibility="Collapsed"
-                                        IsHitTestVisible="False">
-                                    <TextBlock Text="一键三连!" FontSize="10" FontWeight="Bold" Foreground="White" />
-                                </Border>
                             </Grid>
 
                             <Grid Grid.Column="1">
@@ -967,20 +974,6 @@
                             <ThemeShadow />
                         </Border.Shadow>
                         <StackPanel Spacing="6">
-                            <Grid>
-                                <TextBlock Text="发表评论" FontSize="12" FontWeight="Bold"
-                                           Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
-                                <Button x:Name="BtnComposerExpand"
-                                        HorizontalAlignment="Right"
-                                        Style="{StaticResource BiliSubtleButtonStyle}"
-                                        Width="26" Height="26" Padding="0"
-                                        Click="OnComposerExpandClick"
-                                        ToolTipService.ToolTip="展开 / 收起长评输入框">
-                                    <TextBlock x:Name="ComposerExpandIcon" Text="&#xE70E;"
-                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" />
-                                </Button>
-                            </Grid>
-
                             <Border x:Name="CommentReplyHintBar"
                                     Visibility="Collapsed"
                                     Background="{StaticResource BiliAccentSoftFillBrush}"
@@ -995,27 +988,45 @@
                                 </Grid>
                             </Border>
 
-                            <Grid ColumnSpacing="6">
+                            <Grid ColumnSpacing="6" RowSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="CommentInput" Grid.Column="0"
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Text="发表评论" FontSize="12" FontWeight="Bold"
+                                           Foreground="{StaticResource BiliTextSecondaryBrush}" VerticalAlignment="Center" />
+                                <Button x:Name="BtnComposerExpand" Grid.Column="2"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource BiliSubtleButtonStyle}"
+                                        Width="26" Height="26" Padding="0"
+                                        Click="OnComposerExpandClick"
+                                        ToolTipService.ToolTip="展开 / 收起长评输入框">
+                                    <TextBlock x:Name="ComposerExpandIcon" Text="&#xE70E;"
+                                               FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" />
+                                </Button>
+                                <TextBox x:Name="CommentInput" Grid.Row="1" Grid.Column="0"
                                          PlaceholderText="发一条友善的评论…"
                                          Height="66" MaxLength="1000"
                                          AcceptsReturn="True" TextWrapping="Wrap"
                                          FontSize="12.5"
                                          KeyDown="OnCommentInputKeyDown" />
-                                <Button x:Name="BtnCommentEmote" Grid.Column="1" Content="表情"
+                                <Button x:Name="BtnCommentEmote" Grid.Row="1" Grid.Column="1" Content="表情"
                                         Style="{StaticResource BiliSubtleButtonStyle}"
                                         Padding="10,8" VerticalAlignment="Bottom"
                                         Click="OnEmotePickerClick"
                                         ToolTipService.ToolTip="插入小黄脸 / 收藏集表情 / 颜文字" />
-                                <Button Grid.Column="2" Content="发表"
+                                <Button Grid.Row="1" Grid.Column="2" Content="发表"
                                         Style="{StaticResource BiliAccentButtonStyle}"
                                         Padding="14,8" VerticalAlignment="Bottom"
                                         Click="OnPostCommentClick" />
+                                <Viewbox x:Name="TypingSlot" Grid.RowSpan="2" Grid.Column="1" Grid.ColumnSpan="2"
+                                         Width="56" Height="56" Margin="0,0,30,0" HorizontalAlignment="Center"
+                                         VerticalAlignment="Top" IsHitTestVisible="False" />
                             </Grid>
                         </StackPanel>
                     </Border>

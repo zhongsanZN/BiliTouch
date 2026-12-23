@@ -1,10 +1,10 @@
 ﻿; WinUI 离线安装器。保持旧版 AppId 和默认目录，覆盖更新保留用户配置。
 #define MyAppName "BiliTouch"
 #ifndef MyAppVersion
-#define MyAppVersion "0.5.1"
+#define MyAppVersion "0.5.2"
 #endif
 #ifndef MyFileVersion
-#define MyFileVersion "0.5.1.0"
+#define MyFileVersion "0.5.2.0"
 #endif
 #define MyAppPublisher "中三"
 #ifndef MyAppExeName

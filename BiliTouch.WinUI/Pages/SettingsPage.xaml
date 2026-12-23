@@ -125,6 +125,29 @@
 
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
+                            <Grid x:Name="BrandOptions" ColumnSpacing="14" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <controls:BrandMark x:Name="BrandSample" Grid.RowSpan="2" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="首页图标表情" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="2" x:Name="BrandModeBox" MinWidth="124"
+                                          AutomationProperties.Name="首页图标表情频率" SelectionChanged="OnBrandModeChanged">
+                                    <ComboBoxItem Content="静态" />
+                                    <ComboBoxItem Content="仅问候" />
+                                    <ComboBoxItem Content="自然" />
+                                    <ComboBoxItem Content="活泼" />
+                                </ComboBox>
+                                <TextBlock x:Name="BrandModeHint" Grid.Column="1" Grid.Row="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                           FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                                <Button x:Name="PreviewBrandButton" Grid.Column="2" Grid.Row="1" HorizontalAlignment="Stretch"
+                                        Content="预览表情" Click="OnPreviewBrand" Style="{StaticResource BiliSubtleButtonStyle}" />
+                            </Grid>
+
+                            <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
                             <!-- 应用主题（三段单选） -->
                             <Grid x:Name="GuideTheme">
                                 <Grid.ColumnDefinitions>
@@ -724,6 +747,14 @@
                                     <ComboBoxItem Content="132K 标准 / 省流" Tag="Standard" />
                                 </ComboBox>
                             </Grid>
+
+                            <ComboBox x:Name="CodecBox" Header="视频编码偏好（下次取流生效）" HorizontalAlignment="Stretch" SelectionChanged="OnCodecChanged">
+                                <ComboBoxItem Content="自动（优先 HEVC，其次 AVC、AV1）" Tag="Auto" />
+                                <ComboBoxItem Content="HEVC（H.265）" Tag="HEVC" />
+                                <ComboBoxItem Content="AV1" Tag="AV1" />
+                                <ComboBoxItem Content="AVC（H.264）" Tag="AVC" />
+                            </ComboBox>
+                            <TextBlock Text="普通视频和番剧优先保持清晰度。当前档没有所选编码时，自动使用同档可用编码。" TextWrapping="Wrap" Foreground="{StaticResource BiliTextSecondaryBrush}" FontSize="12" />
 
                             <ComboBox x:Name="AudioOutputModeBox" Header="音频输出模式（杜比全景声 / 空间音效适配）" HorizontalAlignment="Stretch" SelectionChanged="OnAudioOutputModeChanged">
                                 <ComboBoxItem Content="自动兼容（常规耳机/扬声器最稳妥，按系统混音通道输出）" Tag="Auto" />

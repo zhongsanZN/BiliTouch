@@ -102,8 +102,23 @@ internal static class FoundationTests
             store.SaveNow(); var loaded = new SettingsStore(); loaded.Load();
             check(loaded.PreferredAudioQuality == quality, "audio preference survives save and reload: " + quality);
         }
-        new SettingsStore { PreferredAudioQuality = (AudioQuality)999 }.SaveNow();
+        foreach (var mode in Enum.GetValues<BrandMode>())
+        {
+            new SettingsStore { BrandMotionMode = mode }.SaveNow();
+            var loaded = new SettingsStore();
+            loaded.Load();
+            check(loaded.BrandMotionMode == mode, "logo preference survives save and reload: " + mode);
+        }
+        foreach (var codec in Enum.GetValues<VideoCodecPreference>())
+        {
+            new SettingsStore { PreferredVideoCodec = codec }.SaveNow();
+            var loaded = new SettingsStore();
+            loaded.Load();
+            check(loaded.PreferredVideoCodec == codec, "video codec survives save and reload: " + codec);
+        }
+        new SettingsStore { PreferredAudioQuality = (AudioQuality)999, PreferredVideoCodec = (VideoCodecPreference)999 }.SaveNow();
         var sanitized = new SettingsStore(); sanitized.Load();
+        check(sanitized.PreferredVideoCodec == VideoCodecPreference.Auto, "unknown video codec falls back to Auto");
         check(sanitized.PreferredAudioQuality == AudioQuality.Auto, "unknown audio preferences fall back to Auto");
 
         var signedRequests = 0; var validSignatures = true;
@@ -122,6 +137,36 @@ internal static class FoundationTests
         };
         var signed = await Svc.Api.GetFavResourcesAsync(1);
         check(signed.ok && signedRequests == 2 && validSignatures, "WBI key refresh retries with a valid fresh signature");
+
+        var fixtureDash = new { dash = new { video = new[]
+        {
+            new { id = 64, codecs = "hvc1.1", baseUrl = "https://fixture/hevc" },
+            new { id = 64, codecs = "avc1.1", baseUrl = "https://fixture/avc" },
+            new { id = 64, codecs = "av01.1", baseUrl = "https://fixture/av1" }
+        } } };
+        var muxedRequests = 0;
+        _respond = request =>
+        {
+            if (Query(request).GetValueOrDefault("fnval") == "1") muxedRequests++;
+            return request.RequestUri!.AbsolutePath.StartsWith("/pgc/")
+                ? Reply(new { code = 0, result = new { video_info = fixtureDash } })
+                : Reply(new { code = 0, data = fixtureDash });
+        };
+        var ugc = await Svc.Api.GetPlayUrlAsync("BVfixture", 5, 64, AudioQuality.Standard, VideoCodecPreference.AVC);
+        var pgc = await Svc.Api.GetPgcPlayUrlAsync(42, 5, 64, AudioQuality.Standard, VideoCodecPreference.AV1);
+        check(ugc.ok && ugc.actualCodec == VideoCodecPreference.AVC && ugc.url == "https://fixture/avc" && muxedRequests == 0,
+            "explicit codec bypasses muxed shortcut at 720p with standard audio");
+        check(pgc.ok && pgc.actualCodec == VideoCodecPreference.AV1 && pgc.url == "https://fixture/av1",
+            "season video_info applies the same codec preference");
+        _respond = _ => Reply(new { code = 0, data = new { rooms = new[]
+        {
+            new { room_id = 11, live_status = 1, uname = "up", face = "//i0.hdslb.com/avatar.jpg" },
+            new { room_id = 11, live_status = 1, uname = "up", face = "" },
+            new { room_id = 22, live_status = 2, uname = "replay", face = "" }
+        } } });
+        var live = await Svc.Api.GetFollowingLiveAsync();
+        check(live.ok && live.items?.Count == 1 && live.items[0].AuthorFace == "https://i0.hdslb.com/avatar.jpg",
+            "live strip preserves face and excludes duplicates and replays");
 
         var pendingFolders = new Dictionary<string, TaskCompletionSource<HttpResponseMessage>>();
         _respond = request => { var gate = Gate(); pendingFolders[Query(request)["media_id"]] = gate; return gate.Task; };

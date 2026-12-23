@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using BiliTouch.Helpers;
 using BiliTouch.Models;
+using BiliTouch.Services;
 using BiliTouch.WinUI.Helpers;
 using BiliTouch.WinUI.Services;
 using Microsoft.UI.Input;
@@ -81,7 +82,9 @@ public sealed partial class DynamicCardControl : UserControl
         _suppressCardTapAfterHold = VideoCardContextMenuHelper.AttachGesture(
             CardRoot,
             ShowContextMenu,
-            onBeforeShow: () => CardRoot.Scale = Vector3.One);
+            onBeforeShow: () => CardRoot.Scale = Vector3.One,
+            shouldIgnoreSource: IsTripleSource);
+        AttachTripleHold();
     }
 
     private static VideoItem? ResolveDynamicVideoItem(VideoItem? video, DynamicItem? owner)
@@ -125,6 +128,10 @@ public sealed partial class DynamicCardControl : UserControl
 
     private void BindItem(DynamicItem? item)
     {
+        CancelTriple();
+        var target = BiliTouch.Services.DynamicTripleHold.Target(item);
+        ToolTipService.SetToolTip(LikeBtn, target == null ? "点赞动态" :
+            item!.IsForward ? "点赞动态 · 长按给原视频三连（最多投 2 枚硬币）" : "点赞动态 · 长按给视频三连（最多投 2 枚硬币）");
         if (item == null) return;
 
         AuthorNameText.Text = item.AuthorName;
@@ -567,6 +574,7 @@ public sealed partial class DynamicCardControl : UserControl
 
     private async void OnLikeClick(object sender, RoutedEventArgs e)
     {
+        if (ConsumeTripleClick()) return;
         var item = Item;
         if (item == null || !item.CanLike || item.IsLiking) return;
         if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
@@ -579,7 +587,11 @@ public sealed partial class DynamicCardControl : UserControl
             if (res.ok)
             {
                 item.IsLiked = next;
-                if (next) WinUiThemeAudio.PlayLike();
+                if (next && ReferenceEquals(Item, item))
+                {
+                    WinUiThemeAudio.PlayLike();
+                    ActionReaction.Show(LikeBtn, BrandCue.Like);
+                }
                 item.LikeCount = Math.Max(0, item.LikeCount + (next ? 1 : -1));
                 if (ReferenceEquals(Item, item)) RefreshActionCounts(item);
             }

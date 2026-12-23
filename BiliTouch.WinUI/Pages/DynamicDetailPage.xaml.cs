@@ -50,6 +50,7 @@ public sealed partial class DynamicDetailPage : Page
     {
         _notice = notice;
         InitializeComponent();
+        ActionReaction.AttachTyping(ReplyBox, TypingSlot);
         _item = item;
         MainCard.IsDetail = true;
         MainCard.Item = item;

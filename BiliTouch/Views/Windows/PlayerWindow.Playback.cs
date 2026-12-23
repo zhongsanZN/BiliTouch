@@ -705,7 +705,7 @@ public partial class PlayerWindow
             SetLoadingText("正在获取播放地址…");
             // 默认请求 1080P(qn=80), B 站会按登录态/大会员返回实际可用的清晰度
             var (playOk, playErr, main, backups, durMs, qualities, actualQn, audioUrl, remux,
-                audioTracks, actualAudio) =
+                audioTracks, actualAudio, _) =
                 await Svc.Api.GetPlayUrlAsync(_currentBvid, _currentCid, _currentQn, Svc.Settings.PreferredAudioQuality);
             tPlayUrl = sw.ElapsedMilliseconds;
             // 记下这条视频的音轨清单与实际在播的档位: 清晰度菜单里的"音质"分区靠它们渲染

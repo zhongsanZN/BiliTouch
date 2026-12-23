@@ -234,6 +234,8 @@ public sealed partial class SettingsPage : Page
         // ---- 通用：外观 ----
         SkinAccentToggle.IsOn = s.SkinUseAccent;
         SkinEffectsToggle.IsOn = s.SkinEffects;
+        BrandModeBox.SelectedIndex = (int)s.BrandMotionMode;
+        UpdateBrandHint();
         UpdateSkinCardBorders();
 
         ThemeSystemBtn.IsChecked = s.ThemeMode == AppTheme.System;
@@ -325,6 +327,7 @@ public sealed partial class SettingsPage : Page
         RefreshDisplayColorStatus();
 
         SelectByTag(QualityBox, s.PreferredQualityQn.ToString());
+        SelectByTag(CodecBox, s.PreferredVideoCodec.ToString());
         SelectByTag(AudioBox, s.PreferredAudioQuality.ToString());
         SelectByTag(AudioOutputModeBox, SettingsStore.NormalizeAudioOutputMode(s.AudioOutputMode));
         RefreshAudioDiagnosticsUi();
@@ -385,6 +388,7 @@ public sealed partial class SettingsPage : Page
         DataDirText.Text = AppPaths.DataDir;
         AutoUpdateToggle.IsOn = s.AutoCheckUpdate;
         PreferUpdateMirrorToggle.IsOn = s.PreferUpdateMirror;
+        ToolTipService.SetToolTip(AppVersionSubtitleText, $"{App.BuildIdentity}\n{AppContext.BaseDirectory}");
         AppVersionSubtitleText.Text = OperatingSystem.IsWindows() ? $"{App.VersionText} · WinUI 3 原生版" : $"{App.VersionText} · Linux 实验版";
         RuntimeInfoText.Text = $"{RuntimeInformation.FrameworkDescription} · {RuntimeInformation.ProcessArchitecture} · Windows App SDK 自包含 · libmpv D3D11 + Win2D";
 
@@ -622,6 +626,8 @@ public sealed partial class SettingsPage : Page
     public void SelectTab(int idx)
     {
         _activeTab = Math.Clamp(idx, 0, 3);
+        if (_activeTab != 0) StopBrandPreview();
+        if (_activeTab == 1) SelectByTag(CodecBox, CoreSvc.Settings.PreferredVideoCodec.ToString());
         _syncingTabs = true;
         RadioButton[] tabs = [TabGeneral, TabPlayback, TabData, TabAbout];
         ScrollViewer[] panes = [PaneGeneral, PanePlayback, PaneData, PaneAbout];
@@ -698,6 +704,47 @@ public sealed partial class SettingsPage : Page
             LoadAccentControls();
         }
         finally { _suppressExternalThemeReload = false; }
+    }
+
+    private int _previewIndex;
+
+    private void UpdateBrandHint()
+    {
+        BrandSample.PreparePortrait();
+        PreviewBrandButton.IsEnabled = Controls.BrandMark.CanAnimate;
+        BrandModeHint.Text = !PreviewBrandButton.IsEnabled ? "系统已关闭动画，保留角色的待机画面。" :
+            CoreSvc.Settings.BrandMotionMode switch
+            {
+                BrandMode.Static => "显示当前时段的表情，不播放动画。",
+                BrandMode.Greetings => "循环播放当前时段的完整动图，不插入探头和互动。",
+                BrandMode.Lively => "按时段循环动图，浏览间歇约每 90–150 秒做一次小动作。",
+                _ => "探头一次后按时段循环动图，互动结束后继续播放。"
+            };
+    }
+
+    private void OnBrandModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || BrandModeBox.SelectedIndex < 0) return;
+        CoreSvc.Settings.BrandMotionMode = (BrandMode)BrandModeBox.SelectedIndex;
+        App.MainWindow?.SyncBrandMotion();
+        CoreSvc.Settings.Save();
+        StopBrandPreview();
+        UpdateBrandHint();
+    }
+
+    internal void StopBrandPreview()
+    {
+        BrandSample.Reset();
+        PreviewBrandButton.Content = "预览表情";
+    }
+
+    private void OnPreviewBrand(object sender, RoutedEventArgs e)
+    {
+        var clips = Enum.GetValues<BrandClip>();
+        var clip = clips[_previewIndex];
+        _previewIndex = (_previewIndex + 1) % clips.Length;
+        BrandSample.Play(clip);
+        PreviewBrandButton.Content = $"{Controls.BrandMark.Describe(clip).Name} · 换一个";
     }
 
     private void OnSkinOptionToggled(object sender, RoutedEventArgs e)
@@ -1152,6 +1199,14 @@ public sealed partial class SettingsPage : Page
     {
         if (_loading || QualityBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
         if (int.TryParse(tag, out var qn)) CoreSvc.Settings.SetPreferredQuality(qn);
+    }
+
+    private void OnCodecChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || CodecBox.SelectedItem is not ComboBoxItem { Tag: string tag }) return;
+        if (!Enum.TryParse<VideoCodecPreference>(tag, out var codec) || codec == CoreSvc.Settings.PreferredVideoCodec) return;
+        CoreSvc.Settings.PreferredVideoCodec = codec;
+        CoreSvc.Settings.Save();
     }
 
     private void OnAudioChanged(object sender, SelectionChangedEventArgs e)
