@@ -93,14 +93,17 @@ public sealed partial class SkinSurfaceControl : UserControl
         if (Visibility == Visibility.Visible)
         {
             var curSkin = CoreSvc.Settings.SkinId ?? "";
-            if (!string.Equals(_loadedSkinId, curSkin, StringComparison.OrdinalIgnoreCase) && SurfaceCanvas.ReadyToDraw)
+            if (!string.Equals(_loadedSkinId, curSkin, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(_loadingSkinId, curSkin, StringComparison.OrdinalIgnoreCase) && SurfaceCanvas.ReadyToDraw)
             {
                 _ = LoadActiveSkinBitmapsAsync(SurfaceCanvas);
             }
             SurfaceCanvas.Invalidate();
         }
-        else if (_bitmaps.Count > 0)
+        else if (_bitmaps.Count > 0 || _loadingSkinId != null)
         {
+            _loadGen++;
+            _loadingSkinId = null;
             // 主题关闭时主动释放未使用的 GPU 纹理，节省显存
             ReleaseBitmaps();
         }
@@ -113,6 +116,7 @@ public sealed partial class SkinSurfaceControl : UserControl
     }
 
     private int _loadGen;
+    private string? _loadingSkinId;
 
     /// <summary>仅按当前激活主题按需加载对应纹理（显存占用降为原全量加载的 1/3），代际号严格隔离并发切肤避免 Double-Dispose 与跨皮肤混拼。</summary>
     private async Task LoadActiveSkinBitmapsAsync(CanvasControl sender)
@@ -122,7 +126,9 @@ public sealed partial class SkinSurfaceControl : UserControl
         ReleaseBitmaps();
 
         var skinId = CoreSvc.Settings.SkinId ?? "";
-        if (!WinUiThemeManager.IsSkinEnabled) return;
+        _loadingSkinId = null;
+        if (!WinUiThemeManager.IsSkinEnabled || (Kind == "Content" && !WinUiThemeManager.IsPhantomBlade)) return;
+        _loadingSkinId = skinId;
 
         var loaded = new Dictionary<string, CanvasBitmap>(StringComparer.OrdinalIgnoreCase);
         var baseDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Skins");
@@ -141,21 +147,27 @@ public sealed partial class SkinSurfaceControl : UserControl
 
         if (WinUiThemeManager.IsPhantomBlade)
         {
-            await LoadIntoTemp("PhantomBladeZero/weave", Path.Combine(baseDir, "PhantomBladeZero", "weave.png"), stripAlpha: true);
-            await LoadIntoTemp("PhantomBladeZero/foil", Path.Combine(baseDir, "PhantomBladeZero", "foil.png"), stripAlpha: false);
-            await LoadIntoTemp("PhantomBladeZero/divider", Path.Combine(baseDir, "PhantomBladeZero", "divider.png"), stripAlpha: false);
-            await LoadIntoTemp("PhantomBladeZero/paper", Path.Combine(baseDir, "PhantomBladeZero", "paper.png"), stripAlpha: false);
-            await LoadIntoTemp("PhantomBladeZero/brush", Path.Combine(baseDir, "PhantomBladeZero", "brush.png"), stripAlpha: false);
+            if (Kind == "Content")
+            {
+                await LoadIntoTemp("PhantomBladeZero/paper", Path.Combine(baseDir, "PhantomBladeZero", "paper.png"), stripAlpha: false);
+                await LoadIntoTemp("PhantomBladeZero/brush", Path.Combine(baseDir, "PhantomBladeZero", "brush.png"), stripAlpha: false);
+            }
+            else
+            {
+                await LoadIntoTemp("PhantomBladeZero/weave", Path.Combine(baseDir, "PhantomBladeZero", "weave.png"), stripAlpha: true);
+                await LoadIntoTemp("PhantomBladeZero/foil", Path.Combine(baseDir, "PhantomBladeZero", "foil.png"), stripAlpha: false);
+                await LoadIntoTemp("PhantomBladeZero/divider", Path.Combine(baseDir, "PhantomBladeZero", "divider.png"), stripAlpha: false);
+            }
         }
         else if (WinUiThemeManager.IsHonkaiStarRail)
         {
             await LoadIntoTemp("HonkaiStarRail/tail_bg", Path.Combine(baseDir, "HonkaiStarRail", "tail_bg.png"), stripAlpha: false);
-            await LoadIntoTemp("HonkaiStarRail/head_bg", Path.Combine(baseDir, "HonkaiStarRail", "head_bg.jpg"), stripAlpha: false);
+            if (Kind != "Rail") await LoadIntoTemp("HonkaiStarRail/head_bg", Path.Combine(baseDir, "HonkaiStarRail", "head_bg.jpg"), stripAlpha: false);
         }
         else
         {
             await LoadIntoTemp("StarParty/tail_bg", Path.Combine(baseDir, "StarParty", "tail_bg.png"), stripAlpha: false);
-            await LoadIntoTemp("StarParty/head_bg", Path.Combine(baseDir, "StarParty", "head_bg.png"), stripAlpha: false);
+            if (Kind != "Rail") await LoadIntoTemp("StarParty/head_bg", Path.Combine(baseDir, "StarParty", "head_bg.png"), stripAlpha: false);
         }
 
         if (_disposed || myGen != _loadGen)
@@ -166,6 +178,7 @@ public sealed partial class SkinSurfaceControl : UserControl
 
         ReleaseBitmaps();
         foreach (var kv in loaded) _bitmaps[kv.Key] = kv.Value;
+        _loadingSkinId = null;
         _loadedSkinId = skinId;
         _resourcesReady = true;
         try { sender.Invalidate(); } catch { }

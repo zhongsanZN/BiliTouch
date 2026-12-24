@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);BILITOUCH_FLOW_AUDIT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)FlowFixture.cs" Condition="'$(MSBuildProjectName)' == 'BiliTouch.Core'" />
+    <Compile Include="$(MSBuildThisFileDirectory)FlowProbe.cs;$(MSBuildThisFileDirectory)SortingProbe.cs" Condition="'$(UseWinUI)' == 'true'" />
+  </ItemGroup>
+</Project>

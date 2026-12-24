@@ -58,6 +58,7 @@ public sealed partial class UserSpacePage : Page
         {
             if (e.Mid == p._mid)
             {
+                ++p._relationGeneration;
                 p._isFollowing = e.Followed;
                 p.UpdateFollowBtn();
             }
@@ -83,8 +84,9 @@ public sealed partial class UserSpacePage : Page
             UpdateTabIndicator();
             if (_loadedOnce) return;
             _loadedOnce = true;
-            _ = LoadProfileAsync();
             _ = LoadVideosAsync(reset: true);
+            if (CoreSvc.Session.HasLogin) _ = LoadRelationAsync();
+            _ = LoadProfileAsync();
         };
     }
 
@@ -107,22 +109,34 @@ public sealed partial class UserSpacePage : Page
             WinUiImageCache.SetUrl(AvatarImg, info.Face);
         }
 
-        var stat = await CoreSvc.Api.GetRelationStatAsync(_mid);
-        if (stat.ok)
+        // GetSpaceInfoAsync 已合并 relation/stat，只有资料缺失时才需要单独补查。
+        if (ok && info is { RelationStatsKnown: true })
         {
-            FollowingText.Text = $"关注 {VideoItem.FormatCount(stat.following)}";
-            FollowerText.Text = $"粉丝 {VideoItem.FormatCount(stat.follower)}";
+            ShowStats(info.Following, info.Follower);
+        }
+        else
+        {
+            var stat = await CoreSvc.Api.GetRelationStatAsync(_mid);
+            if (stat.ok) ShowStats(stat.following, stat.follower);
         }
 
-        if (CoreSvc.Session.HasLogin)
+        void ShowStats(long following, long follower)
         {
-            var rel = await CoreSvc.Api.GetRelationAsync(_mid);
-            if (rel.ok)
-            {
-                _isFollowing = rel.value;
-                UpdateFollowBtn();
-            }
+            FollowingText.Text = $"关注 {VideoItem.FormatCount(following)}";
+            FollowerText.Text = $"粉丝 {VideoItem.FormatCount(follower)}";
         }
+    }
+
+    private int _relationGeneration;
+
+    private async Task LoadRelationAsync()
+    {
+        var generation = ++_relationGeneration;
+        var account = CoreSvc.Session.CaptureAccount();
+        var rel = await CoreSvc.Api.GetRelationAsync(_mid);
+        if (!rel.ok || generation != _relationGeneration || !account.IsCurrent) return;
+        _isFollowing = rel.value;
+        UpdateFollowBtn();
     }
 
     private void UpdateFollowBtn()
@@ -136,8 +150,11 @@ public sealed partial class UserSpacePage : Page
         try
         {
             if (!CoreSvc.Session.HasLogin) { AppShell.ShowToast("请先登录账号"); return; }
+            var account = CoreSvc.Session.CaptureAccount();
+            var generation = ++_relationGeneration;
             var next = !_isFollowing;
             var res = await CoreSvc.Api.FollowUpAsync(_mid, next);
+            if (generation != _relationGeneration || !account.IsCurrent) return;
             if (res.ok)
             {
                 _isFollowing = next;

@@ -110,8 +110,24 @@ public sealed partial class VideoCardControl : UserControl
             : new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0, 0, 0));
     }
 
+    private bool _recycling;
+
+    internal void Recycle()
+    {
+        // 离开视口只解绑数据和图像。复用时 BindItem 会完整填充文本和重置悬停状态。
+        _recycling = true;
+        try { Item = null; }
+        finally { _recycling = false; }
+    }
+
     private void BindItem(VideoItem? item)
     {
+        if (_recycling && item == null)
+        {
+            ResetPress();
+            BindCover(null);
+            return;
+        }
         // 重置悬停态，避免虚拟化回收复用时残留缩放或透明度
         MoreBtn.Opacity = 0.72;
         ResetPress();
@@ -131,12 +147,11 @@ public sealed partial class VideoCardControl : UserControl
             DateText.FontFamily = WinUiThemeManager.CurrentFontFamily;
         }
 
+        BindCover(item?.Cover);
         if (item == null)
         {
             TitleText.Text = "";
             AuthorText.Text = "";
-            WinUiImageCache.SetUrl(CoverImg, "");
-            CoverImg.Source = null;
             ViewBadge.Visibility = Visibility.Collapsed;
             DmBadge.Visibility = Visibility.Collapsed;
             DurationBadge.Visibility = Visibility.Collapsed;
@@ -148,10 +163,7 @@ public sealed partial class VideoCardControl : UserControl
         TitleText.Text = item.Title;
         ToolTipService.SetToolTip(TitleText, item.Title);
         AuthorText.Text = item.Author;
-        ToolTipService.SetToolTip(AuthorText, item.OwnerMid > 0 ? $"{item.Author}" : item.Author);
-
-        WinUiImageCache.SetDecodeWidth(CoverImg, 480);
-        WinUiImageCache.SetUrl(CoverImg, item.Cover);
+        ToolTipService.SetToolTip(AuthorText, item.Author);
 
         var viewText = item.ViewCountText;
         ViewText.Text = viewText;
@@ -171,9 +183,91 @@ public sealed partial class VideoCardControl : UserControl
         DotText.Visibility = hasDate ? Visibility.Visible : Visibility.Collapsed;
         DateText.Visibility = hasDate ? Visibility.Visible : Visibility.Collapsed;
 
-        PlayIcon.Refresh();
         UpdateSelectVisual();
     }
+
+#if WINDOWS
+    private BiliTouch.Services.CoverDiagnostics.Load? _activeCoverLoad;
+    private int _coverGeneration;
+    private string? _coverUrl;
+    private Button? _retryCover;
+
+    private void BindCover(string? url)
+    {
+        if (url == _coverUrl && CoverImg.Source != null) return;
+        _activeCoverLoad?.Dispose();
+        _activeCoverLoad = null;
+        _coverUrl = url;
+        int request = ++_coverGeneration;
+        if (CoverImg.Source != null) CoverImg.Source = null;
+        if (_retryCover != null) _retryCover.Visibility = Visibility.Collapsed;
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            if (WinUiImageCache.FindDecodedCover(url) is { } ready)
+            {
+                try
+                {
+                    CoverImg.Source = ready;
+                    CoreHost.VideoCovers?.Reused(url);
+                    return;
+                }
+                catch (Exception ex) { CoreHost.ReportError(ex); }
+            }
+            _ = LoadCoverAsync(url, request);
+        }
+        else if (Item is { } item && (!string.IsNullOrWhiteSpace(item.Bvid) || item.RoomId > 0))
+        {
+            using var missing = CoreHost.VideoCovers?.Begin($"missing:{item.Bvid}:{item.RoomId}");
+            missing?.Note("接口未提供封面地址");
+            missing?.Finish(false);
+        }
+    }
+
+    private async Task LoadCoverAsync(string url, int request)
+    {
+        using var trace = _activeCoverLoad = CoreHost.VideoCovers?.Begin(url);
+        bool Current() => request == _coverGeneration;
+        try
+        {
+            var source = await WinUiImageCache.LoadVideoCoverAsync(url, Current, trace);
+            if (!Current()) return;
+            if (source != null)
+            {
+                if (trace != null) trace.Stage = "设置封面";
+                CoverImg.Source = source;
+                trace?.Finish(true);
+                _activeCoverLoad = null;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            trace?.Note($"{trace.Stage} {BiliTouch.Services.CoverDiagnostics.Reason(ex)}");
+            CoreHost.ReportError(ex);
+        }
+        if (!Current()) return;
+        trace?.Finish(false);
+        _activeCoverLoad = null;
+        if (_retryCover == null)
+        {
+            _retryCover = new Button
+            {
+                Content = "重试封面", FontSize = 12, CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+            _retryCover.Click += (_, _) => BindCover(Item?.Cover);
+            _retryCover.Tapped += OnMoreTapped;
+            CoverHost.Children.Add(_retryCover);
+        }
+        _retryCover.Visibility = Visibility.Visible;
+    }
+#else
+    private void BindCover(string? url)
+    {
+        WinUiImageCache.SetDecodeWidth(CoverImg, 480);
+        WinUiImageCache.SetUrl(CoverImg, url ?? "");
+    }
+#endif
 
     private void OnCoverSizeChanged(object sender, SizeChangedEventArgs e)
     {

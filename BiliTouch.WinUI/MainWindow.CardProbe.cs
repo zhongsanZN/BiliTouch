@@ -7,15 +7,85 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.IO;
+using System.Diagnostics;
 
 
 namespace BiliTouch.WinUI;
 
 public sealed partial class MainWindow
 {
+#if !BILITOUCH_LINUX
+    // 仅在隔离测试目录运行，固定图片、卡片和滚动轨迹。
+    private static async Task MeasureWallAsync(string dir, string assets, VideoWallControl wall)
+    {
+        var source = Path.Combine(assets, "Skins", "PhantomBladeZero", "jade.png");
+        var urls = Enumerable.Range(0, 160).Select(_ => $"https://i0.hdslb.com/bfs/archive/{Guid.NewGuid():N}.png").ToArray();
+        foreach (var url in urls)
+        {
+            var path = WinUiImageCache.ResolveCacheFilePath(WinUiImageCache.NormalizeBiliImageUrl(url, 480));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.Copy(source, path);
+        }
+        var repeater = (ItemsRepeater)wall.FindName("Repeater");
+        int prepared = 0;
+        repeater.ElementPrepared += (_,_) => prepared++;
+        var rows = new List<string> { "scenario,bind_ms,bind_bytes,scroll_bytes,prepared,p95_ms,max_ms,above_16ms" };
+        foreach (var count in new[] { 160, 24, 24 })
+        {
+            var items = Enumerable.Range(0,600).Select(i => new VideoItem
+            {
+                Bvid = "BVfixture" + i, Cover = urls[i % count], Author = "作者" + i, Pubdate = 1797660000,
+                Title = i % 2 == 0 ? "单行标题" : "这一期从山谷走到海边，记录沿途见到的风景和故事",
+                ViewCount = 123456, DanmakuCount = 555, Duration = "04:28"
+            }).ToList();
+            long start = Stopwatch.GetTimestamp(), alloc = GC.GetAllocatedBytesForCurrentThread();
+            wall.SetItems(items);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - alloc;
+            double bind = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            await Task.Delay(500);
+            var scroll = wall.InnerScrollViewer;
+            if (scroll.ScrollableHeight < 10000) throw new InvalidOperationException("Wall did not lay out");
+            var gaps = new List<double>(300);
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int step = 0;
+            long last = 0;
+            void Tick(object? sender, object args)
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (last != 0) gaps.Add(Stopwatch.GetElapsedTime(last,now).TotalMilliseconds);
+                last = now;
+                if (step > 240) { done.TrySetResult(); return; }
+                scroll.ChangeView(null, 80 * Math.Min(step, 240-step), null, true);
+                step++;
+            }
+            prepared = 0;
+            alloc = GC.GetAllocatedBytesForCurrentThread();
+            CompositionTarget.Rendering += Tick;
+            try { await done.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
+            finally { CompositionTarget.Rendering -= Tick; }
+            long scrollBytes = GC.GetAllocatedBytesForCurrentThread() - alloc;
+            gaps.Sort();
+            rows.Add(FormattableString.Invariant($"{count},{bind:F3},{bytes},{scrollBytes},{prepared},{gaps[(int)Math.Ceiling(gaps.Count*.95)-1]:F3},{gaps[^1]:F3},{gaps.Count(x=>x>16)}"));
+            await Task.Delay(350);
+            if (prepared < 100 || repeater.TryGetElement(0) is not VideoCardControl card || card.Item != items[0] ||
+                ((Image)card.FindName("CoverImg")).Source is not BitmapSource { PixelWidth: > 0 })
+                throw new InvalidOperationException("Scroll recycling or cover failed");
+        }
+        File.WriteAllLines(Path.Combine(dir,"wall.csv"),rows);
+    }
+
+#endif
+
     // 配合 --ui-audit 的隔离配置运行，不依赖登录状态和远端封面。
     private async Task ProbeVideoCardsAsync(string dir)
     {
+#if BILITOUCH_FLOW_AUDIT
+        if (App.LocalPerformanceAudit)
+        {
+            await ProbePageFlowsAsync(dir);
+            return;
+        }
+#endif
         var report = Path.Combine(dir, "cards.txt");
         void Check(bool ok, string message)
         {
@@ -36,6 +106,17 @@ public sealed partial class MainWindow
         host.Children.Add(strip);
         host.Children.Add(wall);
         RootGrid.Children.Add(host);
+        if (Environment.GetEnvironmentVariable("BILITOUCH_WALL_PROBE") == "1")
+        {
+#if BILITOUCH_LINUX
+            RootGrid.Children.Remove(host);
+            throw new NotSupportedException("Windows decoded-cover performance probe is not available on Linux.");
+#else
+            try { await MeasureWallAsync(dir, assets, wall); }
+            finally { RootGrid.Children.Remove(host); }
+            return;
+#endif
+        }
         var rooms = new VideoItem[] {
             new() { RoomId = 1, Author = "小满", Title = "傍晚的散步", AuthorFace = avatar },
             new() { RoomId = 1 }, new() { RoomId = 0 },
@@ -90,6 +171,63 @@ public sealed partial class MainWindow
         await Task.Delay(200);
         await WinUiVisualAudit.CaptureElementPngAsync(host, Path.Combine(dir, "dynamic.png"));
         RootGrid.Children.Remove(host);
+
+#if !BILITOUCH_LINUX
+        // 使用唯一的本地缓存文件走真实缩略图解码与复用路径。
+        var url = $"https://i0.hdslb.com/bfs/archive/{Guid.NewGuid():N}.png";
+        var file = WinUiImageCache.ResolveCacheFilePath(WinUiImageCache.NormalizeBiliImageUrl(url, 480));
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.Copy(Path.Combine(assets, "Skins", "PhantomBladeZero", "hat.png"), file);
+        try
+        {
+            var shared = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
+                WinUiImageCache.LoadVideoCoverAsync(url, static () => true, null)));
+            var first = shared[0];
+            Check(first != null && shared.All(image => ReferenceEquals(image, first)), "concurrent cover decoded once");
+            var reused = await WinUiImageCache.LoadVideoCoverAsync(url, static () => true, null);
+            Check(first is BitmapSource { PixelWidth: > 0 } && ReferenceEquals(first, reused), "decoded cover reused");
+            Check(await WinUiImageCache.LoadVideoCoverAsync(url, static () => false, null) == null, "stale cover ignored");
+        }
+        finally { File.Delete(file); }
+
+#endif
+
+        for (int i = 0; i <= 40; ++i) VolumePreference.Remember(i);
+        Check(CoreSvc.Settings.PlayerVolume == 40, "volume applied immediately");
+        await Task.Delay(700);
+        var savedVolume = new BiliTouch.Services.SettingsStore();
+        savedVolume.Load();
+        Check(savedVolume.PlayerVolume == 40, "last volume persisted after burst");
+
+        var reaction = new WinUiThemeReactionHost { Width = 170, Height = 100 };
+        var play = new SkinActionIconControl { Kind = "Play", Width = 24, Height = 24 };
+        RootGrid.Children.Add(reaction);
+        RootGrid.Children.Add(play);
+        try
+        {
+            WinUiThemeManager.SetSkin(WinUiThemeManager.SkinPhantomBlade);
+            await Task.Delay(400);
+            var image = play.Children.OfType<Image>().Single();
+            Check(image.Source is BitmapSource { PixelWidth: > 0 } && image.Visibility == Visibility.Visible,
+                "async skin image applied");
+            play.IsPause = true;
+            WinUiThemeManager.SetSkin(WinUiThemeManager.SkinStarParty);
+            await Task.Delay(300);
+            Check(image.Visibility == Visibility.Collapsed, "late skin image ignored");
+            Check(reaction.Show(WinUiThemeReaction.Like, reaction), "skin reaction started");
+            await Task.Delay(300);
+            var visual = (Grid)reaction.Children[0];
+            Check(reaction.IsPlaying && visual.Visibility == Visibility.Visible && visual.Opacity > .5,
+                "reaction visible at hold");
+            await Task.Delay(700);
+            Check(!reaction.IsPlaying && visual.Visibility == Visibility.Collapsed, "skin reaction settled");
+        }
+        finally
+        {
+            RootGrid.Children.Remove(reaction);
+            RootGrid.Children.Remove(play);
+            WinUiThemeManager.SetSkin("");
+        }
 
         SelectNav(3);
         _settingsPage!.SelectTab(1);

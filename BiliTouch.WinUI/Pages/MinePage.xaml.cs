@@ -189,6 +189,7 @@ public sealed partial class MinePage : Page
             LaterWall.Clear();
             LaterCountText.Text = "";
             Array.Clear(_tabLoaded);
+            _tabLoaded[_activeTab] = true;
             _ = RefreshActiveTabAsync();
         });
 
@@ -221,10 +222,11 @@ public sealed partial class MinePage : Page
 
             UpdateTabIndicator();
             UpdateMyVideosGridColumns(OverviewScroll.ActualWidth);
-            if (!_tabLoaded[0])
+            // 从托盘直达稍后再看等入口时，SelectTab 已发起目标请求。
+            if (!_tabLoaded[_activeTab])
             {
-                _tabLoaded[0] = true;
-                _ = LoadOverviewAsync();
+                _tabLoaded[_activeTab] = true;
+                _ = RefreshActiveTabAsync();
             }
         };
     }
@@ -327,6 +329,8 @@ public sealed partial class MinePage : Page
         }
 
         int account = _accountGeneration;
+        var snapshot = CoreSvc.Session.CaptureAccount();
+        int generation = ++_profileGeneration;
         _overviewLoading = true;
         OverviewLoggedOut.Visibility = Visibility.Collapsed;
         OverviewScroll.Visibility = Visibility.Visible;
@@ -338,8 +342,14 @@ public sealed partial class MinePage : Page
         try
         {
             var (ok, err, user) = await CoreSvc.Api.GetUserStateAsync();
-            if (account != _accountGeneration) return;
-            if (!ok || user is not { IsLogin: true })
+            if (account != _accountGeneration || !snapshot.IsCurrent) return;
+            if (!ok)
+            {
+                OverviewErrorText.Text = err ?? "个人主页加载失败，下拉重试";
+                OverviewErrorText.Visibility = Visibility.Visible;
+                return;
+            }
+            if (user is not { IsLogin: true })
             {
                 ShowLoggedOutOverview();
                 return;
@@ -361,26 +371,11 @@ public sealed partial class MinePage : Page
             WinUiImageCache.SetDecodeWidth(ProfileAvatar, 180);
             WinUiImageCache.SetUrl(ProfileAvatar, user.Face);
 
-            var infoTask = CoreSvc.Api.GetSpaceInfoAsync(user.Mid);
+            // 投稿无需等待签名、关注数、粉丝数等辅助资料。
             var videoTask = CoreSvc.Api.GetSpaceVideosAsync(user.Mid, 1, 30);
-            var (infoOk, _, info) = await infoTask;
+            _ = LoadProfileStatsAsync(user.Mid, generation);
             var (videoOk, videoErr, videos) = await videoTask;
-            if (account != _accountGeneration) return;
-
-            if (infoOk && info != null)
-            {
-                ProfileSignText.Text = string.IsNullOrWhiteSpace(info.Sign) ? "还没有填写个性签名" : info.Sign;
-                FollowingCountText.Text = info.RelationStatsKnown ? VideoItem.FormatCount(info.Following) : "—";
-                FollowersCountText.Text = info.RelationStatsKnown ? VideoItem.FormatCount(info.Follower) : "—";
-                VideoCountText.Text = info.VideoCountKnown ? VideoItem.FormatCount(info.VideoCount) : "—";
-            }
-            else
-            {
-                ProfileSignText.Text = "个人资料暂时无法加载";
-                FollowingCountText.Text = "—";
-                FollowersCountText.Text = "—";
-                VideoCountText.Text = "—";
-            }
+            if (account != _accountGeneration || !snapshot.IsCurrent) return;
 
             _myVideos.Clear();
             if (videoOk && videos != null)
@@ -414,8 +409,35 @@ public sealed partial class MinePage : Page
         }
     }
 
+    private int _profileGeneration;
+
+    private async Task LoadProfileStatsAsync(long mid, int generation)
+    {
+        var snapshot = CoreSvc.Session.CaptureAccount();
+        var (infoOk, _, info) = await CoreSvc.Api.GetSpaceInfoAsync(mid);
+        if (generation != _profileGeneration || !snapshot.IsCurrent || mid != _myMid) return;
+        if (infoOk && info != null)
+        {
+            ProfileSignText.Text = string.IsNullOrWhiteSpace(info.Sign) ? "还没有填写个性签名" : info.Sign;
+            FollowingCountText.Text = info.RelationStatsKnown ? VideoItem.FormatCount(info.Following) : "—";
+            FollowersCountText.Text = info.RelationStatsKnown ? VideoItem.FormatCount(info.Follower) : "—";
+            VideoCountText.Text = info.VideoCountKnown ? VideoItem.FormatCount(info.VideoCount) : "—";
+        }
+        else
+        {
+            ProfileSignText.Text = "个人资料暂时无法加载";
+            FollowingCountText.Text = "—";
+            FollowersCountText.Text = "—";
+            VideoCountText.Text = "—";
+        }
+    }
+
     private void ShowLoggedOutOverview()
     {
+        ++_profileGeneration;
+        ProfileName.Text = ProfileUidText.Text = ProfileSignText.Text = "";
+        ProfileLevelBadge.Visibility = Visibility.Collapsed;
+        FollowingCountText.Text = FollowersCountText.Text = VideoCountText.Text = "—";
         _myMid = 0;
         _myName = "";
         _myVideos.Clear();

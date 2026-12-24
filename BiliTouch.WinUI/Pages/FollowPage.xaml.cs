@@ -42,7 +42,9 @@ public sealed partial class FollowPage : Page
     private bool _initialized;
     private bool _syncingTabs;
     private bool _suppressUpSelection;
-    private bool _allowFeedSortOnce;
+    // 手动切换仅影响本轮浏览。下次刷新始终先显示未读。
+    private FollowSortMode _sortMode = FollowSortMode.UnreadFirst;
+    private readonly Dictionary<long, bool> _reportedUnread = new();
 
     private WinUiModuleGestures? _gestures;
     private WinUiHorizontalSwipe? _swipe;
@@ -62,14 +64,14 @@ public sealed partial class FollowPage : Page
         AllDynamicRepeater.ItemsSource = _allDynamics;
         VideoDynamicRepeater.ItemsSource = _videoDynamics;
         FollowVideoWall.LoadMoreRequested += () => _ = LoadVideoFeedAsync(reset: false);
-        FollowVideoWall.RetryRequested += () => _ = LoadVideoFeedAsync(reset: true);
+        FollowVideoWall.RetryRequested += () => { _firstFeed = null; _ = LoadVideoFeedAsync(reset: true); };
         _cardWallMode = CoreSvc.Settings.FollowCardWall;
 
         CoreSvc.Session.AccountChanged += (_, _) => CoreHost.PostToUi(() =>
         {
-            ++_allFeedGen;
-            ++_videoFeedGen;
-            _allLoading = _videoLoading = false;
+            InvalidateFeeds();
+            InvalidateFollowList();
+            FollowCountText.Text = "";
             _selectedMid = 0;
             _upLatestDynKey.Clear();
             _upLatestTs.Clear();
@@ -83,7 +85,7 @@ public sealed partial class FollowPage : Page
             FollowingLiveCard.Visibility = Visibility.Collapsed;
             if (_initialized) _ = ReloadAllAsync();
         });
-        UserStateBus.Instance.SubscribeFollow(this, static (p, ev) => { if (p._initialized) _ = p.ReloadAllAsync(); });
+        UserStateBus.Instance.SubscribeFollow(this, static (p, ev) => { p.InvalidateFollowList(); if (p._initialized) _ = p.ReloadAllAsync(); });
         UserStateBus.Instance.SubscribeDynamicPublished(this, static (p, item) =>
         {
             if (p._initialized && p._selectedMid == 0)
@@ -170,14 +172,49 @@ public sealed partial class FollowPage : Page
         NotLoggedInPanel.Visibility = Visibility.Collapsed;
         MainContentGrid.Visibility = Visibility.Visible;
 
+        // 正文优先进入限速队列。刷新手势只等当前标签，不等关注分页、红点或直播。
+        InvalidateFeeds();
+        if (_selectedMid == 0) _upLatestDynKey.Clear();
+        if (!_sidebarLoading)
+        {
+            _readThisRefresh.Clear();
+            _readAllThisRefresh = false;
+            _reportedUnread.Clear();
+        }
+        var restoreUnread = _sortMode != FollowSortMode.UnreadFirst;
+        _sortMode = FollowSortMode.UnreadFirst;
+        var feed = _activeTab == 0 ? LoadAllFeedAsync(reset: true) : LoadVideoFeedAsync(reset: true);
         _ = LoadFollowingLiveAsync(Current);
-        await LoadFollowUsersAsync(Current);
-        if (!Current()) return;
-        _allowFeedSortOnce = _selectedMid == 0;
-        _allLoaded = false;
-        _videoLoaded = false;
-        if (_activeTab == 0) await LoadAllFeedAsync(reset: true);
-        else await LoadVideoFeedAsync(reset: true);
+        if (restoreUnread) ApplyUpSortAndFilter();
+        else UpdateSortChipsUi();
+        if (!_sidebarLoading) _ = LoadFollowUsersAsync();
+        await feed;
+    }
+
+    private void InvalidateFeeds()
+    {
+        ++_allFeedGen;
+        ++_videoFeedGen;
+        _firstFeed = null;
+        _allLoaded = _videoLoaded = _allLoading = _videoLoading = false;
+        AllLoadingRing.IsActive = VideoLoadingRing.IsActive = false;
+        FollowVideoWall.SetLoadingMore(false);
+    }
+
+    private int _sidebarGeneration;
+    private bool _sidebarLoading;
+    private long _followListExpires;
+    private readonly HashSet<long> _readThisRefresh = new();
+    private bool _readAllThisRefresh;
+
+    private void InvalidateFollowList()
+    {
+        ++_sidebarGeneration;
+        _sidebarLoading = false;
+        _followListExpires = 0;
+        _reportedUnread.Clear();
+        _readThisRefresh.Clear();
+        _readAllThisRefresh = false;
     }
 
     private readonly Dictionary<long, string> _upLatestDynKey = new();
@@ -199,40 +236,82 @@ public sealed partial class FollowPage : Page
         }
     }
 
-    private async Task LoadFollowUsersAsync(Func<bool> current)
+    private async Task LoadFollowUsersAsync()
     {
-        var users = new List<FollowUser> { new() { Mid = 0, Name = "全部关注", Face = "" } };
-
-        if (long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) && myMid > 0)
+        if (!long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) || myMid <= 0) return;
+        var account = CoreSvc.Session.CaptureAccount();
+        var generation = ++_sidebarGeneration;
+        bool Current() => generation == _sidebarGeneration && account.IsCurrent;
+        _sidebarLoading = true;
+        try
         {
-            // 分页拉取全部关注 UP（突破原先只拉第 1 页 50 位的限制，上限 20 页 = 1000 位）
-            var seenMids = new HashSet<long>();
-            for (var page = 1; page <= 20; page++)
+            // 短时间内刷新只更新红点，关注变更和切号都会立即失效。
+            if (Environment.TickCount64 >= _followListExpires)
             {
-                var (ok, _, list) = await CoreSvc.Api.GetFollowingsAsync(myMid, page, 50);
-                if (!current()) return;
-                if (!ok || list == null || list.Count == 0) break;
-                var added = 0;
-                foreach (var u in list)
+                var users = new List<FollowUser> { new() { Mid = 0, Name = "全部关注" } };
+                var seenMids = new HashSet<long>();
+                var cold = _allUps.Count == 0;
+                bool complete = true;
+                for (var page = 1; page <= 20; page++)
                 {
-                    if (u.Mid > 0 && seenMids.Add(u.Mid))
-                    {
-                        users.Add(u);
-                        added++;
-                    }
+                    var (ok, _, list) = await CoreSvc.Api.GetFollowingsAsync(myMid, page, 50);
+                    if (!Current()) return;
+                    if (!ok || list == null) { complete = false; break; }
+                    var before = users.Count;
+                    foreach (var u in list)
+                        if (u.Mid > 0 && seenMids.Add(u.Mid)) users.Add(u);
+                    if (list.Count < 50 || users.Count == before) break;
+                    if (cold && page == 1) ShowFollowList(users, partial: true);
                 }
-                if (list.Count < 50 || added == 0) break;
+                if (complete || (cold && users.Count > 1)) ShowFollowList(users, !complete);
+                if (complete) _followListExpires = Environment.TickCount64 + 180_000;
             }
 
-            var unread = await CoreSvc.Api.GetDynamicUnreadAuthorsAsync();
-            if (!current()) return;
-            foreach (var u in users)
-                if (u.Mid > 0 && unread.Contains(u.Mid)) u.NewCount = 1;
+            if (_allUps.Count <= 1 || _readAllThisRefresh) return;
+            var unread = await CoreSvc.Api.GetDynamicUnreadStateAsync();
+            if (!Current() || !unread.ok || _readAllThisRefresh) return;
+            foreach (var entry in unread.authors) _reportedUnread[entry.Key] = entry.Value;
+            var changed = false;
+            foreach (var u in _allUps)
+                changed |= UpdateUnread(u);
+            if (changed) ApplyUpSortAndFilter();
         }
+        catch (Exception ex) { CoreHost.ReportError(ex); }
+        finally
+        {
+            if (generation == _sidebarGeneration) _sidebarLoading = false;
+        }
+    }
 
+    // 门户和正文可能以任意顺序返回。用户本轮已读操作优先，缺少门户数据才用本地基准。
+    private bool UpdateUnread(FollowUser u)
+    {
+        if (u.Mid == 0) return false;
+        bool unread;
+        if (_readAllThisRefresh || _readThisRefresh.Contains(u.Mid)) unread = false;
+        else if (!_reportedUnread.TryGetValue(u.Mid, out unread))
+        {
+            if (!_upLatestDynKey.TryGetValue(u.Mid, out var key) ||
+                !DynamicSeenStore.TryGet(u.Mid, out var seen)) return false;
+            unread = seen != key;
+        }
+        if ((u.NewCount > 0) == unread) return false;
+        u.NewCount = unread ? 1 : 0;
+        return true;
+    }
+
+    private void ShowFollowList(List<FollowUser> users, bool partial)
+    {
+        var previous = _allUps.ToDictionary(u => u.Mid, u => u.NewCount);
+        foreach (var u in users)
+        {
+            if (previous.TryGetValue(u.Mid, out var count)) u.NewCount = count;
+            UpdateUnread(u);
+        }
+        _upFollowOrder.Clear();
         _allUps.Clear();
         _allUps.AddRange(users);
-        FollowCountText.Text = $"· 关注 {Math.Max(0, _allUps.Count - 1)} 位 UP";
+        FollowCountText.Text = partial ? $"· 已加载 {users.Count - 1} 位 UP" : $"· 关注 {users.Count - 1} 位 UP";
         ApplyUpSortAndFilter();
     }
 
@@ -244,7 +323,7 @@ public sealed partial class FollowPage : Page
     private void ApplyUpSortAndFilter()
     {
         var kw = UpSearchBox.Text.Trim();
-        var mode = CoreSvc.Settings.FollowSortMode;
+        var mode = _sortMode;
         for (var i = 1; i < _allUps.Count; i++)
         {
             if (!_upFollowOrder.ContainsKey(_allUps[i].Mid))
@@ -258,9 +337,12 @@ public sealed partial class FollowPage : Page
         _suppressUpSelection = true;
         try
         {
-            _visibleUps.Clear();
-            if (_allUps.Count > 0) _visibleUps.Add(_allUps[0]);
-            foreach (var u in ordered) _visibleUps.Add(u);
+            if (_allUps.Count > 0) ordered.Insert(0, _allUps[0]);
+            if (!_visibleUps.SequenceEqual(ordered))
+            {
+                _visibleUps.Clear();
+                foreach (var u in ordered) _visibleUps.Add(u);
+            }
 
             var selected = _visibleUps.FirstOrDefault(u => u.Mid == _selectedMid) ?? _visibleUps.FirstOrDefault();
             if (selected != null && !ReferenceEquals(UpListView.SelectedItem, selected))
@@ -389,27 +471,59 @@ public sealed partial class FollowPage : Page
     private void SelectUp(FollowUser u)
     {
         // 点击未读 UP 原地消除红点并持久化至 DynamicSeenStore，刷新后不再复燃
-        _allowFeedSortOnce = false;
+        if (u.Mid > 0) _readThisRefresh.Add(u.Mid);
         _selectedMid = u.Mid;
-        if (u.NewCount > 0) u.NewCount = 0;
+        var cleared = UpdateUnread(u);
         if (u.Mid > 0 && _upLatestDynKey.TryGetValue(u.Mid, out var latestKey) && !string.IsNullOrEmpty(latestKey))
         {
             DynamicSeenStore.Set(u.Mid, latestKey);
             DynamicSeenStore.Flush();
         }
-        RebuildTabletStrip();
-        _allLoaded = false;
-        _videoLoaded = false;
+        if (cleared && _sortMode == FollowSortMode.UnreadFirst) ApplyUpSortAndFilter();
+        else RebuildTabletStrip();
+        InvalidateFeeds();
         if (_activeTab == 0) _ = LoadAllFeedAsync(reset: true);
         else _ = LoadVideoFeedAsync(reset: true);
+    }
+
+    // 全部关注的两个标签来自同一个 feed/all。只共享本轮首页，单 UP 投稿和翻页各走自己的游标。
+    private Task<(bool ok, string? err, List<DynamicItem>? items, string? nextOffset, bool hasMore)>? _firstFeed;
+
+    private async Task<(bool ok, string? err, List<DynamicItem>? items, string? nextOffset, bool hasMore)>
+        FirstFeedAsync()
+    {
+        var pending = _firstFeed ??= CoreSvc.Api.GetDynamicFeedFullAsync();
+        var result = await pending;
+        if (!result.ok && _firstFeed == pending) _firstFeed = null;
+        return result;
+    }
+
+    private async Task<(bool ok, string? err, List<VideoItem>? items, string? nextOffset, bool hasMore)>
+        LoadFollowVideosAsync(bool reset, int generation, Func<bool> current)
+    {
+        var offset = _videoOffset;
+        // 图文密集时第一屏可能没有任何视频，不能把空白页误报为没有视频。
+        for (var attempt = 0; ; attempt++)
+        {
+            var page = reset && attempt == 0
+                ? await FirstFeedAsync()
+                : await CoreSvc.Api.GetDynamicFeedFullAsync(offset);
+            var videos = page.items?.Where(d => d.Video != null).Select(d => d.Video!).ToList();
+            if (!page.ok || videos is not { Count: 0 } || !page.hasMore ||
+                string.IsNullOrEmpty(page.nextOffset) || page.nextOffset == offset ||
+                attempt >= 2 || generation != _videoFeedGen || !current())
+                return (page.ok, page.err, videos, page.nextOffset, page.hasMore);
+            offset = page.nextOffset;
+        }
     }
 
     private async Task LoadAllFeedAsync(bool reset)
     {
         if (!CoreSvc.Session.HasLogin) return;
-        if (!reset && (_allLoading || !_allHasMore)) return;
+        if (!reset && (!_allLoaded || _allLoading || !_allHasMore)) return;
 
         var myGen = ++_allFeedGen;
+        var account = CoreSvc.Session.CaptureAccount();
         var targetMid = _selectedMid;
         _allLoading = true;
         if (reset)
@@ -423,10 +537,10 @@ public sealed partial class FollowPage : Page
 
         try
         {
-            var (ok, err, list, next, hasMore) = await CoreSvc.Api.GetDynamicFeedFullAsync(
-                string.IsNullOrEmpty(_allOffset) ? null : _allOffset,
-                targetMid);
-            if (myGen != _allFeedGen) return;
+            var (ok, err, list, next, hasMore) = reset && targetMid == 0
+                ? await FirstFeedAsync()
+                : await CoreSvc.Api.GetDynamicFeedFullAsync(string.IsNullOrEmpty(_allOffset) ? null : _allOffset, targetMid);
+            if (myGen != _allFeedGen || !account.IsCurrent) return;
 
             _allOffset = next ?? "";
             _allHasMore = hasMore && !string.IsNullOrEmpty(_allOffset);
@@ -442,6 +556,7 @@ public sealed partial class FollowPage : Page
             }
             var tsChanged = false;
             var baselineAdded = false;
+            var unreadChanged = false;
             foreach (var d in list)
             {
                 _allDynamics.Add(d);
@@ -453,18 +568,15 @@ public sealed partial class FollowPage : Page
                         _upLatestDynKey[d.AuthorMid] = key;
                         if (targetMid == 0)
                         {
-                            if (!DynamicSeenStore.TryGet(d.AuthorMid, out var seen))
+                            if (!DynamicSeenStore.TryGet(d.AuthorMid, out _) ||
+                                _readAllThisRefresh || _readThisRefresh.Contains(d.AuthorMid))
                             {
                                 // 首次建立本地基准，避免首次启动满屏红点
                                 DynamicSeenStore.Set(d.AuthorMid, key);
                                 baselineAdded = true;
                             }
-                            else
-                            {
-                                var up = _allUps.FirstOrDefault(x => x.Mid == d.AuthorMid);
-                                if (up != null)
-                                    up.NewCount = string.Equals(seen, key, StringComparison.Ordinal) ? 0 : Math.Max(1, up.NewCount);
-                            }
+                            var up = _allUps.FirstOrDefault(x => x.Mid == d.AuthorMid);
+                            if (up != null) unreadChanged |= UpdateUnread(up);
                         }
                         else if (targetMid == d.AuthorMid)
                         {
@@ -480,12 +592,8 @@ public sealed partial class FollowPage : Page
                 }
             }
             if (baselineAdded) DynamicSeenStore.Flush();
-            if (reset && targetMid == 0 && _allowFeedSortOnce)
-            {
-                _allowFeedSortOnce = false;
-                if (tsChanged && CoreSvc.Settings.FollowSortMode != FollowSortMode.FollowOrder)
-                    ApplyUpSortAndFilter();
-            }
+            if (unreadChanged || (reset && targetMid == 0 && tsChanged && _sortMode != FollowSortMode.FollowOrder))
+                ApplyUpSortAndFilter();
         }
         finally
         {
@@ -500,9 +608,10 @@ public sealed partial class FollowPage : Page
     private async Task LoadVideoFeedAsync(bool reset)
     {
         if (!CoreSvc.Session.HasLogin) return;
-        if (!reset && (_videoLoading || !_videoHasMore)) return;
+        if (!reset && (!_videoLoaded || _videoLoading || !_videoHasMore)) return;
 
         var myGen = ++_videoFeedGen;
+        var account = CoreSvc.Session.CaptureAccount();
         var targetMid = _selectedMid;
         _videoLoading = true;
         if (reset)
@@ -524,8 +633,8 @@ public sealed partial class FollowPage : Page
         {
             var (ok, err, vids, next, hasMore) = targetMid > 0
                 ? await LoadSingleUpVideosAsync(targetMid, _videoOffset)
-                : await CoreSvc.Api.GetDynamicFeedAsync(_videoOffset);
-            if (myGen != _videoFeedGen) return;
+                : await LoadFollowVideosAsync(reset, myGen, () => account.IsCurrent);
+            if (myGen != _videoFeedGen || !account.IsCurrent) return;
 
             _videoOffset = next ?? "";
             _videoHasMore = hasMore && !string.IsNullOrEmpty(_videoOffset);
@@ -564,12 +673,8 @@ public sealed partial class FollowPage : Page
                     Video = v
                 });
             }
-            if (reset && targetMid == 0 && _allowFeedSortOnce)
-            {
-                _allowFeedSortOnce = false;
-                if (tsChanged && CoreSvc.Settings.FollowSortMode != FollowSortMode.FollowOrder)
-                    ApplyUpSortAndFilter();
-            }
+            if (reset && targetMid == 0 && tsChanged && _sortMode != FollowSortMode.FollowOrder)
+                ApplyUpSortAndFilter();
         }
         finally
         {
@@ -609,8 +714,8 @@ public sealed partial class FollowPage : Page
         UpdateToolbarStyles();
         PositionTabIndicator(_activeTab);
 
-        if (_activeTab == 0 && !_allLoaded) _ = LoadAllFeedAsync(reset: true);
-        if (_activeTab == 1 && !_videoLoaded) _ = LoadVideoFeedAsync(reset: true);
+        if (_activeTab == 0 && !_allLoaded && !_allLoading) _ = LoadAllFeedAsync(reset: true);
+        if (_activeTab == 1 && !_videoLoaded && !_videoLoading) _ = LoadVideoFeedAsync(reset: true);
     }
 
     private void OnModeTabChecked(object sender, RoutedEventArgs e)
@@ -654,7 +759,7 @@ public sealed partial class FollowPage : Page
 
     private void UpdateSortChipsUi()
     {
-        var mode = CoreSvc.Settings.FollowSortMode;
+        var mode = _sortMode;
         var onBg = Application.Current.Resources["BiliAccentSoftFillBrush"] as Brush;
         var onFg = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
         var offBg = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -703,14 +808,15 @@ public sealed partial class FollowPage : Page
         CoreSvc.Settings.FollowCardWall = _cardWallMode;
         CoreSvc.Settings.Save();
         UpdateToolbarStyles();
-        if (!_videoLoaded) _ = LoadVideoFeedAsync(reset: true);
+        if (!_videoLoaded && !_videoLoading) _ = LoadVideoFeedAsync(reset: true);
     }
 
-    private void OnSortRecentClick(object sender, RoutedEventArgs e) { CoreSvc.Settings.SetFollowSortMode(FollowSortMode.RecentUpdate); ApplyUpSortAndFilter(); }
-    private void OnSortUnreadClick(object sender, RoutedEventArgs e) { CoreSvc.Settings.SetFollowSortMode(FollowSortMode.UnreadFirst); ApplyUpSortAndFilter(); }
-    private void OnSortOrderClick(object sender, RoutedEventArgs e) { CoreSvc.Settings.SetFollowSortMode(FollowSortMode.FollowOrder); ApplyUpSortAndFilter(); }
+    private void OnSortRecentClick(object sender, RoutedEventArgs e) { _sortMode = FollowSortMode.RecentUpdate; ApplyUpSortAndFilter(); }
+    private void OnSortUnreadClick(object sender, RoutedEventArgs e) { _sortMode = FollowSortMode.UnreadFirst; ApplyUpSortAndFilter(); }
+    private void OnSortOrderClick(object sender, RoutedEventArgs e) { _sortMode = FollowSortMode.FollowOrder; ApplyUpSortAndFilter(); }
     private void OnMarkAllReadClick(object sender, RoutedEventArgs e)
     {
+        _readAllThisRefresh = true;
         foreach (var u in _allUps)
         {
             u.NewCount = 0;

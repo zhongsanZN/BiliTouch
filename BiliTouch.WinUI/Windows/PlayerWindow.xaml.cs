@@ -34,6 +34,26 @@ public sealed partial class PlayerWindow : Window
         AppWindow.IsShownInSwitchers = false;
     }
 
+    // 回退起步时只撤下画面和任务栏入口。系统隐藏 HWND 可能同步等待一帧，
+    // 放到合成动画落地后执行。重新激活过的窗口不能被上次收起回调隐藏。
+    internal Action? BeginParkTransition()
+    {
+        MainWindow.MarkMotion("hide");
+        if (!WindowChromeHelper.SetCloaked(this, true))
+        {
+            HidePlayer();
+            return null;
+        }
+        AppWindow.IsShownInSwitchers = false;
+        int session = _windowSessionGen;
+        return () =>
+        {
+            if (session != _windowSessionGen || _allowRealClose || !Player.IsIslandParked) return;
+            MainWindow.MarkMotion("park");
+            AppWindow.Hide();
+        };
+    }
+
     public void ForceCloseImmediately()
     {
         _allowRealClose = true;
@@ -241,7 +261,10 @@ public sealed partial class PlayerWindow : Window
                 op.Restore();
             var pos = mainWindow.AppWindow.Position;
             var sz = mainWindow.AppWindow.Size;
-            if (sz.Width >= 840 && sz.Height >= 600)
+            var current = AppWindow.Position;
+            var size = AppWindow.Size;
+            if (sz.Width >= 840 && sz.Height >= 600 &&
+                (pos.X != current.X || pos.Y != current.Y || sz.Width != size.Width || sz.Height != size.Height))
                 AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(pos.X, pos.Y, sz.Width, sz.Height));
         }
     }
@@ -281,14 +304,20 @@ public sealed partial class PlayerWindow : Window
         _preRenderCommitted = false;
         _onPreRenderCommitted = onCommitted;
 
-        WindowChromeHelper.SetCloaked(this, true);
-        WindowChromeHelper.ShowNoActivate(this);
+        var cloaked = WindowChromeHelper.SetCloaked(this, true);
+        MainWindow.MarkMotion("show");
+        // 仅在 DWM 确认隐身时合并显示与预置层级，普通启动和不支持隐身的桌面仍走原路径。
+        bool staged = cloaked && Player.IsIslandParked && WindowChromeHelper.TryShowCloakedAtTop(this);
+        if (!staged) WindowChromeHelper.ShowNoActivate(this);
+        MainWindow.MarkMotion("sync");
         SyncGeometryToMainWindow(mainWindow);
-        WindowChromeHelper.PlaceBehindWindow(this, mainWindow);
+        if (!staged) WindowChromeHelper.PlaceBehindWindow(this, mainWindow);
         _isReusableHidden = false;
         RootHost.UpdateLayout();
+        MainWindow.MarkMotion("layout");
         Player.RefreshLayoutAfterPreRenderGeometry();
 
+        MainWindow.MarkMotion("prepared");
         var ticks = 0;
         var done = false;
 
@@ -343,11 +372,16 @@ public sealed partial class PlayerWindow : Window
     public void RevealAtomicallyAfterPreRender(bool animateSide = true)
     {
         _isReusableHidden = false;
+        MainWindow.MarkMotion("switchers");
         AppWindow.IsShownInSwitchers = true;
+        MainWindow.MarkMotion("raise");
         WindowChromeHelper.PlaceAtTopNoActivate(this);
+        MainWindow.MarkMotion("uncloak");
         WindowChromeHelper.SetCloaked(this, false);
         if (animateSide) Player.PlaySeamlessRevealSideGlide();
+        MainWindow.MarkMotion("front");
         WindowChromeHelper.BringToFrontAtomic(this);
+        MainWindow.MarkMotion("activate");
         Activate();
         Player.Focus(FocusState.Programmatic);
     }
@@ -390,8 +424,10 @@ public sealed partial class PlayerWindow : Window
             if (CoreSvc.Settings.PlayerDefaultMaximized && op.State != OverlappedPresenterState.Maximized)
                 op.Maximize();
         }
+        MainWindow.MarkMotion("switchers");
         AppWindow.IsShownInSwitchers = true;
         AppWindow.Show();
+        MainWindow.MarkMotion("activate");
         Activate();
         Player.Focus(FocusState.Programmatic);
     }
@@ -422,10 +458,10 @@ public sealed partial class PlayerWindow : Window
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, Controls.PlayerView.InitialStream? initial = null)
     {
         Title = string.IsNullOrWhiteSpace(title) ? $"BiliTouch · {bvid}" : $"{title} - BiliTouch";
-        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice);
+        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice, initial);
     }
 
     public Task PlayLocalFileAsync(string path, string? title = null)

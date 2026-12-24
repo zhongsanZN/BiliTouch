@@ -652,11 +652,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         ToolTipService.SetToolTip(BtnEnhancement, _engine?.EnhancementSummary ?? (active ? "视频画质增强：已开启" : "视频画质增强：已关闭"));
     }
 
+    private bool _skinRefreshQueued;
+
     private void RefreshSkinSurfaces()
     {
-        if (_disposed) return;
-        DispatcherQueue.TryEnqueue(() =>
+        if (_disposed || _skinRefreshQueued) return;
+        _skinRefreshQueued = DispatcherQueue.TryEnqueue(() =>
         {
+            _skinRefreshQueued = false;
             if (_disposed) return;
             TopBarSkinSurface.UpdateVisibilityAndInvalidate();
             SidePanelSkinSurface.UpdateVisibilityAndInvalidate();
@@ -704,7 +707,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     /// </summary>
     public void ApplyPreloadedDetailWhileCloaked(VideoDetail detail)
     {
-        if (_disposed || detail == null) return;
+        if (_disposed || detail == null || (ReferenceEquals(_detail, detail) && _preboundDetailBvid == detail.Bvid)) return;
         BeginMediaChange();
         ResetCommentsForVideo();
         _detail = detail;
@@ -715,13 +718,51 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _preboundDetailBvid = detail.Bvid ?? "";
     }
 
+    // 仅供本次点击使用。取流与入场并行，真正打开媒体仍等窗口交接完成。
+    public sealed class InitialStream
+    {
+        private readonly record struct Selection(string Video, long Cid, long Episode, int Quality,
+            AudioQuality Audio, VideoCodecPreference Codec, string? Account);
+
+        private static Selection Select(string video, long cid, long episode, int quality) =>
+            new(video, cid, episode, quality, CoreSvc.Settings.PreferredAudioQuality,
+                CoreSvc.Settings.PreferredVideoCodec, CoreSvc.Session.HasLogin ? CoreSvc.Session.Current.DedeUserID : null);
+
+        private Selection _selection;
+        internal Task<(bool ok, string? err, string? url, List<string> backups, long durationMs,
+            List<(int qn, string label)> qualities, int actualQn, string? audioUrl, DashStreams? remux,
+            List<AudioTrack> audioTracks, AudioQuality actualAudio, VideoCodecPreference? actualCodec)>? Pending { get; private set; }
+
+        internal bool Matches(string video, long cid, long episode, int quality) =>
+            Pending != null && _selection == Select(video, cid, episode, quality);
+
+        internal async Task PrepareAsync(Task<(bool ok, string? err, VideoDetail? data)> detail,
+            string video, long cid, long episode, Func<bool> current)
+        {
+            try
+            {
+                var result = await detail;
+                if (!result.ok || result.data is not { } d || !current()) return;
+                if (cid <= 0) cid = d.Cid;
+                if (episode <= 0 && d.RedirectEpId > 0) episode = d.RedirectEpId;
+                if (cid <= 0 && episode <= 0) return;
+                var s = _selection = Select(video, cid, episode, CoreSvc.Settings.PreferredQualityQn);
+                Pending = episode > 0
+                    ? CoreSvc.Api.GetPgcPlayUrlAsync(episode, cid, s.Quality, s.Audio, s.Codec)
+                    : CoreSvc.Api.GetPlayUrlAsync(video, cid, s.Quality, s.Audio, s.Codec);
+                await Pending;
+            }
+            catch { Pending = null; } // 应用原有错误处理，取消的转场不泄漏未观察的异常。
+        }
+    }
+
     public async Task PlayBvidAsync(
         string bvid,
         string? title = null,
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null)
     {
         if (_disposed) return;
         BeginMediaChange();
@@ -866,7 +907,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
             var partCid = _activeCid;
             var ticket = _resumeTicket;
-            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen, initial: initial);
             if (_disposed || sessionGen != _playbackSessionGen) return;
 
             if (partCid == _activeCid)
@@ -1036,7 +1077,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _activeStreamReferer = "";
     }
 
-    private async Task<bool> OpenStreamAsync(string bvid, long cid, int preferredQn, double startSec, int? expectedSessionGen = null, bool switching = false)
+    private async Task<bool> OpenStreamAsync(string bvid, long cid, int preferredQn, double startSec, int? expectedSessionGen = null, bool switching = false, InitialStream? initial = null)
     {
         var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         if (_disposed || _engine == null || sessionGen != _playbackSessionGen) return false;
@@ -1051,7 +1092,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var codec = CoreSvc.Settings.PreferredVideoCodec;
         var audio = CoreSvc.Settings.PreferredAudioQuality;
         var isPgc = _activeEpId > 0;
-        var play = isPgc
+        var play = initial?.Matches(bvid, cid, _activeEpId, preferredQn) == true
+            ? await initial.Pending!
+            : isPgc
             ? await CoreSvc.Api.GetPgcPlayUrlAsync(_activeEpId, cid, preferredQn, audio, codec)
             : await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, audio, codec);
 
@@ -1720,15 +1763,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnUiTick(object? sender, object e)
     {
-        if (_listenMode)
+        if (_listenMode && !_islandParked)
         {
             var elapsed = DateTime.Now - _listenStartedAt;
-            ListenBtnLabel.Text = $"正在聆听 {(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+            if (_listenLabelSecond != (long)elapsed.TotalSeconds)
+            {
+                _listenLabelSecond = (long)elapsed.TotalSeconds;
+                ListenBtnLabel.Text = $"正在聆听 {(int)elapsed.TotalMinutes}:{elapsed.Seconds:D2}";
+            }
             AnimateListenWave();
         }
 
         if (_engine == null || !_engine.IsInitialized) return;
-        if (StatsBadge.Visibility == Visibility.Visible)
+        if (!_islandParked && StatsBadge.Visibility == Visibility.Visible)
         {
             RefreshStatsBadgeText();
         }
@@ -1801,10 +1848,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private long _listenLabelSecond = -1;
+    private Border[]? _waveBars;
     private void AnimateListenWave()
     {
         _wavePhase = (_wavePhase + 1) % 12;
-        Border[] bars = [Wave1, Wave2, Wave3, Wave4, Wave5, Wave6, Wave7];
+        var bars = _waveBars ??= [Wave1, Wave2, Wave3, Wave4, Wave5, Wave6, Wave7];
         for (var i = 0; i < bars.Length; i++)
         {
             var v = Math.Sin((_wavePhase + i * 1.1) * 0.55);
@@ -1903,10 +1952,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
         engine.Danmaku.LoadTimeline(Enumerable.Range(0, 210)
             .Select(i => new RawDanmaku(clock + .1 + i / 24.0, $"弹幕测试 · {i} · 进度同步", 1)));
         await Task.Delay(1800);
-        var frames = new List<(long Start, long End, long Video, double Media, double Draw, int Active, bool NewVideo, int Hz)>(1600);
-        engine.FrameSample = (start,end,video,media,draw,active,fresh,hz) =>
+        var frames = new List<MpvSwapChainEngine.FrameTiming>(1600);
+        engine.FrameSample = sample =>
         {
-            lock (frames) frames.Add((start,end,video,media,draw,active,fresh,hz));
+            lock (frames) frames.Add(sample);
         };
         try { await Task.Delay(6000); }
         finally { engine.FrameSample = null; }
@@ -1915,8 +1964,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (frames.Count < 16 || !frames.Any(f => f.Active > 0)) throw new InvalidOperationException("No danmaku frames");
             double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
             File.WriteAllLines(System.IO.Path.Combine(folder, "frames.csv"),
-                frames.Select(f => FormattableString.Invariant($"{Ms(f.Start-frames[0].Start):F3},{Ms(f.End-frames[0].Start):F3},{Ms(f.Video):F3},{f.Media:F6},{f.Draw:F3},{f.Active},{(f.NewVideo ? 1 : 0)},{f.Hz}"))
-                      .Prepend("start_ms,end_ms,mpv_ms,media_s,draw_ms,active,video,hz"));
+                frames.Select(f => FormattableString.Invariant($"{Ms(f.Start-frames[0].Start):F3},{Ms(f.End-frames[0].Start):F3},{Ms(f.Video):F3},{f.Media:F6},{f.Draw:F3},{f.Active},{(f.NewVideo ? 1 : 0)},{f.Hz},{Ms(f.LockWait):F3},{Ms(f.BeforeGate):F3},{Ms(f.GateWait):F3},{Ms(f.Present):F3}"))
+                      .Prepend("start_ms,end_ms,mpv_ms,media_s,draw_ms,active,video,hz,lock_ms,prepare_ms,gate_ms,present_ms"));
         }
         engine.Pause();
         await Task.Delay(400);
@@ -1937,6 +1986,28 @@ public sealed partial class PlayerView : UserControl, IDisposable
         engine.Danmaku.SetEnabled(true);
         await Task.Delay(1000);
         var on = engine.PresentedFrames;
+        int delivered = 0;
+        void CountUpdate(TimeSpan _) => delivered++;
+        engine.PositionChanged += CountUpdate;
+        try
+        {
+            SetControlBarVisible(true);
+            await Task.Delay(1000);
+            int visible = delivered;
+            SetControlBarVisible(false);
+            await Task.Delay(150);
+            delivered = 0;
+            await Task.Delay(1000);
+            int hidden = delivered;
+            SetControlBarVisible(true);
+            var delta = Math.Abs(SeekSlider.Value - engine.Position.TotalSeconds);
+            File.WriteAllLines(System.IO.Path.Combine(folder, "position.csv"), new[] {
+                "visible_updates,hidden_updates,reveal_error_s",
+                FormattableString.Invariant($"{visible},{hidden},{delta:F3}")
+            });
+            if (hidden > 12 || delta > .25) throw new InvalidOperationException("Hidden progress dispatch or restore failed");
+        }
+        finally { engine.PositionChanged -= CountUpdate; }
         File.WriteAllLines(System.IO.Path.Combine(folder, "states.csv"), new[] {
             "paused_500ms,clear_250ms,off_1s,on_1s,seek_then_play_s",
             FormattableString.Invariant($"{frozen-paused},{cleared-frozen},{off-disabled},{on-off},{position:F3}")
@@ -2499,8 +2570,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SyncMiniTimeAndProgress(double posSec, double maxSec)
     {
-        var label = $"{FormatTime(TimeSpan.FromSeconds(Math.Max(0, posSec)))} / {FormatTime(TimeSpan.FromSeconds(Math.Max(0, maxSec)))}";
-        MiniTimeText.Text = label;
+        SetTimeLabel(MiniTimeText, ref _miniTime, TimeSpan.FromSeconds(Math.Max(0, posSec)), TimeSpan.FromSeconds(Math.Max(0, maxSec)));
         var frac = maxSec > 0.5 ? Math.Clamp(posSec / maxSec, 0.0, 1.0) : 0.0;
         var totalW = WebMiniOverlay.Width > 10 ? WebMiniOverlay.Width : 364.0;
         MiniProgressFill.Width = Math.Round(totalW * frac, 1);
@@ -2755,7 +2825,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             WebMiniOverlay.Visibility = Visibility.Visible;
             _miniControlsVisible = true;
             UpdateMiniControlsVisibility();
-            SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
+            SyncMiniTimeAndProgress(_engine?.Position.TotalSeconds ?? SeekSlider.Value, SeekSlider.Maximum);
             SyncMiniBufferingVisual();
         }
         else
@@ -3377,29 +3447,48 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _engine?.ResizeViewport(sender.ActualWidth, sender.ActualHeight, dpi, dpi);
     }
 
+    private (long, long)? _mainTime, _miniTime;
+
+    private static void SetTimeLabel(TextBlock text, ref (long, long)? previous, TimeSpan position, TimeSpan duration)
+    {
+        var key = (position.Ticks / TimeSpan.TicksPerSecond, duration.Ticks / TimeSpan.TicksPerSecond);
+        if (previous == key) return;
+        previous = key;
+        text.Text = $"{FormatTime(position)} / {FormatTime(duration)}";
+    }
+
     private void OnPositionChanged(TimeSpan pos)
     {
+        if (_disposed) return;
         if (Environment.TickCount64 - _islandProgressTick >= 500)
         {
             _islandProgressTick = Environment.TickCount64;
             Owner?.UpdateProgress(this);
             SampleMusic(_islandProgressTick);
         }
-        if (_disposed || _seekingByDrag || _ptpVideoActive || _touchSession?.Action == PlayerTouchAction.Seek) return;
-        var val = Math.Clamp(pos.TotalSeconds, SeekSlider.Minimum, SeekSlider.Maximum);
-        _updatingSlider = true;
-        SeekSlider.Value = val;
+        if (_islandParked || _seekingByDrag || _ptpVideoActive || _touchSession?.Action == PlayerTouchAction.Seek) return;
+        bool mini = WebMiniOverlay.Visibility == Visibility.Visible;
+#if WINDOWS
+        if (_engine != null) _engine.HiddenTimeline = !_controlBarVisible && !mini;
+#endif
+        if (!_controlBarVisible && !mini) return;
+        var max = SeekSlider.Maximum;
+        var val = Math.Clamp(pos.TotalSeconds, SeekSlider.Minimum, max);
         if (_controlBarVisible)
-            TimeText.Text = $"{FormatTime(pos)} / {FormatTime(TimeSpan.FromSeconds(SeekSlider.Maximum))}";
-        if (WebMiniOverlay.Visibility == Visibility.Visible)
-            SyncMiniTimeAndProgress(val, SeekSlider.Maximum);
-        _updatingSlider = false;
+        {
+            _updatingSlider = true;
+            try { SeekSlider.Value = val; }
+            finally { _updatingSlider = false; }
+            SetTimeLabel(TimeText, ref _mainTime, pos, TimeSpan.FromSeconds(max));
+        }
+        if (mini) SyncMiniTimeAndProgress(val, max);
     }
 
     private void OnDurationChanged(TimeSpan dur)
     {
         _updatingSlider = true;
         SeekSlider.Maximum = Math.Max(1, dur.TotalSeconds);
+        _mainTime = null;
         TimeText.Text = $"{FormatTime(TimeSpan.FromSeconds(SeekSlider.Value))} / {FormatTime(dur)}";
         SyncMiniTimeAndProgress(SeekSlider.Value, SeekSlider.Maximum);
         _updatingSlider = false;
@@ -3697,6 +3786,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_updatingSlider) return;
         CancelResume();
+        _mainTime = null;
         TimeText.Text = $"{FormatTime(TimeSpan.FromSeconds(e.NewValue))} / {FormatTime(TimeSpan.FromSeconds(SeekSlider.Maximum))}";
         // 仅当指针实际按下拖拽（存在 PointerCapture）时延迟至抬手提交；键盘方向键/直接点按无捕获时立刻生效，避免锁死 _seekingByDrag
         if (SeekSlider.PointerCaptures is { Count: > 0 })
@@ -5493,11 +5583,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _commentSort = 3;
         UpdateCommentSortButtons();
-        if (IsCommentDetailOpen && _detailThreadRoot != null)
-        {
-            SortRepliesInPlace(_detailThreadRoot);
-            RebuildDetailRepliesUi(_detailThreadRoot);
-        }
         _ = LoadCommentsAsync(true);
     }
 
@@ -5505,11 +5590,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _commentSort = 2;
         UpdateCommentSortButtons();
-        if (IsCommentDetailOpen && _detailThreadRoot != null)
-        {
-            SortRepliesInPlace(_detailThreadRoot);
-            RebuildDetailRepliesUi(_detailThreadRoot);
-        }
         _ = LoadCommentsAsync(true);
     }
 
@@ -5605,6 +5685,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_listenMode)
         {
             _listenStartedAt = DateTime.Now;
+            _listenLabelSecond = 0;
             ListenBtnLabel.Text = "正在聆听 0:00";
             if (IsPlayingInIsland)
             {
@@ -5654,7 +5735,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SetControlBarVisible(bool visible)
     {
+        if (visible && _controlBarVisible && ControlBar.IsHitTestVisible && ControlBar.Opacity == 1) return;
+        bool reveal = visible && !_controlBarVisible;
         _controlBarVisible = visible;
+        if (reveal && _engine is { IsInitialized: true } engine) OnPositionChanged(engine.Position);
         if (!visible && HistoryAnchor.Visibility == Visibility.Visible) CancelResume();
         ControlBar.Opacity = visible ? 1.0 : 0.0;
         ControlBar.IsHitTestVisible = visible;
@@ -5884,6 +5968,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 var sign = deltaSec >= 0 ? "+" : "";
                 _updatingSlider = true;
                 SeekSlider.Value = targetMs / 1000.0;
+                _mainTime = null;
                 TimeText.Text = $"{FormatTime(TimeSpan.FromMilliseconds(targetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))}";
                 _updatingSlider = false;
                 ShowHud($"{FormatTime(TimeSpan.FromMilliseconds(targetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))} ({sign}{deltaSec:F0}秒) · 松手跳转", deltaSec >= 0 ? "\uEB9D" : "\uEB9E");
@@ -6488,8 +6573,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var curVol = _engine?.Volume ?? CoreSvc.Settings.PlayerVolume;
             var v = Math.Clamp(curVol + notches * CoreSvc.Settings.VolumeWheelStep * (CoreSvc.Settings.ReverseVolumeWheel ? -1 : 1), 0, 100);
             SetUserVolume(v);
-            CoreSvc.Settings.PlayerVolume = v;
-            CoreSvc.Settings.Save();
+            VolumePreference.Remember(v);
             UpdateVolumeIconVisual();
         }
         e.Handled = true;
@@ -6610,6 +6694,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
         _updatingSlider = true;
         SeekSlider.Value = _ptpVideoTargetMs / 1000.0;
+        _mainTime = null;
         TimeText.Text = $"{FormatTime(TimeSpan.FromMilliseconds(_ptpVideoTargetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))}";
         _updatingSlider = false;
         ShowHud($"{FormatTime(TimeSpan.FromMilliseconds(_ptpVideoTargetMs))} / {FormatTime(TimeSpan.FromMilliseconds(durMs))} · 松手跳转", progress <= 0 ? "\uEB9D" : "\uEB9E");
@@ -6767,8 +6852,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case VirtualKey.Up:
                 var upV = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) + 5, 0, 100);
                 SetUserVolume(upV);
-                CoreSvc.Settings.PlayerVolume = upV;
-                CoreSvc.Settings.Save();
+                VolumePreference.Remember(upV);
                 UpdateVolumeIconVisual();
                 e.Handled = true;
                 return true;
@@ -6776,8 +6860,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case VirtualKey.Down:
                 var dnV = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) - 5, 0, 100);
                 SetUserVolume(dnV);
-                CoreSvc.Settings.PlayerVolume = dnV;
-                CoreSvc.Settings.Save();
+                VolumePreference.Remember(dnV);
                 UpdateVolumeIconVisual();
                 e.Handled = true;
                 return true;
@@ -7083,6 +7166,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SeekSlider.Minimum = 0;
         SeekSlider.Maximum = 100;
         SeekSlider.Value = 0;
+        _mainTime = null;
         TimeText.Text = "00:00 / 00:00";
         RateText.Text = "1.0x";
         _updatingSlider = false;

@@ -81,7 +81,7 @@ public sealed partial class SearchPage : Page
                     () => LoadTabAsync(_kindIdx, reset: true));
             }
             UpdateBangumiLayout(BangumiScroll.ActualWidth);
-            if (!string.IsNullOrWhiteSpace(_keyword) && !_loaded[_kindIdx])
+            if (!string.IsNullOrWhiteSpace(_keyword) && !_loaded[_kindIdx] && !_loading[_kindIdx])
                 _ = LoadTabAsync(_kindIdx, reset: true);
         };
     }
@@ -120,7 +120,8 @@ public sealed partial class SearchPage : Page
         SearchKeywordBox.Text = _keyword;
         UpdateSearchBoxControls();
         CloseSearchCard();
-        Array.Clear(_loaded);
+        // 切词时所有分类都失效，否则上个词的慢响应会把隐藏标签重新标成已加载。
+        for (var i = 0; i < _tabLoadGen.Length; i++) InvalidateTab(i);
         if (resetKindToVideo && _kindIdx != 0)
             SelectTab(0);
         else
@@ -137,7 +138,7 @@ public sealed partial class SearchPage : Page
         _videoDuration = nextDuration;
         if (!string.IsNullOrWhiteSpace(_keyword))
         {
-            _loaded[0] = false;
+            InvalidateTab(0);
             if (_kindIdx == 0) _ = LoadTabAsync(0, reset: true);
         }
     }
@@ -169,7 +170,7 @@ public sealed partial class SearchPage : Page
             ArticleScroll.Visibility = _kindIdx == 4 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        if (!string.IsNullOrWhiteSpace(_keyword) && !_loaded[_kindIdx])
+        if (!string.IsNullOrWhiteSpace(_keyword) && !_loaded[_kindIdx] && !_loading[_kindIdx])
             _ = LoadTabAsync(_kindIdx, reset: true);
     }
 
@@ -464,6 +465,12 @@ public sealed partial class SearchPage : Page
 
     private readonly int[] _tabLoadGen = new int[5];
 
+    private void InvalidateTab(int index)
+    {
+        ++_tabLoadGen[index];
+        _loaded[index] = _loading[index] = _hasMore[index] = false;
+    }
+
     private async Task LoadTabAsync(int tabIdx, bool reset)
     {
         var kw = _keyword;
@@ -507,14 +514,11 @@ public sealed partial class SearchPage : Page
                 order: tabIdx == 0 ? _videoOrder : "",
                 duration: tabIdx == 0 ? _videoDuration : 0);
             if (myGen != _tabLoadGen[tabIdx]) return;
-            _hasMore[tabIdx] = data.HasMore;
-            _pages[tabIdx]++;
-            _loaded[tabIdx] = true;
-
             if (!data.Ok)
             {
                 if (reset)
                 {
+                    _hasMore[tabIdx] = false;
                     if (tabIdx is 0 or 1) wall.ShowEmpty(data.Error ?? "搜索失败", showRetry: true);
                     else if (tabIdx == 2) { BangumiEmptyText.Text = data.Error ?? "搜索失败"; BangumiEmptyText.Visibility = Visibility.Visible; }
                     else if (tabIdx == 3) { UserEmptyText.Text = data.Error ?? "搜索失败"; UserEmptyText.Visibility = Visibility.Visible; }
@@ -523,6 +527,9 @@ public sealed partial class SearchPage : Page
                 return;
             }
 
+            _hasMore[tabIdx] = data.HasMore;
+            _pages[tabIdx]++;
+            _loaded[tabIdx] = true;
             if (tabIdx is 0 or 1)
             {
                 if (data.Items.Count == 0 && reset) wall.ShowEmpty("未找到相关内容");

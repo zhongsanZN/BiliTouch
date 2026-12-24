@@ -51,7 +51,7 @@ public sealed partial class MainWindow
             await Capture("Restored", HomeBrand);
             // 使用生产时钟和可见性回调，显式模拟焦点，避免依赖系统前台窗口。
             _brandEnabled = true;
-            CoreSvc.Settings.BrandMotionMode = BrandMode.Natural;
+            CoreSvc.Settings.BrandMotionMode = BrandMode.Lively;
             SetBrandActive(true);
             Check(BrandVisible && _brandClock.IsEnabled, "home starts clock");
             for (int i = 0; i < 100 && !HomeBrand.Running; i++) await Task.Delay(20);
@@ -110,8 +110,11 @@ public sealed partial class MainWindow
             {
                 box.SelectedIndex = (int)mode;
                 Check(CoreSvc.Settings.BrandMotionMode == mode, "selection " + mode);
+                if (mode == BrandMode.Static)
+                    Check(HomeBrand.Background is Microsoft.UI.Xaml.Media.ImageBrush && !HomeBrand.Resting &&
+                        !HomeBrand.Busy && HomeBrand.PeriodClip == null, "static shows original logo");
             }
-            box.SelectedIndex = (int)BrandMode.Natural;
+            box.SelectedIndex = (int)BrandMode.Lively;
             var options = (FrameworkElement)settings.FindName("BrandOptions");
             options.StartBringIntoView();
             await Task.Delay(500);
@@ -120,9 +123,9 @@ public sealed partial class MainWindow
             CoreSvc.Settings.SaveNow();
             var loaded = new SettingsStore();
             loaded.Load();
-            Check(loaded.BrandMotionMode == BrandMode.Natural, "mode restored");
+            Check(loaded.BrandMotionMode == BrandMode.Lively, "mode restored");
         }
-        CoreSvc.Settings.BrandMotionMode = BrandMode.Natural;
+        CoreSvc.Settings.BrandMotionMode = BrandMode.Lively;
         var card = new DynamicCardControl
         {
             Width = 480, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
@@ -299,7 +302,7 @@ public sealed partial class MainWindow
         }
         bool Held(BrandClip clip) => HomeBrand is { Running: true, Looping: true } && HomeBrand.Current == clip;
         _brandEnabled = true;
-        CoreSvc.Settings.BrandMotionMode = BrandMode.Natural;
+        CoreSvc.Settings.BrandMotionMode = BrandMode.Lively;
         CoreSvc.Settings.SkinEffects = true;
         CoreSvc.Settings.SkinId = "";
         SetBrandActive(true);

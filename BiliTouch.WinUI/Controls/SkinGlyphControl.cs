@@ -229,11 +229,21 @@ public sealed class SkinGlyphControl : Grid
         return Cache.TryGetValue(key, out cached);
     }
 
+    private static readonly Dictionary<string, System.Threading.Tasks.Task<WriteableBitmap?>> PendingTint = new();
+
     public static async System.Threading.Tasks.Task<WriteableBitmap?> LoadTintedAssetAsync(string asset, Color ink, bool cropAlpha = true)
     {
         var key = $"{asset}/{ink.R:X2}{ink.G:X2}{ink.B:X2}/{(cropAlpha ? 1 : 0)}";
         if (Cache.TryGetValue(key, out var cached)) return cached;
+        if (PendingTint.TryGetValue(key, out var pending)) return await pending;
+        pending = BuildAsync(key, asset, ink, cropAlpha);
+        PendingTint.Add(key, pending);
+        try { return await pending; }
+        finally { PendingTint.Remove(key); }
+    }
 
+    private static async System.Threading.Tasks.Task<WriteableBitmap?> BuildAsync(string key, string asset, Color ink, bool cropAlpha)
+    {
         var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Skins", WinUiThemeManager.SkinPhantomBlade, asset + ".png");
         var decoded = await DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Straight);
         if (decoded == null) return null;
@@ -242,38 +252,7 @@ public sealed class SkinGlyphControl : Grid
         {
             var (w, h, src) = decoded.Value;
             var (cw, ch, dst) = await System.Threading.Tasks.Task.Run(() => BuildTintedPixels(w, h, src, ink, cropAlpha));
-            if (Cache.TryGetValue(key, out cached)) return cached;
-            var wb = new WriteableBitmap(cw, ch);
-            using (var stream = wb.PixelBuffer.AsStream())
-            {
-                stream.Write(dst, 0, dst.Length);
-            }
-            wb.Invalidate();
-            Cache[key] = wb;
-            return wb;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    public static WriteableBitmap? LoadTintedAsset(string asset, Color ink, bool cropAlpha = true)
-    {
-        var key = $"{asset}/{ink.R:X2}{ink.G:X2}{ink.B:X2}/{(cropAlpha ? 1 : 0)}";
-        if (Cache.TryGetValue(key, out var cached)) return cached;
-
-        var path = Path.Combine(AppContext.BaseDirectory, "Assets", "Skins", WinUiThemeManager.SkinPhantomBlade, asset + ".png");
-        if (!File.Exists(path)) return null;
-
-        try
-        {
-            // 在 MTA 线程池执行 WinRT BitmapDecoder，绝不在 UI STA 线程直接阻塞 WinRT 异步上下文
-            var decoded = DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Straight).GetAwaiter().GetResult();
-            if (decoded == null) return null;
-            var (w, h, src) = decoded.Value;
-            var (cw, ch, dst) = BuildTintedPixels(w, h, src, ink, cropAlpha);
-
+            if (Cache.TryGetValue(key, out var cached)) return cached;
             var wb = new WriteableBitmap(cw, ch);
             using (var stream = wb.PixelBuffer.AsStream())
             {
@@ -330,9 +309,5 @@ public sealed class SkinGlyphControl : Grid
         return (cw, ch, dst);
     }
 
-    private static WriteableBitmap? LoadTintedCroppedBitmap(string asset, bool dark)
-    {
-        var ink = dark ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 35, 34, 32);
-        return LoadTintedAsset(asset, ink, cropAlpha: true);
-    }
+
 }

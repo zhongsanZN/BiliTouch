@@ -2425,7 +2425,6 @@ public sealed partial class LiveRoomWindow : Window
     }
 
     private int _wheelVolumeAccum;
-    private DispatcherTimer? _volumeSaveDebounce;
 
     private void OnStagePointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
@@ -2455,14 +2454,7 @@ public sealed partial class LiveRoomWindow : Window
         var v = Math.Clamp((_engine?.Volume ?? CoreSvc.Settings.PlayerVolume) + step, 0, 100);
         _engine?.SetVolume(v);
         if (v > 0 && _engine?.IsMuted == true) _engine.SetMuted(false);
-        CoreSvc.Settings.PlayerVolume = v;
-        if (_volumeSaveDebounce == null)
-        {
-            _volumeSaveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-            _volumeSaveDebounce.Tick += (_, _) => { _volumeSaveDebounce.Stop(); CoreSvc.Settings.Save(); };
-        }
-        _volumeSaveDebounce.Stop();
-        _volumeSaveDebounce.Start();
+        VolumePreference.Remember(v);
         UpdateVolumeIconVisual();
         ShowOsd($"音量 {v}%", v == 0 ? "\uE74F" : "\uE767");
         e.Handled = true;
@@ -2712,8 +2704,7 @@ public sealed partial class LiveRoomWindow : Window
                     var v = Math.Clamp(_engine.Volume + step, 0, 100);
                     _engine.SetVolume(v);
                     if (v > 0 && _engine.IsMuted) _engine.SetMuted(false);
-                    CoreSvc.Settings.PlayerVolume = v;
-                    CoreSvc.Settings.Save();
+                    VolumePreference.Remember(v);
                     UpdateVolumeIconVisual();
                     ShowOsd($"音量 {v}%", v == 0 ? "\uE74F" : "\uE767");
                 }

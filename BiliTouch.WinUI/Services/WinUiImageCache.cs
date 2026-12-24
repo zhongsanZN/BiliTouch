@@ -44,9 +44,12 @@ public static class WinUiImageCache
     private static long _directDohPreferredUntilTicks;
     private const long DirectDohPromoteDurationMs = 5 * 60 * 1000;
 
-    private static readonly ConcurrentDictionary<string, Lazy<Task<CachedImagePayload?>>> InFlight = new();
+    private readonly record struct FetchResult(CachedImagePayload? Payload, string? Diagnostic);
+    private static readonly ConcurrentDictionary<string, Lazy<Task<FetchResult>>> InFlight = new();
     private static readonly ConcurrentDictionary<string, byte[]> MemoryFallbackCache = new();
     private const int MaxMemoryFallbackEntries = 96;
+    private const long MaxFallbackBytes = 24L * 1024 * 1024;
+    private static readonly object FallbackGate = new();
 
     private static readonly SemaphoreSlim Gate = new(10);
     private static readonly ConditionalWeakTable<DependencyObject, LoadToken> Tokens = new();
@@ -69,7 +72,10 @@ public static class WinUiImageCache
     private const int MaxReportedErrorsPerSession = 8;
     private static volatile string _lastErrorSummary = "";
 
-    internal sealed record CachedImagePayload(string? LocalPath, byte[]? Bytes, ImageBytesFormat Format);
+    internal sealed record CachedImagePayload(string? LocalPath, byte[]? Bytes, ImageBytesFormat Format)
+    {
+        internal bool DiskHit { get; init; }
+    }
 
     private sealed class LoadToken
     {
@@ -212,7 +218,7 @@ public static class WinUiImageCache
     {
         var shortUrl = url.Length > 110 ? url[..110] + "…" : url;
         var summary = $"[{stage}] {detail}";
-        _lastErrorSummary = summary;
+        _lastErrorSummary = stage; // 报告不包含异常正文中的路径、地址或参数。
         if (Interlocked.Increment(ref _reportedErrorCount) <= MaxReportedErrorsPerSession)
         {
             CoreHost.ReportError(new InvalidOperationException($"[ImageCache:{stage}] {detail} | url={shortUrl}"));
@@ -652,19 +658,140 @@ public static class WinUiImageCache
         return false;
     }
 
+    // 仅复用本 UI 线程解码过的静态 BFS 小图。不会跨 Dispatcher 传递 XAML 对象。
+    private sealed class CoverPool(int generation)
+    {
+        internal readonly int Generation = generation;
+        private readonly Dictionary<string, LinkedListNode<(string Url, ImageSource Image, long Bytes)>> _index = new();
+        private readonly LinkedList<(string Url, ImageSource Image, long Bytes)> _lru = new();
+        private long _bytes;
+
+        private readonly Dictionary<string, Task<(ImageSource? Source, int PixelWidth, int PixelHeight)>> _decoding = new();
+
+        internal async Task<ImageSource?> DecodeAsync(string key, CachedImagePayload payload, Action<string> report)
+        {
+            // 下载与磁盘读取已共享。解码也只在同一 UI 线程共享，调用方仍各自检查卡片代次。
+            if (_decoding.TryGetValue(key, out var pending))
+            {
+                var shared = (await pending).Source;
+                if (shared is not BitmapImage { IsAnimatedBitmap: true })
+                {
+                    if (shared == null) report("共享缩略图解码失败");
+                    return shared;
+                }
+                return (await TryCreateFallbackSourceAsync(payload.LocalPath, payload.Bytes, 0, report)).Source;
+            }
+            pending = TryCreateFallbackSourceAsync(payload.LocalPath, payload.Bytes, 0, report);
+            _decoding.Add(key, pending);
+            try { return (await pending).Source; }
+            finally { _decoding.Remove(key); }
+        }
+
+        internal ImageSource? Find(string url)
+        {
+            if (!_index.TryGetValue(url, out var node)) return null;
+            _lru.Remove(node);
+            _lru.AddFirst(node);
+            return node.Value.Image;
+        }
+
+        internal void Keep(string url, ImageSource source)
+        {
+            if (source is not BitmapSource image || image is BitmapImage { IsAnimatedBitmap: true }) return;
+            long bytes = 4L * image.PixelWidth * image.PixelHeight;
+            if (bytes is <= 0 or > 2 * 1024 * 1024 || _index.ContainsKey(url)) return;
+            _index.Add(url, _lru.AddFirst((url, source, bytes)));
+            _bytes += bytes;
+            while (_bytes > 16 * 1024 * 1024 || _index.Count > 48)
+            {
+                var last = _lru.Last!.Value;
+                _bytes -= last.Bytes;
+                _index.Remove(last.Url);
+                _lru.RemoveLast();
+            }
+        }
+    }
+    [ThreadStatic] private static CoverPool? _covers;
+    private static int _coverGeneration;
+
+    internal static ImageSource? FindDecodedCover(string raw) =>
+        _covers is { } pool && pool.Generation == Volatile.Read(ref _coverGeneration) ? pool.Find(raw) : null;
+
+    // 视频墙高频复用容器。不向 Image 交付仍在等待 file URI 解码的空 BitmapImage。
+    internal static async Task<ImageSource?> LoadVideoCoverAsync(string raw, Func<bool> current, CoverDiagnostics.Load? trace)
+    {
+        const int width = 480;
+        int epoch = Volatile.Read(ref _coverGeneration);
+        if (_covers?.Generation != epoch) _covers = new CoverPool(epoch);
+        var pool = _covers;
+        if (!current()) return null;
+        if (pool.Find(raw) is { } ready) return ready;
+        var initial = NormalizeBiliImageUrl(raw, width);
+        var url = initial;
+        // 服务端缩略图 → 兼容 JPEG/PNG → 原地址。相同地址不重复请求。
+        for (int attempt = 0; attempt < 3 && current() && !string.IsNullOrWhiteSpace(url); attempt++)
+        {
+            try
+            {
+                var variant = url.Contains('@') ? "缩略图" : "原图";
+                if (trace != null) trace.Stage = variant + "缓存或下载";
+                void Report(string reason) => trace?.Note(variant + " " + reason);
+                var payload = await EnsureCachedPayloadAsync(url, width, Report);
+                if (!current()) return null;
+                if (payload != null)
+                {
+                    var location = payload.DiskHit || payload.Bytes == null ? "磁盘缓存" : "内存";
+                    if (trace != null) trace.Stage = $"{variant} {location} {payload.Format} 解码";
+                    void DecodeError(string reason) => Report($"{location} {payload.Format} {reason}");
+                    if (pool.Find(raw) is { } loaded) return loaded;
+                    bool scaled = BiliImageUrlHelper.IsServerDownscaledBfsUrl(url);
+                    var source = scaled && payload.Format is ImageBytesFormat.Jpeg or ImageBytesFormat.Webp or ImageBytesFormat.Png
+                        ? await pool.DecodeAsync(url, payload, DecodeError)
+                        : (await TryCreateFallbackSourceAsync(payload.LocalPath, payload.Bytes, scaled ? 0 : width, DecodeError)).Source;
+                    if (!current()) return null;
+                    if (source != null)
+                    {
+                        if (payload.Format is ImageBytesFormat.Jpeg or ImageBytesFormat.Webp or ImageBytesFormat.Png &&
+                            BiliImageUrlHelper.IsServerDownscaledBfsUrl(initial))
+                            pool.Keep(raw, source);
+                        return source;
+                    }
+                    Interlocked.Increment(ref _decodeFailCount);
+                    if (payload.LocalPath != null && BiliImageUrlHelper.IsBiliBfsUrl(url))
+                        TryDeleteCachedFile(payload.LocalPath);
+                    MemoryFallbackCache.TryRemove(url, out _);
+                }
+            }
+            catch (Exception ex)
+            {
+                trace?.Note($"{trace.Stage} {CoverDiagnostics.Reason(ex)}");
+                RecordFailure("cover", url, ex.Message);
+            }
+            var next = BiliImageUrlHelper.BuildCompatibleFallbackUrl(url, width);
+            if (string.IsNullOrEmpty(next) || next.Equals(url, StringComparison.OrdinalIgnoreCase) ||
+                next.Equals(initial, StringComparison.OrdinalIgnoreCase)) break;
+            url = next;
+        }
+        return null;
+    }
+
     /// <summary>
     /// 供大图画廊等独立控件在 UriSource 失败或磁盘不可写时复用 Tier 2（内存流）与 Tier 3（WriteableBitmap）解码回退。
     /// </summary>
     internal static async Task<(ImageSource? Source, int PixelWidth, int PixelHeight)> TryCreateFallbackSourceAsync(
         string? localPath,
-        byte[]? rawBytes)
+        byte[]? rawBytes, int decodeWidth = 0, Action<string>? report = null)
     {
-        var bytes = rawBytes ?? (!string.IsNullOrEmpty(localPath) ? await ReadFileBytesOffUiAsync(localPath) : null);
-        if (bytes is not { Length: >= 32 }) return (null, 0, 0);
+        var bytes = rawBytes ?? (!string.IsNullOrEmpty(localPath) ? await ReadFileBytesOffUiAsync(localPath, report) : null);
+        if (bytes is not { Length: >= 32 })
+        {
+            report?.Invoke(bytes == null ? "缓存文件不可读" : $"数据截断 {bytes.Length}B");
+            return (null, 0, 0);
+        }
 
         try
         {
-            var bmp = new BitmapImage { CreateOptions = BitmapCreateOptions.IgnoreImageCache };
+            var bmp = new BitmapImage { CreateOptions = BitmapCreateOptions.IgnoreImageCache, DecodePixelWidth = decodeWidth };
             using (var ras = new InMemoryRandomAccessStream())
             {
                 await ras.WriteAsync(bytes.AsBuffer());
@@ -677,15 +804,17 @@ public static class WinUiImageCache
                 Interlocked.Increment(ref _loadedCount);
                 return (bmp, bmp.PixelWidth, bmp.PixelHeight);
             }
+            report?.Invoke("流解码尺寸为零");
         }
         catch (Exception ex)
         {
+            report?.Invoke($"流解码 {bytes.Length}B {CoverDiagnostics.Reason(ex)}");
             RecordFailure("gallery-stream", localPath ?? "mem", $"{ex.GetType().Name}: {ex.Message}");
         }
 
         try
         {
-            var wb = await DecodeBytesToWriteableBitmapAsync(bytes);
+            var wb = await DecodeBytesToWriteableBitmapAsync(bytes, report);
             if (wb != null)
             {
                 Interlocked.Increment(ref _writeableFallbackCount);
@@ -695,13 +824,14 @@ public static class WinUiImageCache
         }
         catch (Exception ex)
         {
+            report?.Invoke("像素转换 " + CoverDiagnostics.Reason(ex));
             RecordFailure("gallery-wb", localPath ?? "mem", $"{ex.GetType().Name}: {ex.Message}");
         }
 
         return (null, 0, 0);
     }
 
-    private static async Task<WriteableBitmap?> DecodeBytesToWriteableBitmapAsync(byte[] bytes)
+    private static async Task<WriteableBitmap?> DecodeBytesToWriteableBitmapAsync(byte[] bytes, Action<string>? report = null)
     {
         var decoded = await Task.Run(async () =>
         {
@@ -713,7 +843,7 @@ public static class WinUiImageCache
                 var decoder = await BitmapDecoder.CreateAsync(ras).AsTask().ConfigureAwait(false);
                 var rawW = decoder.PixelWidth;
                 var rawH = decoder.PixelHeight;
-                if (rawW == 0 || rawH == 0) return ((int W, int H, byte[] Pixels)?)null;
+                if (rawW == 0 || rawH == 0) { report?.Invoke("像素解码尺寸为零"); return ((int W, int H, byte[] Pixels)?)null; }
 
                 var transform = new BitmapTransform();
                 var scaledW = rawW;
@@ -741,11 +871,15 @@ public static class WinUiImageCache
                     ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
                 var pixels = pixelData.DetachPixelData();
                 if (pixels.Length != outW * outH * 4)
+                {
+                    report?.Invoke("像素解码长度不匹配");
                     return null;
+                }
                 return (outW, outH, pixels);
             }
-            catch
+            catch (Exception ex)
             {
+                report?.Invoke("像素解码 " + CoverDiagnostics.Reason(ex));
                 return null;
             }
         });
@@ -761,17 +895,18 @@ public static class WinUiImageCache
         return wb;
     }
 
-    private static Task<byte[]?> ReadFileBytesOffUiAsync(string? path)
+    private static Task<byte[]?> ReadFileBytesOffUiAsync(string? path, Action<string>? report = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return Task.FromResult<byte[]?>(null);
         return Task.Run(() =>
         {
             try
             {
-                return File.Exists(path) ? File.ReadAllBytes(path) : null;
+                return File.ReadAllBytes(path);
             }
-            catch
+            catch (Exception ex)
             {
+                report?.Invoke("读缓存 " + CoverDiagnostics.Reason(ex));
                 return null;
             }
         });
@@ -842,28 +977,35 @@ public static class WinUiImageCache
         try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 
-    private static bool TryReadCachedFormat(string filePath, out ImageBytesFormat fmt)
+    private static bool TryReadCachedFormat(string filePath, out ImageBytesFormat fmt, Action<string> note,
+        bool readThumbnail, out byte[]? content)
     {
+        content = null;
         fmt = ImageBytesFormat.Unknown;
         try
         {
             var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length <= 64) return false;
-            fmt = BiliImageUrlHelper.DetectFileFormat(filePath);
+            if (!info.Exists) return false;
+            if (info.Length <= 64) { note($"缓存过短 {info.Length}B"); return false; }
+            if (readThumbnail && info.Length <= 1024 * 1024)
+                content = File.ReadAllBytes(filePath);
+            fmt = content == null ? BiliImageUrlHelper.DetectFileFormat(filePath) : BiliImageUrlHelper.DetectFormat(content);
             if (BiliImageUrlHelper.IsSupportedFormat(fmt, SupportsWebp, SupportsAvif))
                 return true;
 
             // 缓存文件损坏（如 HTML 错误页）或系统已不支持该编码（如旧 WebP 缓存）时安全清理并触发重拉
+            note($"缓存格式不可用 {fmt}");
             TryDeleteCachedFile(filePath);
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            note("检查缓存 " + CoverDiagnostics.Reason(ex));
             return false;
         }
     }
 
-    private static string ResolveCacheFilePath(string url)
+    internal static string ResolveCacheFilePath(string url)
     {
         var cacheDir = ResolveCacheDir();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant()[..24];
@@ -903,39 +1045,46 @@ public static class WinUiImageCache
         return payload?.LocalPath;
     }
 
-    internal static async Task<CachedImagePayload?> EnsureCachedPayloadAsync(string url, int decodeWidth)
+    internal static async Task<CachedImagePayload?> EnsureCachedPayloadAsync(string url, int decodeWidth, Action<string>? report = null)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
         if (MemoryFallbackCache.TryGetValue(url, out var memBytes))
             return new CachedImagePayload(null, memBytes, BiliImageUrlHelper.DetectFormat(memBytes));
 
         // GetOrAdd 的工厂可并发运行多次。只启动字典实际选中的任务。
-        var pending = InFlight.GetOrAdd(url, key => new Lazy<Task<CachedImagePayload?>>(() => Task.Run(async () =>
+        // 原因与下载结果一起共享，不从全局「上一个错误」推断并发卡片的失败原因。
+        bool readThumbnail = report != null;
+        var pending = InFlight.GetOrAdd(url, key => new Lazy<Task<FetchResult>>(() => Task.Run(async () =>
         {
             if (File.Exists(key))
-                return new CachedImagePayload(key, null, BiliImageUrlHelper.DetectFileFormat(key));
+                return new FetchResult(new CachedImagePayload(key, null, BiliImageUrlHelper.DetectFileFormat(key)), null);
             var path = ResolveCacheFilePath(key);
-            if (TryReadCachedFormat(path, out var format))
-                return new CachedImagePayload(path, null, format);
-            return await DownloadToCacheAsync(key, path, decodeWidth).ConfigureAwait(false);
+            string? notes = null;
+            void Note(string reason) => notes = notes == null ? reason : notes + " / " + reason;
+            if (TryReadCachedFormat(path, out var format, Note, readThumbnail, out var content))
+                return new FetchResult(new CachedImagePayload(path, content, format) { DiskHit = true }, null);
+            var payload = await DownloadToCacheAsync(key, path, decodeWidth, Note).ConfigureAwait(false);
+            return new FetchResult(payload, notes);
         })));
         try
         {
-            return await pending.Value.ConfigureAwait(false);
+            var result = await pending.Value.ConfigureAwait(false);
+            if (result.Diagnostic != null) report?.Invoke(result.Diagnostic);
+            return result.Payload;
         }
         finally
         {
-            InFlight.TryRemove(new KeyValuePair<string, Lazy<Task<CachedImagePayload?>>>(url, pending));
+            InFlight.TryRemove(new KeyValuePair<string, Lazy<Task<FetchResult>>>(url, pending));
         }
     }
 
-    private static async Task<CachedImagePayload?> DownloadToCacheAsync(string url, string filePath, int decodeWidth)
+    private static async Task<CachedImagePayload?> DownloadToCacheAsync(string url, string filePath, int decodeWidth, Action<string> note)
     {
         await Gate.WaitAsync().ConfigureAwait(false);
         var tmp = AtomicFile.BuildTempPath(filePath);
         try
         {
-            var bytes = await DownloadImageBytesAsync(url).ConfigureAwait(false);
+            var bytes = await DownloadImageBytesAsync(url, note).ConfigureAwait(false);
             if (bytes == null) return null;
 
             var fmt = BiliImageUrlHelper.DetectFormat(bytes);
@@ -949,7 +1098,7 @@ public static class WinUiImageCache
                     if (!string.IsNullOrEmpty(fallbackUrl) &&
                         !string.Equals(fallbackUrl, url, StringComparison.OrdinalIgnoreCase))
                     {
-                        var fallbackBytes = await DownloadImageBytesAsync(fallbackUrl).ConfigureAwait(false);
+                        var fallbackBytes = await DownloadImageBytesAsync(fallbackUrl, note).ConfigureAwait(false);
                         if (fallbackBytes != null)
                         {
                             var fallbackFmt = BiliImageUrlHelper.DetectFormat(fallbackBytes);
@@ -965,6 +1114,7 @@ public static class WinUiImageCache
                 if (!BiliImageUrlHelper.IsSupportedFormat(fmt, SupportsWebp, SupportsAvif))
                 {
                     Interlocked.Increment(ref _decodeFailCount);
+                    note($"响应格式不可用 {fmt}，{bytes.Length}B");
                     RecordFailure("magic", url, $"unsupported format={fmt}, len={bytes.Length}");
                     return null;
                 }
@@ -977,13 +1127,14 @@ public static class WinUiImageCache
                 await File.WriteAllBytesAsync(tmp, bytes).ConfigureAwait(false);
                 File.Move(tmp, filePath, overwrite: true);
                 MaybePruneDiskCacheInBackground(cacheDir);
-                return new CachedImagePayload(filePath, null, fmt);
+                return new CachedImagePayload(filePath, bytes, fmt);
             }
             catch (Exception diskEx)
             {
                 // 磁盘写入失败（如 Defender 文件夹保护 / 杀软锁文件 / 权限异常）绝不丢弃已下载的合法字节：
                 // 存入有界内存兜底缓存并直接返回字节给 UI 流/像素解码，确保封面照常显示。
                 Interlocked.Increment(ref _diskFailCount);
+                note("写入缓存失败，改用内存 " + CoverDiagnostics.Reason(diskEx));
                 RecordFailure("disk", url, $"{diskEx.GetType().Name}: {diskEx.Message}");
                 StoreMemoryFallback(url, bytes);
                 return new CachedImagePayload(null, bytes, fmt);
@@ -991,6 +1142,7 @@ public static class WinUiImageCache
         }
         catch (Exception ex)
         {
+            note("下载或缓存 " + CoverDiagnostics.Reason(ex));
             RecordFailure("download", url, $"{ex.GetType().Name}: {ex.Message}");
             return null;
         }
@@ -1003,12 +1155,23 @@ public static class WinUiImageCache
 
     private static void StoreMemoryFallback(string url, byte[] bytes)
     {
-        if (MemoryFallbackCache.Count >= MaxMemoryFallbackEntries)
+        // 磁盘不可写时也有字节预算。超大图片仍返回当前请求，只跳过驻留。
+        if (bytes.LongLength > MaxFallbackBytes) return;
+        lock (FallbackGate)
         {
-            foreach (var key in MemoryFallbackCache.Keys.Take(MaxMemoryFallbackEntries / 3))
-                MemoryFallbackCache.TryRemove(key, out _);
+            MemoryFallbackCache.TryRemove(url, out _);
+            long size = bytes.LongLength;
+            foreach (var entry in MemoryFallbackCache) size += entry.Value.LongLength;
+            if (MemoryFallbackCache.Count >= MaxMemoryFallbackEntries || size > MaxFallbackBytes)
+            {
+                foreach (var key in MemoryFallbackCache.Keys)
+                {
+                    if (MemoryFallbackCache.TryRemove(key, out var old)) size -= old.LongLength;
+                    if (MemoryFallbackCache.Count < MaxMemoryFallbackEntries && size <= MaxFallbackBytes) break;
+                }
+            }
+            MemoryFallbackCache[url] = bytes;
         }
-        MemoryFallbackCache[url] = bytes;
     }
 
     private static bool IsSystemProxyActiveFor(string url)
@@ -1027,7 +1190,7 @@ public static class WinUiImageCache
         }
     }
 
-    private static async Task<byte[]?> DownloadImageBytesAsync(string url)
+    private static async Task<byte[]?> DownloadImageBytesAsync(string url, Action<string> note)
     {
         string? lastFail = null;
         var isBfs = BiliImageUrlHelper.IsBiliBfsUrl(url);
@@ -1041,14 +1204,16 @@ public static class WinUiImageCache
                 Interlocked.Increment(ref _dohRecoveryCount);
                 return fastBytes;
             }
-            if (fastNotFound) return null;
+            note("优先 DoH " + fastErr);
+            if (fastNotFound) { Interlocked.Increment(ref _networkFailCount); return null; }
             lastFail = fastErr;
         }
 
         // 通道 0：主通道（双栈 Happy Eyeballs + 系统代理）
         var (bytes0, hardNotFound, err0) = await TryFetchOnceAsync(Http, url, forceHttp11: false).ConfigureAwait(false);
         if (bytes0 != null) return bytes0;
-        if (hardNotFound) return null;
+        note("主通道 " + err0);
+        if (hardNotFound) { Interlocked.Increment(ref _networkFailCount); return null; }
         lastFail = err0;
 
         try { await Task.Delay(100).ConfigureAwait(false); } catch { }
@@ -1056,7 +1221,8 @@ public static class WinUiImageCache
         // 通道 1：干净 HTTP/1.1 回退通道（不走自定义 ConnectCallback，规避部分代理/HTTP2 兼容性异常）
         var (bytes1, hardNotFound1, err1) = await TryFetchOnceAsync(FallbackHttp.Value, url, forceHttp11: true).ConfigureAwait(false);
         if (bytes1 != null) return bytes1;
-        if (hardNotFound1) return null;
+        note("HTTP/1.1 " + err1);
+        if (hardNotFound1) { Interlocked.Increment(ref _networkFailCount); return null; }
         if (!string.IsNullOrEmpty(err1)) lastFail = err1;
 
         // 通道 2：仅当系统代理处于激活态时，尝试绕过代理 + IPv4 优先直连（解决系统代理分流规则误伤 + IPv6 黑洞）
@@ -1068,7 +1234,8 @@ public static class WinUiImageCache
                 Interlocked.Increment(ref _noProxyRecoveryCount);
                 return bytes2;
             }
-            if (hardNotFound2) return null;
+            note("IPv4 直连 " + err2);
+            if (hardNotFound2) { Interlocked.Increment(ref _networkFailCount); return null; }
             if (!string.IsNullOrEmpty(err2)) lastFail = err2;
         }
 
@@ -1083,7 +1250,8 @@ public static class WinUiImageCache
                 Interlocked.Increment(ref _dohRecoveryCount);
                 return bytes3;
             }
-            if (hardNotFound3) return null;
+            note("DoH 直连 " + err3);
+            if (hardNotFound3) { Interlocked.Increment(ref _networkFailCount); return null; }
             if (!string.IsNullOrEmpty(err3)) lastFail = err3;
         }
 
@@ -1112,15 +1280,15 @@ public static class WinUiImageCache
             if (!resp.IsSuccessStatusCode)
                 return (null, false, $"HTTP {(int)resp.StatusCode}");
 
-            var bytes = await resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+            using var timeout = new CancellationTokenSource(client.Timeout);
+            var bytes = await resp.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
             if (bytes.Length >= 32)
                 return (bytes, false, null);
-            return (null, false, $"body too small ({bytes.Length}B)");
+            return (null, false, $"响应体过短 ({bytes.Length}B)");
         }
         catch (Exception ex)
         {
-            var inner = ex.InnerException != null ? $" -> {ex.InnerException.GetType().Name}: {ex.InnerException.Message}" : "";
-            return (null, false, $"{ex.GetType().Name}: {ex.Message}{inner}");
+            return (null, false, CoverDiagnostics.Reason(ex));
         }
     }
 
@@ -1216,6 +1384,8 @@ public static class WinUiImageCache
 
     public static long ClearAll()
     {
+        Interlocked.Increment(ref _coverGeneration);
+        _covers = null;
         MemoryFallbackCache.Clear();
         try
         {

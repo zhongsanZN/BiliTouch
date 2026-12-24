@@ -88,12 +88,12 @@ public static class WindowChromeHelper
         X11WindowInterop.PlaceBehindWindow(window, frontWindow);
     }
 
-    public static void SetCloaked(Window window, bool cloaked)
+    public static bool SetCloaked(Window window, bool cloaked)
     {
         var st = States.GetOrCreateValue(window);
         st.IsCloaked = cloaked;
 
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return false;
 
         if (cloaked)
         {
@@ -111,7 +111,12 @@ public static class WindowChromeHelper
             st.PendingMaximize = false;
             X11WindowInterop.ShowAndActivateWindow(window, requestMaximize: wantMax);
         }
+        // X11 cannot stage an invisible DWM window. Preserve the old hide/show
+        // operations but signal the shared caller to use its non-DWM fallback.
+        return false;
     }
+
+    public static bool TryShowCloakedAtTop(Window window) => false;
 
     public static void ShowNoActivate(Window window)
     {

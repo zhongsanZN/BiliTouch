@@ -901,8 +901,20 @@
                                 <StackPanel x:Name="CommentDetailPanel" Visibility="Collapsed" Spacing="6" Padding="0,0,0,72">
                                     <ContentControl x:Name="CommentDetailFocusHost" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" />
                                     <Border Height="1" Background="{StaticResource BiliDividerBrush}" Margin="0,4,0,6" />
-                                    <TextBlock x:Name="CommentDetailCountText" FontSize="12" FontWeight="Bold"
-                                               Foreground="{StaticResource BiliTextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <Grid ColumnSpacing="6" Margin="0,0,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="CommentDetailCountText" FontSize="12" FontWeight="Bold"
+                                                   Foreground="{StaticResource BiliTextSecondaryBrush}"
+                                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Button x:Name="DetailTimeBtn" Grid.Column="1" Content="按时间" Click="OnDetailTimeClick"
+                                                ToolTipService.ToolTip="从早到晚" Padding="8,3" FontSize="12" CornerRadius="6" BorderThickness="0" />
+                                        <Button x:Name="DetailHotBtn" Grid.Column="2" Content="按热度" Click="OnDetailHotClick"
+                                                ToolTipService.ToolTip="已加载回复按热度排序" Padding="8,3" FontSize="12" CornerRadius="6" BorderThickness="0" />
+                                    </Grid>
                                     <StackPanel x:Name="DetailRepliesStack" />
                                     <Button x:Name="BtnMoreDetailReplies" Content="展开更多回复"
                                             Style="{StaticResource BiliLinkButtonStyle}" FontSize="12"

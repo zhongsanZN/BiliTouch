@@ -38,8 +38,8 @@ internal sealed class TrayMenuWindow : Window
         }
         _root = new Border
         {
-            Background = Ink("BiliAppBackgroundBrush"), BorderBrush = Ink("BiliCardBorderBrush"),
-            BorderThickness = new Thickness(1), Padding = new Thickness(7), Child = _items
+            // 窗口外沿由 DWM 统一绘制，避免矩形描边在系统圆角处断开。
+            Background = Ink("BiliAppBackgroundBrush"), Padding = new Thickness(8), Child = _items
         };
         Content = _root;
         WinUiThemeManager.RegisterWindow(this);
@@ -108,7 +108,11 @@ internal sealed class TrayMenuWindow : Window
         _rows.Clear();
         WindowChromeHelper.SetImmersiveDarkMode(this, WinUiThemeManager.IsDark);
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(10,7,8,8) };
-        heading.Children.Add(new Image { Width = 24, Height = 24, Source = new BitmapImage(new Uri("ms-appx:///Assets/app.png")) });
+        heading.Children.Add(new Border
+        {
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(6),
+            Background = new ImageBrush { ImageSource = new BitmapImage(new Uri("ms-appx:///Assets/app.png")), Stretch = Stretch.UniformToFill }
+        });
         heading.Children.Add(new TextBlock { Text = "BiliTouch", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center, Foreground = Ink("BiliTextPrimaryBrush") });
         _items.Children.Add(heading);

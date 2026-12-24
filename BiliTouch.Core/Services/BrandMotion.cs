@@ -1,6 +1,6 @@
 namespace BiliTouch.Services;
 
-public enum BrandMode { Static, Greetings, Natural, Lively }
+public enum BrandMode { Static, Period, Lively }
 internal enum BrandCue { Greeting, Refresh, Idle, Mute, Record, Triple, Like, Dislike, Coin }
 internal enum BrandClip { Peek, Arrive, Lunch, Drink, Cheer, Sleep, Typing, Pat, Shy, Mute, Record, Ten, Like, Dislike, Money, Rose, Smile, Sweat }
 
@@ -32,38 +32,36 @@ internal sealed class BrandMotion
     private long _idleDue;
 
     internal void Activity(long now) => _lastActivity = now;
-    internal void Resume(long now, BrandMode mode)
+    internal void Resume(long now)
     {
         Activity(now);
-        _idleDue = now + (mode == BrandMode.Lively
-            ? Random.Shared.Next(90, 151) : Random.Shared.Next(240, 421)) * 1000L;
+        _idleDue = now + Random.Shared.Next(90, 151) * 1000L;
     }
 
     internal BrandClip? Request(BrandCue cue, BrandMode mode, GreetingPeriod period, long now, bool busy)
     {
         if (mode == BrandMode.Static) return null;
-        if (mode == BrandMode.Greetings && cue != BrandCue.Greeting) return null;
-        bool lively = mode == BrandMode.Lively;
+        if (mode == BrandMode.Period && cue != BrandCue.Greeting) return null;
         // 已完成的用户操作优先于问候和待机。按操作分别防抖，互不吞掉反馈。
         if (ActionClip(cue) is { } clip)
         {
-            if (_last.TryGetValue(cue, out var time) && now - time < (lively ? 1500 : 3000)) return null;
+            if (_last.TryGetValue(cue, out var time) && now - time < 1500) return null;
             _last[cue] = _lastStart = now;
-            Resume(now, mode);
+            Resume(now);
             return clip;
         }
         if (busy) return null;
-        if (_lastStart >= 0 && now - _lastStart < (lively ? 6000 : 12000)) return null;
+        if (_lastStart >= 0 && now - _lastStart < 6000) return null;
         if (cue == BrandCue.Greeting)
         {
             if (_greeted == period) return null;
             // 启动只做一次探头。同一时段不再紧跟第二段动作。
-            bool enter = FirstGreeting && mode is BrandMode.Natural or BrandMode.Lively;
+            bool enter = FirstGreeting && mode == BrandMode.Lively;
             _greeted = period;
             if (enter)
             {
                 _lastStart = now;
-                Resume(now, mode);
+                Resume(now);
                 return BrandClip.Peek;
             }
         }
@@ -71,11 +69,11 @@ internal sealed class BrandMotion
         {
             if (now < _idleDue || now - _lastActivity is < 6000 or > 90000) return null;
         }
-        else if (_last.TryGetValue(cue, out var previous) && now - previous < (lively ? 20000 : 60000))
+        else if (_last.TryGetValue(cue, out var previous) && now - previous < 20000)
             return null;
 
         _last[cue] = _lastStart = now;
-        Resume(now, mode);
+        Resume(now);
         return cue switch
         {
             BrandCue.Greeting => period.Clip,
@@ -85,7 +83,7 @@ internal sealed class BrandMotion
     }
 
     internal static BrandClip? RailDomain(BrandMode mode, bool visible, bool typing, bool pat, bool music) =>
-        !visible || mode is not (BrandMode.Natural or BrandMode.Lively) ? null :
+        !visible || mode != BrandMode.Lively ? null :
         typing ? BrandClip.Typing : pat ? BrandClip.Pat : music ? BrandClip.Cheer : null;
 
     internal static BrandClip? ActionClip(BrandCue cue) => cue switch

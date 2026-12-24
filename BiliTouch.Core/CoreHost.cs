@@ -34,8 +34,9 @@ public static partial class CoreHost
 
     public static IUiDispatcher? UiDispatcher { get; set; }
     public static Action<Exception>? ErrorReporter { get; set; }
+    internal static Services.CoverDiagnostics? VideoCovers { get; set; }
     public static Func<string>? ImageCacheDiagnosticsProvider { get; set; }
-    public static string AppVersion { get; set; } = "0.5.2";
+    public static string AppVersion { get; set; } = "0.5.3";
 
     // UI 宿主设置生效回调（由 WPF / WinUI 启动时注入；未注入时静默跳过）
     public static Func<string?, bool> IsKnownSkinId { get; set; } = static id =>

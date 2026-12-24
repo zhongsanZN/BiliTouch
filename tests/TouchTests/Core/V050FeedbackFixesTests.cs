@@ -194,6 +194,27 @@ internal static class V050FeedbackFixesTests
         var imgConclusion = NetworkDiagnosticService.BuildConclusion(imgFailChecks, null);
         check(imgConclusion.Title == "主站正常 · 封面图床异常",
             $"Cover CDN failure produces dedicated diagnostic title (actual={imgConclusion.Title})");
+
+        var covers = new CoverDiagnostics();
+        check(covers.Snapshot().Status == DiagnosticStatus.Info, "no samples do not prove cover loading works");
+        const string sample = "https://i2.hdslb.com/bfs/archive/private.jpg?token=secret";
+        using (var stale = covers.Begin(sample)) stale.Note("过期请求");
+        using (var failed = covers.Begin(sample))
+        {
+            failed.Note("主通道 HTTP 404");
+            failed.Finish(false);
+        }
+        using (var other = covers.Begin("https://i0.hdslb.com/bfs/archive/other.jpg")) other.Finish(true);
+        imgFailChecks[4] = imgFailChecks[4] with { Status = DiagnosticStatus.Pass, Summary = "样图正常", Suggestion = null };
+        var actual = covers.Snapshot();
+        imgFailChecks.Add(actual);
+        check(actual.Status == DiagnosticStatus.Fail && actual.Detail!.Contains("HTTP 404") &&
+            !actual.Detail.Contains("private") && !actual.Detail.Contains("secret") && !actual.Detail.Contains("过期请求") &&
+            NetworkDiagnosticService.BuildConclusion(imgFailChecks, null).Title == "视频封面加载失败",
+            "failed real cover changes overall result even when probe and another cover pass, without sharing the URL");
+        using (var retry = covers.Begin(sample + "2")) retry.Finish(true);
+        check(covers.Snapshot().Status == DiagnosticStatus.Warn && covers.Snapshot().Detail!.Contains("重试成功"),
+            "successful retry replaces unresolved failure despite changed query string");
     }
 
     private static void TestWin10IconFontFallbackGuard(Action<bool, string> check)

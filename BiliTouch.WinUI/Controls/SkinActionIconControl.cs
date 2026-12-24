@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using System.Runtime.InteropServices.WindowsRuntime;
 using BiliTouch.WinUI.Helpers;
 using BiliTouch.WinUI.Services;
@@ -108,6 +109,8 @@ public sealed class SkinActionIconControl : Grid
         {
             WinUiThemeManager.SkinChanged -= Refresh;
             WinUiThemeManager.ThemeChanged -= Refresh;
+            ++_revision;
+            _checkedPlayHost = false;
             if (_playHostButton != null)
             {
                 _playHostButton.SizeChanged -= OnPlayHostButtonSizeChanged;
@@ -118,6 +121,8 @@ public sealed class SkinActionIconControl : Grid
 
     private void OnPlayHostButtonSizeChanged(object sender, SizeChangedEventArgs e) => UpdatePlaybackSize();
 
+    // 卡片上的播放量图标没有宿主按钮，挂载时只查找一次。
+    private bool _checkedPlayHost;
     private void UpdatePlaybackSize()
     {
         if (!string.Equals(Kind, "Play", StringComparison.Ordinal)) return;
@@ -125,6 +130,8 @@ public sealed class SkinActionIconControl : Grid
         Button? btn = _playHostButton;
         if (btn == null)
         {
+            if (_checkedPlayHost) return;
+            _checkedPlayHost = IsLoaded;
             for (DependencyObject? p = VisualTreeHelper.GetParent(this); p != null; p = VisualTreeHelper.GetParent(p))
             {
                 if (p is Button b) { btn = b; break; }
@@ -169,44 +176,23 @@ public sealed class SkinActionIconControl : Grid
 
     private bool IsCompact => (double.IsFinite(Width) ? Width : ActualWidth) <= 22;
 
+    private int _revision;
+
     public void Refresh()
     {
+        int revision = ++_revision;
         var kind = Kind ?? "Puzzle";
         var dark = OnDarkSurface || WinUiThemeManager.IsDark;
 
         if (kind == "Play")
             UpdatePlaybackSize();
 
-        // 1. 影之刃零皮肤
         if (WinUiThemeManager.IsPhantomBlade)
         {
-            ImageSource? src = null;
-            if (kind == "Play")
-            {
-                if (!IsPause)
-                {
-                    // 裁剪透明外边距后全尺寸铺满按钮框（与原版 WPF UpdatePlaybackSize 1:1）
-                    src = LoadCroppedRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, "play")
-                          ?? (ImageSource?)LoadRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, "play");
-                }
-                else
-                {
-                    var tint = ExtractColor(Fill, dark ? DarkInkColor : LightInkColor);
-                    src = SkinGlyphControl.LoadTintedAsset("ui_1316", tint, cropAlpha: true);
-                }
-            }
-            else if (kind is "Puzzle" or "Like" or "Coin" or "Favorite")
-            {
-                src = ResolvePhantomActionBitmap(kind, dark, IsActive, Count, IsCompact);
-            }
-
-            if (src != null)
-            {
-                _vectorPath.Visibility = Visibility.Collapsed;
-                _bitmapImage.Source = src;
-                _bitmapImage.Visibility = Visibility.Visible;
-                return;
-            }
+            var pending = ResolvePhantomAsync(kind, dark);
+            if (!pending.IsCompletedSuccessfully) ShowVector(kind);
+            ApplyPhantomAsync(pending, revision, kind);
+            return;
         }
 
         // 2. 吉星派对 & 崩坏：星穹铁道皮肤（Play 保持默认矢量，其余走彩色 action_*.png）
@@ -232,6 +218,29 @@ public sealed class SkinActionIconControl : Grid
             }
         }
 
+        ShowVector(kind);
+    }
+
+    private async void ApplyPhantomAsync(Task<ImageSource?> pending, int revision, string kind)
+    {
+        try
+        {
+            var source = await pending;
+            if (revision != _revision) return;
+            if (source == null) { ShowVector(kind); return; }
+            _vectorPath.Visibility = Visibility.Collapsed;
+            _bitmapImage.Source = source;
+            _bitmapImage.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            CoreHost.ReportError(ex);
+            if (revision == _revision) ShowVector(kind);
+        }
+    }
+
+    private void ShowVector(string kind)
+    {
         // 3. 默认矢量路径回退
         _bitmapImage.Visibility = Visibility.Collapsed;
         _vectorPath.Visibility = Visibility.Visible;
@@ -254,9 +263,19 @@ public sealed class SkinActionIconControl : Grid
         _vectorPath.Fill = Fill ?? (Application.Current.Resources["BiliTextPrimaryBrush"] as Brush);
     }
 
-    private static ImageSource? ResolvePhantomActionBitmap(string kind, bool dark, bool active, int count, bool compact)
+    private async Task<ImageSource?> ResolvePhantomAsync(string kind, bool dark)
     {
         var ink = dark ? DarkInkColor : LightInkColor;
+        if (kind == "Play")
+        {
+            if (IsPause)
+                return await SkinGlyphControl.LoadTintedAssetAsync("ui_1316", ExtractColor(Fill, ink), cropAlpha: true);
+            return await LoadCroppedRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, "play")
+                ?? (ImageSource?)LoadRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, "play");
+        }
+        if (kind is not ("Puzzle" or "Like" or "Coin" or "Favorite")) return null;
+        bool compact = IsCompact, active = IsActive;
+        int count = Count;
         var asset = kind switch
         {
             "Like" => compact ? "ui_2114" : active ? "ui_0397" : "ui_0395",
@@ -267,7 +286,7 @@ public sealed class SkinActionIconControl : Grid
         };
 
         if (kind == "Like" && !compact && !active)
-            return LoadInactiveFlame(dark);
+            return await LoadInactiveFlame(dark);
 
         Color? tint = null;
         if (kind == "Like" && compact) tint = active ? PhantomPurple : ink;
@@ -276,13 +295,13 @@ public sealed class SkinActionIconControl : Grid
         else if (kind == "Puzzle") tint = ink;
 
         if (tint.HasValue)
-            return SkinGlyphControl.LoadTintedAsset(asset, tint.Value, cropAlpha: true);
+            return await SkinGlyphControl.LoadTintedAssetAsync(asset, tint.Value, cropAlpha: true);
 
-        return LoadCroppedRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, asset)
+        return await LoadCroppedRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, asset)
             ?? (ImageSource?)LoadRawSkinBitmap(WinUiThemeManager.SkinPhantomBlade, asset);
     }
 
-    private static WriteableBitmap? LoadCroppedRawSkinBitmap(string skinId, string asset)
+    private static async Task<WriteableBitmap?> LoadCroppedRawSkinBitmap(string skinId, string asset)
     {
         var key = $"{skinId}/{asset}";
         if (CroppedRawBitmapCache.TryGetValue(key, out var cached)) return cached;
@@ -292,7 +311,8 @@ public sealed class SkinActionIconControl : Grid
 
         try
         {
-            var decoded = SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Premultiplied).GetAwaiter().GetResult();
+            var decoded = await SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Premultiplied);
+            if (CroppedRawBitmapCache.TryGetValue(key, out cached)) return cached;
             if (decoded == null) return null;
             var (w, h, src) = decoded.Value;
 
@@ -355,7 +375,7 @@ public sealed class SkinActionIconControl : Grid
         }
     }
 
-    private static WriteableBitmap? LoadInactiveFlame(bool dark)
+    private static async Task<WriteableBitmap?> LoadInactiveFlame(bool dark)
     {
         if (InactiveFlameCache.TryGetValue(dark, out var cached)) return cached;
 
@@ -364,7 +384,8 @@ public sealed class SkinActionIconControl : Grid
 
         try
         {
-            var decoded = SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Straight).GetAwaiter().GetResult();
+            var decoded = await SkinGlyphControl.DecodeRawPixelsOffStaAsync(path, BitmapAlphaMode.Straight);
+            if (InactiveFlameCache.TryGetValue(dark, out cached)) return cached;
             if (decoded == null) return null;
             var (w, h, src) = decoded.Value;
 

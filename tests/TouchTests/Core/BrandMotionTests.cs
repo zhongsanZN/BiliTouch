@@ -27,10 +27,10 @@ internal static class BrandMotionTests
         check(DynamicTripleHold.Target(forward) == null && DynamicTripleHold.Target(new DynamicItem()) == null,
             "deleted and text-only posts have no triple");
         var signals = new BrandSignals();
-        BrandClip? Signal(BrandSignal s, long ms) => signals.Request(s, BrandMode.Natural, ms, true);
-        check(signals.Request(BrandSignal.Download, BrandMode.Natural, 0, false) == null &&
+        BrandClip? Signal(BrandSignal s, long ms) => signals.Request(s, BrandMode.Lively, ms, true);
+        check(signals.Request(BrandSignal.Download, BrandMode.Lively, 0, false) == null &&
               signals.Request(BrandSignal.Download, BrandMode.Static, 0, true) == null &&
-              signals.Request(BrandSignal.Download, BrandMode.Greetings, 0, true) == null &&
+              signals.Request(BrandSignal.Download, BrandMode.Period, 0, true) == null &&
               Signal(BrandSignal.Download, 1) == BrandClip.Smile, "hidden and disabled events do not consume the next signal");
         check(Signal(BrandSignal.Network, 20000) == null && Signal(BrandSignal.Network, 20001) == BrandClip.Sweat &&
               Signal(BrandSignal.Download, 90000) == null && Signal(BrandSignal.Download, 90001) == BrandClip.Smile &&
@@ -62,7 +62,7 @@ internal static class BrandMotionTests
               At(18).Clip == BrandClip.Rose && At(23).Clip == BrandClip.Sleep, "five greeting boundaries");
         check(At(23) == At(28) && At(23) != At(47), "midnight is not a new late-night greeting");
         var state = new BrandMotion();
-        foreach (var activeMode in new[] { BrandMode.Natural, BrandMode.Lively })
+        const BrandMode activeMode = BrandMode.Lively;
         {
             var startup = new BrandMotion();
             check(startup.Request(BrandCue.Greeting, activeMode, At(13), 0, false) == BrandClip.Peek &&
@@ -73,18 +73,18 @@ internal static class BrandMotionTests
         var mode = BrandMode.Static;
         BrandClip? Request(BrandCue cue, long ms, bool busy = false) => state.Request(cue, mode, At(13), ms, busy);
         check(Enum.GetValues<BrandCue>().All(c => Request(c, 0) == null), "static mode suppresses every automatic cue");
-        mode = BrandMode.Greetings;
+        mode = BrandMode.Period;
         check(Request(BrandCue.Greeting, 0, true) == null && state.FirstGreeting &&
               Request(BrandCue.Greeting, 50) == BrandClip.Drink && !state.FirstGreeting,
             "busy logo never consumes greeting");
         check(Request(BrandCue.Greeting, 18000) == null && Request(BrandCue.Refresh, 19000) == null,
             "quiet mode greets only once per period");
-        mode = BrandMode.Natural;
-        check(Request(BrandCue.Refresh, 20000) == BrandClip.Arrive && Request(BrandCue.Refresh, 79000) == null &&
+        mode = BrandMode.Lively;
+        check(Request(BrandCue.Refresh, 20000) == BrandClip.Arrive && Request(BrandCue.Refresh, 39000) == null &&
               Request(BrandCue.Refresh, 80000) == BrandClip.Arrive, "refresh keeps its own cooldown");
         foreach (var m in Enum.GetValues<BrandMode>())
         {
-            var enabled = m is BrandMode.Natural or BrandMode.Lively;
+            var enabled = m == BrandMode.Lively;
             BrandClip? D(bool t, bool h, bool c, bool v = true) => BrandMotion.RailDomain(m, v, t, h, c);
             check(D(true, true, true) == (enabled ? BrandClip.Typing : null) &&
                   D(false, true, true) == (enabled ? BrandClip.Pat : null) &&
@@ -98,16 +98,16 @@ internal static class BrandMotionTests
         state.Activity(510000);
         check(Request(BrandCue.Idle, 514000) == null && Request(BrandCue.Idle, 517000) == BrandClip.Shy,
             "idle waits for activity to settle");
-        state.Resume(1000000, mode);
+        state.Resume(1000000);
         check(Request(BrandCue.Idle, 1010000) == null, "resume does not replay old timers");
         mode = BrandMode.Lively;
         check(Request(BrandCue.Refresh, 1011000) == BrandClip.Arrive &&
               Request(BrandCue.Idle, 1011001) == null, "lively cooldown applies to one-shots, not held domains");
         check(state.Request(BrandCue.Greeting, mode, At(18), 1111000, false) == BrandClip.Rose,
             "evening greeting replaces afternoon");
-        mode = BrandMode.Natural;
+        mode = BrandMode.Lively;
         check(Request(BrandCue.Record, 1111100, true) == BrandClip.Record &&
-              Request(BrandCue.Record, 1113000) == null && Request(BrandCue.Record, 1114100) == BrandClip.Record,
+              Request(BrandCue.Record, 1112500) == null && Request(BrandCue.Record, 1114100) == BrandClip.Record,
             "island feedback takes priority over greetings and repeated drops are throttled");
         check(Request(BrandCue.Mute, 1114200) == BrandClip.Mute && Request(BrandCue.Mute, 1115200) == null,
             "explicit mute is independent of island drop cooldown");
@@ -117,7 +117,7 @@ internal static class BrandMotionTests
               Request(BrandCue.Coin, 1115280) == null, "interaction clips use independent cooldowns");
         check(Request(BrandCue.Triple, 1115300, true) == BrandClip.Ten &&
               Request(BrandCue.Triple, 1115400) == null, "triple celebrates once with ten");
-        mode = BrandMode.Greetings;
+        mode = BrandMode.Period;
         check(Request(BrandCue.Triple, 1200000) == null && Request(BrandCue.Mute, 1200000) == null && Request(BrandCue.Record, 1200000) == null,
             "greetings-only mode suppresses action feedback");
     }

@@ -32,6 +32,7 @@ public partial class App : Application
     public static string VersionText { get; } = ResolveVersionText();
     public static bool IsFreshProfile { get; private set; }
     public static bool IsAutomatedMode { get; private set; }
+    internal static bool LocalPerformanceAudit { get; private set; }
 
     internal static string? BuildIdentity => typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
 
@@ -45,7 +46,7 @@ public partial class App : Application
             return (plus > 0 ? info[..plus] : info).Trim();
         }
         var v = asm.GetName().Version;
-        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.2";
+        return v != null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "0.5.3";
     }
 
     private WinUiDispatcher? _uiDispatcher;
@@ -71,6 +72,11 @@ public partial class App : Application
         var uiAuditOut = uiAuditIdx >= 0 && uiAuditIdx + 1 < cmdArgs.Length ? cmdArgs[uiAuditIdx + 1] : null;
         IsAutomatedMode = smokeMode || !string.IsNullOrWhiteSpace(uiAuditOut);
 
+        LocalPerformanceAudit = !string.IsNullOrWhiteSpace(uiAuditOut) &&
+            (Environment.GetEnvironmentVariable("BILITOUCH_CARD_PROBE") == "1" ||
+             Environment.GetEnvironmentVariable("BILITOUCH_MOTION_PROBE") == "1" ||
+             Environment.GetEnvironmentVariable("BILITOUCH_DM_BENCH") != null);
+
         if (!IsAutomatedMode && !SingleInstanceService.Acquire())
         {
             Environment.Exit(0);
@@ -83,6 +89,7 @@ public partial class App : Application
         CoreHost.AppVersion = VersionText;
         CoreHost.UiDispatcher = _uiDispatcher;
         CoreHost.ErrorReporter = ReportError;
+        CoreHost.VideoCovers = new();
         CoreHost.ImageCacheDiagnosticsProvider = WinUiImageCache.GetDiagnosticSummary;
 
         AppPaths.Init();
@@ -130,7 +137,7 @@ public partial class App : Application
             SingleInstanceService.ShowRequested += () => _uiDispatcher?.BeginInvoke(() => WinUiTrayService.Instance.RestoreFromTray());
         }
         // The isolated audit must not steal focus from another BiliTouch window.
-        if (!string.IsNullOrWhiteSpace(uiAuditOut) && Environment.GetEnvironmentVariable("BILITOUCH_BRAND_DOMAINS_ONLY") == "1")
+        if (LocalPerformanceAudit || (!string.IsNullOrWhiteSpace(uiAuditOut) && Environment.GetEnvironmentVariable("BILITOUCH_BRAND_DOMAINS_ONLY") == "1"))
             _mainWindow.AppWindow.Show(false);
         else _mainWindow.Activate();
 

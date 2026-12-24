@@ -30,7 +30,7 @@
 
 ```bash
 dir="$(mktemp -d)" &&
-tar -xzf BiliTouch-0.5.2-linux-x64.tar.gz -C "$dir" &&
+tar -xzf BiliTouch-0.5.3-linux-x64.tar.gz -C "$dir" &&
 "$dir/install.sh"
 ```
 

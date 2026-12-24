@@ -12,7 +12,8 @@
     <UnoFeatures>Skia;WebView</UnoFeatures>
     <UnoDisableHotReload>true</UnoDisableHotReload>
     <UnoImplicitUsings>false</UnoImplicitUsings>
-    <Version>0.5.2</Version>
+    <DefineConstants>$(DefineConstants);BILITOUCH_LINUX</DefineConstants>
+    <Version>0.5.3</Version>
     <Product>BiliTouch</Product>
     <DefaultItemExcludes>$(DefaultItemExcludes);CoreLinux\**</DefaultItemExcludes>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>

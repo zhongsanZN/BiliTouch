@@ -107,6 +107,9 @@ public partial class ApiClient
 
     public ApiClient()
     {
+#if BILITOUCH_FLOW_AUDIT
+        _http = new HttpClient(FlowFixture.Instance);
+#else
         _http = new HttpClient(new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
@@ -119,6 +122,7 @@ public partial class ApiClient
         {
             Timeout = TimeSpan.FromSeconds(12)
         };
+#endif
         _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Ua);
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json, text/plain, */*");
         _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");

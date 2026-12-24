@@ -12,7 +12,7 @@ internal sealed class BrandSignals
 
     internal BrandClip? Request(BrandSignal signal, BrandMode mode, long now, bool available)
     {
-        if (!available || mode is not (BrandMode.Natural or BrandMode.Lively)) return null;
+        if (!available || mode != BrandMode.Lively) return null;
         if (_latest is long last && now - last < 20000) return null;
         var (clip, seconds) = signal switch
         {

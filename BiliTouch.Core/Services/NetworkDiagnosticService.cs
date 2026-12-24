@@ -149,6 +149,8 @@ public static class NetworkDiagnosticService
         if (!string.IsNullOrWhiteSpace(targetBvid) || targetEpId > 0)
             Emit(await CheckTargetVideoAsync(api, targetBvid, targetCid, targetEpId, ct).ConfigureAwait(false));
 
+        if (CoreHost.VideoCovers is { } covers) Emit(covers.Snapshot());
+
         var (title, conclusion, suggestions) = BuildConclusion(checks, hasProxy ? proxyAddr : null, targetBvid, targetEpId, lastError);
         return new NetworkDiagnosticReport(
             DateTimeOffset.Now,
@@ -524,7 +526,7 @@ public static class NetworkDiagnosticService
             if (!resp.IsSuccessStatusCode)
             {
                 return new DiagnosticCheckItem(
-                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    "imgcdn", "图床连通性 · 固定样图", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                     $"图床返回 HTTP {(int)resp.StatusCode}",
                     JoinDiagParts($"GET {uri.Host}{uri.AbsolutePath}", dnsTag, cacheDiag),
                     "封面图床被拦截或异常，请检查代理软件对 hdslb.com 的分流规则或尝试切换直连。");
@@ -534,7 +536,7 @@ public static class NetworkDiagnosticService
             if (fmt is not (ImageBytesFormat.Jpeg or ImageBytesFormat.Png or ImageBytesFormat.Gif or ImageBytesFormat.Bmp))
             {
                 return new DiagnosticCheckItem(
-                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                    "imgcdn", "图床连通性 · 固定样图", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                     $"返回内容异常（非原生图片格式: {fmt}, {bytes.Length}B）",
                     JoinDiagParts($"GET {uri.Host}", dnsTag, cacheDiag),
                     "图床可能被校园网认证页、安全软件或代理节点劫持，请在浏览器打开 i0.hdslb.com 核实。");
@@ -543,8 +545,8 @@ public static class NetworkDiagnosticService
             var slow = sw.ElapsedMilliseconds > 2500;
             var detail = JoinDiagParts($"HTTP 200 · {fmt} {bytes.Length}B", dnsTag, cacheDiag);
             return new DiagnosticCheckItem(
-                "imgcdn", "封面图床 (hdslb.com)", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
-                slow ? "连通正常但延迟偏高" : "图床拉取与格式校验正常",
+                "imgcdn", "图床连通性 · 固定样图", slow ? DiagnosticStatus.Warn : DiagnosticStatus.Pass, sw.ElapsedMilliseconds,
+                slow ? "连通正常但延迟偏高" : "默认头像下载与格式检查通过",
                 detail,
                 slow ? "封面图床响应超过 2.5 秒，若开启了代理建议将 hdslb.com 设为直连（DIRECT）。" : null);
         }
@@ -558,14 +560,14 @@ public static class NetworkDiagnosticService
             if (dohProbe.Ok)
             {
                 return new DiagnosticCheckItem(
-                    "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Warn, dohProbe.Ms,
+                    "imgcdn", "图床连通性 · 固定样图", DiagnosticStatus.Warn, dohProbe.Ms,
                     "默认通道连接失败，但 DoH 直连国内 IPv4 可达（客户端将自动容灾）",
                     JoinDiagParts($"主通道失败: {primaryErr}", dnsTag, $"DoH直连正常({dohProbe.Ms} ms, {dohProbe.IpPreview})", cacheDiag),
                     "建议在代理规则（如 Clash）中添加 DOMAIN-SUFFIX,hdslb.com,DIRECT，或检查本机 DNS / hosts；客户端已自动启用封面 DoH 直连兜底。");
             }
 
             return new DiagnosticCheckItem(
-                "imgcdn", "封面图床 (hdslb.com)", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
+                "imgcdn", "图床连通性 · 固定样图", DiagnosticStatus.Fail, sw.ElapsedMilliseconds,
                 "封面图床连接失败",
                 JoinDiagParts(primaryErr, dnsTag, string.IsNullOrEmpty(dohProbe.Err) ? "" : $"DoH直连亦失败: {dohProbe.Err}", cacheDiag),
                 "视频封面与头像均托管在 hdslb.com；请检查代理分流规则（建议 hdslb.com 走 DIRECT）、防火墙或 DNS。");
@@ -843,6 +845,12 @@ public static class NetworkDiagnosticService
                 "主站正常 · 封面图床异常",
                 $"主站接口正常，但封面图床 hdslb.com 探测失败：{imgCdn.Summary}，会导致视频封面与头像无法显示。",
                 tips);
+        }
+
+        if (Find("covers") is { Status: DiagnosticStatus.Fail or DiagnosticStatus.Warn } covers)
+        {
+            var title = covers.Status == DiagnosticStatus.Fail ? "视频封面加载失败" : "视频封面有异常记录";
+            return (title, covers.Summary + "。固定样图的检测结果仅代表该地址的连通性。", tips);
         }
 
         if (target?.Status == DiagnosticStatus.Pass && !string.IsNullOrWhiteSpace(lastError))

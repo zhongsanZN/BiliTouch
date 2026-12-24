@@ -26,6 +26,7 @@ public sealed partial class PlayerView
     internal double IslandProgress => _engine is { } e && e.Duration.TotalSeconds > 0 ?
         Math.Clamp(e.Position.TotalSeconds/e.Duration.TotalSeconds,0,1) : 0;
     private bool _islandParked, _islandPreview;
+    internal bool IsIslandParked => _islandParked;
     private int _coolGeneration;
     internal string ProbeStatus => _engine?.IslandDiagnostics() ?? "no engine";
     internal bool IslandAudioOnly => _engine?.IslandAudioOnly==true;
@@ -35,6 +36,7 @@ public sealed partial class PlayerView
         Owner?.SyncBrandDomains();
         _islandPreview=false;
         _engine?.SetParked(parked);
+        if (!parked && _engine != null) OnPositionChanged(_engine.Position);
         ScheduleIslandCooling();
     }
     internal void PreviewIsland(bool active)

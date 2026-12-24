@@ -342,9 +342,17 @@ public sealed partial class MainWindow : Window
         _prewarmTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _prewarmTimer.Tick += (_, _) =>
         {
-            _prewarmTimer?.Stop();
+            if (_prewarmTimer == null) return;
+            if (_playerWindow == null && !IsTabletPortrait && RootGrid.IsLoaded &&
+                (_homePage.LastScrollTick != 0 && Environment.TickCount64 - _homePage.LastScrollTick < 450 ||
+                 WinUiSeamlessTransition.IsEntryMorphRunning || WinUiSeamlessTransition.IsReturnMorphRunning))
+            {
+                _prewarmTimer.Interval = TimeSpan.FromMilliseconds(550);
+                return;
+            }
+            _prewarmTimer.Stop();
             _prewarmTimer = null;
-            if (_playerWindow == null && !IsTabletPortrait)
+            if (_playerWindow == null && !IsTabletPortrait && RootGrid.IsLoaded)
             {
                 try
                 {
@@ -435,6 +443,13 @@ public sealed partial class MainWindow : Window
             return;
         }
         var pending = WinUiSeamlessTransition.PeekPending(bvid);
+        PlayerView.InitialStream? initial = null;
+        bool handedOff = false;
+        void PrepareStream(Task<(bool ok, string? err, VideoDetail? data)> detail)
+        {
+            initial = new PlayerView.InitialStream();
+            _ = initial.PrepareAsync(detail, bvid, cid, epId, () => !handedOff && openGen == _openVideoGen);
+        }
 
         if (IsTabletPortrait)
         {
@@ -442,12 +457,13 @@ public sealed partial class MainWindow : Window
                 WinUiSeamlessTransition.TryConsume(bvid, this, RootGrid, out var tabAnchor, out _))
             {
                 var detailTask = checkedDetail ?? CoreSvc.Api.GetVideoAsync(bvid);
+                PrepareStream(detailTask);
                 var shellDip = new Windows.Foundation.Rect(0, 0, RootGrid.ActualWidth, RootGrid.ActualHeight);
                 var stageDip = WinUiSeamlessTransition.ComputeTargetVideoStageDip(
                     RootGrid.ActualWidth, RootGrid.ActualHeight, isTabletPortrait: true,
                     tabAnchor.VideoWidth, tabAnchor.VideoHeight, tabAnchor.CoverImage);
 
-                WinUiSeamlessTransition.PlayEntryMorph(
+                var startedTablet = WinUiSeamlessTransition.PlayEntryMorph(
                     this,
                     RootGrid,
                     tabAnchor,
@@ -467,15 +483,18 @@ public sealed partial class MainWindow : Window
                         var p = EnsureEmbeddedPlayer();
                         EmbeddedPlayerHost.Visibility = Visibility.Visible;
                         p.PlaySeamlessRevealSideGlide();
-                        _ = p.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice);
+                        handedOff = true;
+                        _ = p.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice, initial: initial);
                         DismissAfterTwoFrames(dismissOverlay);
                     });
-                return;
+                if (startedTablet) return;
+                checkedDetail = detailTask;
             }
 
             var pDirect = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
-            _ = pDirect.PlayBvidAsync(bvid, title, cid, epId, notice: notice);
+            handedOff = true;
+            _ = pDirect.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial);
             return;
         }
 
@@ -495,6 +514,8 @@ public sealed partial class MainWindow : Window
             WinUiSeamlessTransition.TryConsume(bvid, this, RootGrid, out var deskAnchor, out _))
         {
             var detailTask = checkedDetail ?? CoreSvc.Api.GetVideoAsync(bvid);
+            checkedDetail = detailTask;
+            PrepareStream(detailTask);
 
             // 若开启竖屏优化且卡片未自带视频尺寸，最多等待 95ms（B 站 view 接口常规 40-80ms 即回包），
             // 让竖屏视频首帧直接锁定三列竖屏布局，零中途变轨、零横竖屏跳变！
@@ -598,7 +619,8 @@ public sealed partial class MainWindow : Window
                             win.ApplyPreloadedDetailWhileCloaked(detailTask.Result.data);
                         revealed = true;
                         win.RevealAtomicallyAfterPreRender();
-                        _ = win.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice);
+                        handedOff = true;
+                        _ = win.PlayBvidAsync(bvid, title, cid, epId, detailTask, skipInternalMorph: true, notice: notice, initial: initial);
                         DismissAfterTwoFrames(dismissOverlay);
                     }
 
@@ -620,7 +642,8 @@ public sealed partial class MainWindow : Window
         }
 
         var directWin = EnsureDesktopPlayerWindow(activate: true);
-        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice);
+        handedOff = true;
+        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial);
     }
 
     private static void DismissAfterTwoFrames(Action dismiss)
@@ -1342,7 +1365,7 @@ public sealed partial class MainWindow : Window
             _visibleTopLevelPage = targetPage;
             if (!HomeBrand.Looping) HomeBrand.Reset();
             SyncBrandMotion();
-            _settingsPage?.StopBrandPreview();
+            if (_settingsPage != targetPage) _settingsPage?.StopBrandPreview();
         }
         else if (targetPage.Visibility != Visibility.Visible)
         {

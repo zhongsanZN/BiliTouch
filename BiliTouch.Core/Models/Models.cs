@@ -1045,6 +1045,11 @@ public class CommentItem : System.ComponentModel.INotifyPropertyChanged
             .ThenByDescending(static r => r.Ctime)
             .ThenByDescending(static r => r.Rpid);
 
+    // 详情排序只影响已加载回复的展示，不改变主评论预览或下一页游标。
+    public IEnumerable<CommentItem> OrderedDetailReplies(bool byHot) => byHot
+        ? OrderRepliesByHotPriority(Replies)
+        : Replies.OrderBy(static r => r.Ctime).ThenBy(static r => r.Rpid);
+
     /// <summary>
     /// 把 <see cref="PreviewReplies"/> 同步成 <see cref="Replies"/> 的前几条（默认按热门回复优先级推送）。
     /// 列表方框只展示预览, 详情页/自动补全只动 <see cref="Replies"/>;
@@ -1576,7 +1581,7 @@ public class AppSettings
 
     public AppTheme ThemeMode { get; set; } = AppTheme.System;
     public string SkinId { get; set; } = "";
-    public Services.BrandMode BrandMotionMode { get; set; } = Services.BrandMode.Natural;
+    public Services.BrandMode BrandMotionMode { get; set; } = Services.BrandMode.Lively;
     public bool SkinEffects { get; set; } = true;
     public bool SkinUseAccent { get; set; } = true;
     /// <summary>

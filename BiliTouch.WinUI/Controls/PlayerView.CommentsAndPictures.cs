@@ -22,6 +22,8 @@ public sealed partial class PlayerView
 {
     // ---- 1. 评论详情（楼中楼）状态 ----
     private CommentItem? _detailThreadRoot;
+    private bool _detailByHot;
+    private int _detailLoadGeneration;
     private double _savedCommentScrollOffset;
     private string _savedCommentTabLabel = "评论";
     private bool _composerOpen;
@@ -252,7 +254,17 @@ public sealed partial class PlayerView
             {
                 SetReplyTarget(detailRoot, detailRoot, openPanel: false, focus: false);
                 ShowHud(string.IsNullOrWhiteSpace(res.SuccessToast) ? "回复发送成功" : res.SuccessToast);
-                await ReloadDetailThreadRepliesAsync(detailRoot);
+                if (res.Reply is { Rpid: > 0 } posted)
+                {
+                    if (!detailRoot.Replies.Any(r => r.Rpid == posted.Rpid))
+                    {
+                        detailRoot.Replies.Add(posted);
+                        detailRoot.ReplyCount = Math.Max(detailRoot.ReplyCount + 1, detailRoot.Replies.Count);
+                        detailRoot.SyncPreviewReplies(prioritizeHot: _commentSort != 2);
+                        RebuildDetailRepliesUi(detailRoot);
+                    }
+                }
+                else await LoadDetailRepliesAsync(detailRoot, reload: true);
             }
             else
             {
@@ -321,8 +333,9 @@ public sealed partial class PlayerView
             _savedCommentTabLabel = SideTabComments.Content?.ToString() ?? "评论";
         }
 
+        CancelDetailLoad();
         _detailThreadRoot = threadRoot;
-        SortRepliesInPlace(threadRoot);
+        _detailByHot = false;
 
         var focusCtrl = new CommentItemControl
         {
@@ -392,117 +405,112 @@ public sealed partial class PlayerView
             });
         }
         else if (threadRoot.HasMoreReplies)
-            _ = AutoCompleteThreadRepliesAsync(threadRoot);
+            _ = LoadDetailRepliesAsync(threadRoot, pages: 3);
+    }
+
+    private void OnDetailTimeClick(object sender, RoutedEventArgs e) => SetDetailSort(false);
+    private void OnDetailHotClick(object sender, RoutedEventArgs e) => SetDetailSort(true);
+
+    private void SetDetailSort(bool byHot)
+    {
+        if (_detailThreadRoot == null || _detailByHot == byHot) return;
+        _detailByHot = byHot;
+        RebuildDetailRepliesUi(_detailThreadRoot);
     }
 
     private void RebuildDetailRepliesUi(CommentItem root)
     {
-        DetailRepliesStack.Children.Clear();
+        CommentItemControl.UpdateReplySortButtons(DetailTimeBtn, DetailHotBtn, _detailByHot);
         var total = Math.Max(root.ReplyCount, root.Replies.Count);
         CommentDetailCountText.Text = total > 0 ? $"相关回复共 {total} 条" : "暂无回复";
 
-        foreach (var r in root.Replies)
+        // 按模型复用已绑定控件，翻页仅插入新回复，排序不重建头像、富文本和图片。
+        var children = DetailRepliesStack.Children;
+        var realized = new Dictionary<CommentItem, CommentItemControl>();
+        foreach (var ctrl in children.OfType<CommentItemControl>())
+            if (ctrl.Item != null) realized[ctrl.Item] = ctrl;
+        int index = 0;
+        foreach (var reply in root.OrderedDetailReplies(_detailByHot))
         {
-            var ctrl = new CommentItemControl { IsDetailReplyMode = true, Item = r };
-            WireCommentControlEvents(ctrl, r, _activeAid, isDetailReply: true);
-            DetailRepliesStack.Children.Add(ctrl);
+            if (!realized.TryGetValue(reply, out var ctrl))
+            {
+                ctrl = new CommentItemControl { IsDetailReplyMode = true, Item = reply };
+                WireCommentControlEvents(ctrl, reply, _activeAid, isDetailReply: true);
+            }
+            else if (index < children.Count && ReferenceEquals(children[index], ctrl))
+            {
+                index++;
+                continue;
+            }
+            else children.Remove(ctrl);
+            children.Insert(index++, ctrl);
         }
+        while (children.Count > index) children.RemoveAt(children.Count - 1);
 
-        BtnMoreDetailReplies.Content = string.IsNullOrEmpty(root.ReplyMoreText) ? "展开更多回复" : root.ReplyMoreText;
+        BtnMoreDetailReplies.Content = root.IsLoadingReplies ? "正在加载回复…" : root.ReplyMoreText;
+        BtnMoreDetailReplies.IsEnabled = !root.IsLoadingReplies;
         BtnMoreDetailReplies.Visibility = root.HasMoreReplies ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void SortRepliesInPlace(CommentItem root)
+    private void CancelDetailLoad()
     {
-        var prioritizeHot = _commentSort != 2;
-        if (root.Replies.Count >= 2)
-        {
-            var ordered = prioritizeHot
-                ? CommentItem.OrderRepliesByHotPriority(root.Replies).ToList()
-                : root.Replies.OrderByDescending(r => r.Ctime).ThenByDescending(r => r.Rpid).ToList();
-            for (var i = 0; i < ordered.Count; i++)
-            {
-                var idx = root.Replies.IndexOf(ordered[i]);
-                if (idx != i) root.Replies.Move(idx, i);
-            }
-        }
-        root.SyncPreviewReplies(prioritizeHot: prioritizeHot);
+        ++_detailLoadGeneration;
+        if (_detailThreadRoot != null) _detailThreadRoot.IsLoadingReplies = false;
     }
 
-    private async Task AutoCompleteThreadRepliesAsync(CommentItem root)
+    private async Task LoadDetailRepliesAsync(CommentItem root, int pages = 1, bool reload = false)
     {
-        var aidAtStart = _activeAid;
-        var guard = 0;
+        if (_disposed || _activeAid <= 0 || (root.IsLoadingReplies && !reload)) return;
+        var generation = ++_detailLoadGeneration;
+        var aid = _activeAid;
+        var account = CoreSvc.Session.CaptureAccount();
+        bool Current() => !_disposed && generation == _detailLoadGeneration && aid == _activeAid &&
+            IsCommentDetailOpen && ReferenceEquals(_detailThreadRoot, root);
+        root.IsLoadingReplies = true;
+        BtnMoreDetailReplies.IsEnabled = false;
+        BtnMoreDetailReplies.Content = "正在加载回复…";
+        var failed = false;
         try
         {
-            while (!_disposed && root.HasMoreReplies && guard++ < 3)
+            for (var i = 0; i < pages && (reload || root.HasMoreReplies); i++)
             {
-                var (_, _, more) = await CoreSvc.Api.GetReplyRepliesAsync(aidAtStart, root.Rpid, pn: root.RepliesNextPage, ps: 20);
-                if (_disposed || _activeAid != aidAtStart || !IsCommentDetailOpen || !ReferenceEquals(_detailThreadRoot, root)) return;
-                if (more.Count == 0)
+                var page = reload ? 1 : root.RepliesNextPage;
+                var result = await CoreSvc.Api.GetReplyRepliesAsync(aid, root.Rpid, pn: page, ps: 20);
+                if (!Current() || !account.IsCurrent) return;
+                if (!result.ok) { failed = true; break; }
+                if (result.items.Count == 0)
                 {
                     root.ReplyCount = root.Replies.Count;
                     break;
                 }
-                root.RepliesNextPage++;
+                if (!reload) root.RepliesNextPage = page + 1;
                 var seen = new HashSet<long>(root.Replies.Select(x => x.Rpid));
-                var added = 0;
-                foreach (var r in more)
-                {
-                    if (r.Rpid > 0 && seen.Add(r.Rpid)) { root.Replies.Add(r); added++; }
-                }
-                if (added == 0) break;
-                await Task.Yield();
-            }
-            if (_disposed || !IsCommentDetailOpen || !ReferenceEquals(_detailThreadRoot, root)) return;
-            SortRepliesInPlace(root);
-            RebuildDetailRepliesUi(root);
-        }
-        catch { }
-    }
-
-    private async Task ReloadDetailThreadRepliesAsync(CommentItem root)
-    {
-        var aidAtStart = _activeAid;
-        var (_, _, list) = await CoreSvc.Api.GetReplyRepliesAsync(aidAtStart, root.Rpid, pn: 1, ps: 20);
-        if (_disposed || _activeAid != aidAtStart || list.Count == 0) return;
-        root.RepliesNextPage = 2;
-        root.Replies.Clear();
-        var seen = new HashSet<long>();
-        foreach (var r in list)
-            if (r.Rpid > 0 && seen.Add(r.Rpid)) root.Replies.Add(r);
-        if (root.ReplyCount < root.Replies.Count) root.ReplyCount = root.Replies.Count;
-        SortRepliesInPlace(root);
-        if (IsCommentDetailOpen && ReferenceEquals(_detailThreadRoot, root))
-            RebuildDetailRepliesUi(root);
-    }
-
-    private async void OnLoadMoreDetailRepliesClick(object sender, RoutedEventArgs e)
-    {
-        var root = _detailThreadRoot;
-        if (_disposed || root == null || _activeAid <= 0 || root.IsLoadingReplies) return;
-        root.IsLoadingReplies = true;
-        BtnMoreDetailReplies.IsEnabled = false;
-        try
-        {
-            var (_, _, more) = await CoreSvc.Api.GetReplyRepliesAsync(_activeAid, root.Rpid, pn: root.RepliesNextPage, ps: 20);
-            if (_disposed) return;
-            root.RepliesNextPage++;
-            var seen = new HashSet<long>(root.Replies.Select(x => x.Rpid));
-            foreach (var r in more)
-                if (r.Rpid > 0 && seen.Add(r.Rpid)) root.Replies.Add(r);
-            if (more.Count == 0 || root.Replies.Count >= root.ReplyCount)
-                root.ReplyCount = root.Replies.Count;
-            SortRepliesInPlace(root);
-            if (IsCommentDetailOpen && ReferenceEquals(_detailThreadRoot, root))
+                foreach (var reply in result.items)
+                    if (reply.Rpid > 0 && seen.Add(reply.Rpid)) root.Replies.Add(reply);
+                root.ReplyCount = Math.Max(root.ReplyCount, root.Replies.Count);
+                root.SyncPreviewReplies(prioritizeHot: _commentSort != 2);
+                // 每页返回即可阅读，沿用用户等待期间选择的顺序。
                 RebuildDetailRepliesUi(root);
+            }
         }
-        catch (Exception ex) { CoreHost.ReportError(ex); }
+        catch (Exception ex) { failed = true; CoreHost.ReportError(ex); }
         finally
         {
-            root.IsLoadingReplies = false;
-            if (!_disposed) BtnMoreDetailReplies.IsEnabled = true;
+            if (Current())
+            {
+                root.IsLoadingReplies = false;
+                root.NotifyRepliesChanged();
+                BtnMoreDetailReplies.IsEnabled = true;
+                BtnMoreDetailReplies.Visibility = root.HasMoreReplies ? Visibility.Visible : Visibility.Collapsed;
+                BtnMoreDetailReplies.Content = failed ? "加载失败，点击重试" : root.ReplyMoreText;
+                if (failed && !root.HasMoreReplies) ShowHud("回复刷新失败");
+            }
         }
+    }
+
+    private void OnLoadMoreDetailRepliesClick(object sender, RoutedEventArgs e)
+    {
+        if (_detailThreadRoot is { } root) _ = LoadDetailRepliesAsync(root);
     }
 
     private void OnViewConversationRequested(CommentItem reply)
@@ -527,6 +535,7 @@ public sealed partial class PlayerView
         if (!IsCommentDetailOpen) return;
         CloseCommentPicture();
         var closingRpid = _detailThreadRoot?.Rpid ?? 0;
+        CancelDetailLoad();
         _detailThreadRoot?.TrimRepliesToPreview();
         _detailThreadRoot = null;
 

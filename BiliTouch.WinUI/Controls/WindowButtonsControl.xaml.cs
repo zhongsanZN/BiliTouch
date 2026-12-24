@@ -86,8 +86,11 @@ public sealed partial class WindowButtonsControl : UserControl
     private Brush EffectiveHoverBrush =>
         CustomHoverBrush ?? (Application.Current.Resources["BiliControlFillHoverBrush"] as Brush) ?? new SolidColorBrush(Colors.Gray);
 
+    private int _closeRevision;
+
     public void RefreshVisuals()
     {
+        var revision = ++_closeRevision;
         if (_windowClosed) return;
         var icon = EffectiveIconBrush;
         MinGlyph.Foreground = icon;
@@ -107,8 +110,19 @@ public sealed partial class WindowButtonsControl : UserControl
             var tint = closeBrush?.Color ?? (WinUiThemeManager.IsDark
                 ? Windows.UI.Color.FromArgb(255, 244, 244, 244)
                 : Windows.UI.Color.FromArgb(255, 26, 26, 26));
-            PhantomCloseImg.Source = SkinGlyphControl.LoadTintedAsset("close-icon", tint, cropAlpha: false);
+            LoadCloseIconAsync(tint, revision);
         }
+    }
+
+    private async void LoadCloseIconAsync(Windows.UI.Color tint, int revision)
+    {
+        var pending = SkinGlyphControl.LoadTintedAssetAsync("close-icon", tint, cropAlpha: false);
+        if (!pending.IsCompletedSuccessfully && PhantomCloseImg.Source == null)
+            CloseGlyph.Visibility = Visibility.Visible;
+        var icon = await pending;
+        if (_windowClosed || revision != _closeRevision) return;
+        PhantomCloseImg.Source = icon;
+        CloseGlyph.Visibility = icon == null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateMaxGlyph()

@@ -19,6 +19,7 @@ using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Windows.Foundation;
 using Windows.Graphics.DirectX;
+using Windows.Graphics.Imaging;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Storage.Streams;
 using Windows.UI;
@@ -143,12 +144,14 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         bool hasPendingImages = false)
     {
         public CanvasRenderTarget Target { get; } = target;
+        public Rect SourceRect { get; } = target.Bounds;
         public float DipWidth { get; } = dipWidth;
         public float DipHeight { get; } = dipHeight;
         public float PadX { get; } = padX;
         public float PadY { get; } = padY;
         public long LastUsedFrame { get; set; } = lastUsedFrame;
         public bool HasPendingImages { get; } = hasPendingImages;
+        public int Revision { get; set; }
     }
 
     private const int MaxCachedSprites = 384;
@@ -189,7 +192,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
     private double _lastMeasuredFps;
     private double _lastDrawMs;
     private Action? _wakeRender;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public DanmakuEngine Engine => _engine;
     public double MeasuredFps => _lastMeasuredFps;
@@ -397,32 +400,81 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             return null;
         }
 
-        if (_emoteBitmapCache.Count >= MaxEmoteBitmaps)
-        {
-            foreach (var kv in _emoteBitmapCache)
-                try { kv.Value?.Dispose(); } catch { }
-            _emoteBitmapCache.Clear();
-        }
+        // 严禁在 D3D 即时上下文锁内等待流写入或系统图片解码。
+        pending = true;
+        if (_decoding.Count < 4 && _decoding.Add(url))
+            _ = Task.Run(() => DecodeEmoteAsync(url, bytes));
+        return null;
+    }
 
+    // 后台只操作托管字节与 WIC，设备关闭、切换 HDR 时不会有后台任务访问旧设备。
+    private readonly HashSet<string> _decoding = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<(string Key, byte[]? Pixels, int Width, int Height)> _decoded = new();
+    private int _emoteRevision;
+
+    private async Task DecodeEmoteAsync(string url, byte[] bytes)
+    {
+        byte[]? pixels = null;
+        int width = 0, height = 0;
         try
         {
-            using var ras = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(ras.GetOutputStreamAt(0)))
+            using var stream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
             {
                 writer.WriteBytes(bytes);
-                writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                await writer.StoreAsync();
                 writer.DetachStream();
             }
-            ras.Seek(0);
-            var bmp = CanvasBitmap.LoadAsync(_canvasDevice, ras).AsTask().GetAwaiter().GetResult();
-            _emoteBitmapCache[url] = bmp;
-            return bmp;
+            stream.Seek(0);
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            // 控制解码暂存量，普通表情按原始分辨率保留。
+            var scale = Math.Min(1.0, 1024.0 / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+            width = Math.Max(1, (int)Math.Round(decoder.PixelWidth * scale));
+            height = Math.Max(1, (int)Math.Round(decoder.PixelHeight * scale));
+            var transform = new BitmapTransform { ScaledWidth = (uint)width, ScaledHeight = (uint)height };
+            var result = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+                transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb);
+            pixels = result.DetachPixelData();
         }
-        catch
+        catch { } // 不支持的格式继续显示原文字。
+        if (_disposed) return;
+        _decoded.Enqueue((url, pixels, width, height));
+        InvalidateOverlay();
+    }
+
+    private void CommitEmotes()
+    {
+        while (_decoded.TryDequeue(out var decoded))
         {
-            _emoteBitmapCache[url] = null;
-            return null;
+            _decoding.Remove(decoded.Key);
+            if (_emoteBitmapCache.Count >= MaxEmoteBitmaps)
+            {
+                foreach (var kv in _emoteBitmapCache)
+                    try { kv.Value?.Dispose(); } catch { }
+                _emoteBitmapCache.Clear();
+            }
+            CanvasBitmap? bitmap = null;
+            try
+            {
+                if (decoded.Pixels is { } bgra && bgra.Length == decoded.Width * decoded.Height * 4)
+                    bitmap = CanvasBitmap.CreateFromBytes(_canvasDevice!, bgra, decoded.Width, decoded.Height,
+                        DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
+            }
+            catch { }
+            _emoteBitmapCache[decoded.Key] = bitmap;
+            _emoteRevision++;
         }
+    }
+
+    private readonly Dictionary<(string Text, DanmakuEmoteInfo? Sticker, IReadOnlyDictionary<string, DanmakuEmoteInfo>? Inline), string> _signatures = new();
+
+    private string GetEmoteSignature(in ActiveDanmakuItem item)
+    {
+        if (item.Sticker == null && item.InlineEmotes == null) return "";
+        var key = (item.Text, item.Sticker, item.InlineEmotes);
+        if (_signatures.TryGetValue(key, out var cached)) return cached;
+        if (_signatures.Count >= MaxCachedSprites) _signatures.Clear();
+        return _signatures[key] = BuildEmoteSignature(in item);
     }
 
     private static string BuildEmoteSignature(in ActiveDanmakuItem item)
@@ -500,11 +552,11 @@ public sealed class D3D11DanmakuCompositor : IDisposable
     /// 在 SwapChain ResizeBuffers 或引擎销毁前释放缓存的离屏合成 RenderTarget 并收缩 D2D 显存池，
     /// 彻底避免每帧 COM 句柄高频释放竞态导致的 SharpGen ComObject.DisposeCore 0xc0000005 闪退。
     /// </summary>
-    public void ReleaseCachedSurface()
+    public void ReleaseCachedSurface(bool resizeOnly = false)
     {
         _cachedSurfaceTexPtr = IntPtr.Zero;
         _cachedSurfaceDpi = 0f;
-        ClearRenderCaches();
+        if (!resizeOnly) ClearRenderCaches();
         try { _cachedSubtitleLayout?.Dispose(); } catch { }
         _cachedSubtitleLayout = null;
         _cachedSubtitleText = "";
@@ -514,7 +566,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         _cachedWinrtSurface = null;
         try { _cachedDxgiSurface?.Dispose(); } catch { }
         _cachedDxgiSurface = null;
-        try { _canvasDevice?.Trim(); } catch { }
+        if (!resizeOnly) { try { _canvasDevice?.Trim(); } catch { } }
     }
 
     private void ClearRenderCaches()
@@ -522,6 +574,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         foreach (var sp in _spriteCache.Values)
             try { sp.Target.Dispose(); } catch { }
         _spriteCache.Clear();
+        _signatures.Clear();
         foreach (var br in _brushCache.Values)
             try { br.Dispose(); } catch { }
         _brushCache.Clear();
@@ -570,9 +623,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         var hasSticker = item.Sticker != null && !string.IsNullOrWhiteSpace(item.Sticker.Url);
         if (_canvasDevice == null || (string.IsNullOrEmpty(item.Text) && !hasSticker)) return null;
         var fontSizeQuarter = Math.Clamp((int)MathF.Round(item.FontSize * 4f), 32, 256);
-        var fmt = GetDanmakuTextFormat(fontSizeQuarter);
-        if (fmt == null) return null;
-        var emoteSig = BuildEmoteSignature(in item);
+        var emoteSig = GetEmoteSignature(in item);
         var key = new DanmakuSpriteKey(
             item.Text ?? "",
             item.ColorRgb & 0xFFFFFFu,
@@ -592,7 +643,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 return cached;
             }
             // 若此前贴纸/内联表情仍在下载，检查是否已就绪；就绪则重建高清贴图精灵
-            if (!AnyEmoteNewlyReady(in item))
+            if (!AnyEmoteNewlyReady(in item, cached.Revision))
             {
                 cached.LastUsedFrame = frameSeq;
                 return cached;
@@ -601,6 +652,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             try { cached.Target.Dispose(); } catch { }
         }
 
+        var fmt = GetDanmakuTextFormat(fontSizeQuarter);
+        if (fmt == null) return null;
         if (hasSticker)
             return CreateStickerSprite(key, in item, fmt, surfaceFmt, isHdrScRgb, showOutline, dpi, frameSeq);
 
@@ -663,12 +716,14 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         return entry;
     }
 
-    private bool AnyEmoteNewlyReady(in ActiveDanmakuItem item)
+    private bool AnyEmoteNewlyReady(in ActiveDanmakuItem item, int revision)
     {
+        if (revision != _emoteRevision) return true;
+        if (_decoding.Count >= 4) return false;
         if (item.Sticker != null && !string.IsNullOrWhiteSpace(item.Sticker.Url))
         {
             var u = NormalizeEmoteUrl(item.Sticker.Url);
-            return _emoteBitmapCache.ContainsKey(u) || EmoteBytesCache.ContainsKey(u) || EmoteFailedUntil.ContainsKey(u);
+            return !_decoding.Contains(u) && (EmoteBytesCache.ContainsKey(u) || EmoteFailedUntil.ContainsKey(u));
         }
         if (item.InlineEmotes is { Count: > 0 } && !string.IsNullOrEmpty(item.Text))
         {
@@ -676,7 +731,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             {
                 if (!item.Text.Contains(kv.Key, StringComparison.Ordinal)) continue;
                 var u = NormalizeEmoteUrl(kv.Value.Url);
-                if (EmoteBytesCache.ContainsKey(u) && !_emoteBitmapCache.ContainsKey(u))
+                if (!_decoding.Contains(u) && EmoteBytesCache.ContainsKey(u) && !_emoteBitmapCache.ContainsKey(u))
                     return true;
             }
         }
@@ -726,6 +781,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 throw;
             }
             var entry = new CachedDanmakuSprite(spriteRt, dipW, dipH, padX, effectivePadY, frameSeq, hasPendingImages: false);
+            entry.Revision = _emoteRevision;
             _spriteCache[key] = entry;
             return entry;
         }
@@ -764,6 +820,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             throw;
         }
         var fEntry = new CachedDanmakuSprite(fRt, fDipW, fDipH, fPadX, fPadY, frameSeq, hasPendingImages: false);
+        fEntry.Revision = _emoteRevision;
         _spriteCache[key] = fEntry;
         return fEntry;
     }
@@ -893,6 +950,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             var laneH = item.FontSize * 1.34f;
             var effectivePadY = padY + MathF.Max(0f, (maxH - laneH) * 0.4f);
             var entry = new CachedDanmakuSprite(spriteRt, dipW, dipH, padX, effectivePadY, frameSeq, hasPendingImages: hasPending);
+            entry.Revision = _emoteRevision;
             _spriteCache[key] = entry;
             return entry;
         }
@@ -946,7 +1004,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
         if (_cachedRenderTarget != null && _cachedSurfaceTexPtr == ptr && MathF.Abs(_cachedSurfaceDpi - dpi) < 0.25f)
             return _cachedRenderTarget;
 
-        ReleaseCachedSurface();
+        ReleaseCachedSurface(resizeOnly: true);
 
         _cachedDxgiSurface = targetTex.QueryInterface<IDXGISurface>();
         var hr = CreateDirect3D11SurfaceFromDXGISurface(_cachedDxgiSurface.NativePointer, out var surfacePtr);
@@ -994,8 +1052,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             {
                 LastStepTime = mediaTime;
                 var items = _engine.Step(mediaTime, wallDelta, dipWidth, dipHeight, _isPlaying);
-                for (var i = 0; i < items.Count; i++)
-                    _frameSnapshot.Add(items[i]);
+                if (items is List<ActiveDanmakuItem> list) _frameSnapshot.AddRange(list);
+                else for (var i = 0; i < items.Count; i++) _frameSnapshot.Add(items[i]);
             }
             showOutline = _engine.ShowOutline;
             fontSize = _engine.BaseFontSize;
@@ -1016,6 +1074,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
 
         var startTs = Stopwatch.GetTimestamp();
 
+        if (!_decoded.IsEmpty) CommitEmotes();
         var subScale = Math.Clamp(CoreSvc.Settings.SubtitleFontScalePercent, 75, 200) / 100f;
         EnsureTextFormats(Math.Clamp(dipHeight * 0.036f * subScale, 12f, 60f));
 
@@ -1027,9 +1086,8 @@ public sealed class D3D11DanmakuCompositor : IDisposable
 
         using (var ds = rt.CreateDrawingSession())
         {
-            for (var i = 0; i < _frameSnapshot.Count; i++)
+            foreach (ref readonly var item in CollectionsMarshal.AsSpan(_frameSnapshot))
             {
-                var item = _frameSnapshot[i];
                 if (item.CurrentOpacity <= 0.01f) continue;
 
                 var x = item.CurrentX;
@@ -1039,7 +1097,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 var sprite = GetOrCreateDanmakuSprite(in item, surfaceFmt, isHdrScRgb, showOutline, dpi, frameSeq);
                 if (sprite == null) continue;
                 var dstRect = new Rect(x - sprite.PadX, y - sprite.PadY, sprite.DipWidth, sprite.DipHeight);
-                ds.DrawImage(sprite.Target, dstRect, sprite.Target.Bounds, Math.Clamp(item.CurrentOpacity, 0f, 1f), CanvasImageInterpolation.Linear);
+                ds.DrawImage(sprite.Target, dstRect, sprite.SourceRect, Math.Clamp(item.CurrentOpacity, 0f, 1f), CanvasImageInterpolation.Linear);
             }
 
             if (!string.IsNullOrEmpty(subtitle) && _subtitleFormat != null)
@@ -1152,8 +1210,6 @@ public sealed class D3D11DanmakuCompositor : IDisposable
                 try { f.Dispose(); } catch { }
             _textFormats.Clear();
         }
-        var fontFamily = ResolveCanvasFontFamily(fontId);
-
         if (_subtitleFormat == null || fontChanged || MathF.Abs(_cachedSubtitleSize - subtitleSize) >= 0.5f)
         {
             try { _cachedSubtitleLayout?.Dispose(); } catch { }
@@ -1163,7 +1219,7 @@ public sealed class D3D11DanmakuCompositor : IDisposable
             _cachedSubtitleSize = subtitleSize;
             _subtitleFormat = new CanvasTextFormat
             {
-                FontFamily = fontFamily,
+                FontFamily = ResolveCanvasFontFamily(fontId),
                 FontSize = subtitleSize,
                 FontWeight = Microsoft.UI.Text.FontWeights.Medium,
                 HorizontalAlignment = CanvasHorizontalAlignment.Center,

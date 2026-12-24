@@ -135,10 +135,9 @@
                                 <controls:BrandMark x:Name="BrandSample" Grid.RowSpan="2" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="1" Text="首页图标表情" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <ComboBox Grid.Column="2" x:Name="BrandModeBox" MinWidth="124"
-                                          AutomationProperties.Name="首页图标表情频率" SelectionChanged="OnBrandModeChanged">
+                                          AutomationProperties.Name="首页图标模式" SelectionChanged="OnBrandModeChanged">
                                     <ComboBoxItem Content="静态" />
-                                    <ComboBoxItem Content="仅问候" />
-                                    <ComboBoxItem Content="自然" />
+                                    <ComboBoxItem Content="时段动画" />
                                     <ComboBoxItem Content="活泼" />
                                 </ComboBox>
                                 <TextBlock x:Name="BrandModeHint" Grid.Column="1" Grid.Row="1" TextWrapping="Wrap" VerticalAlignment="Center"

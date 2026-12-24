@@ -125,6 +125,23 @@ public static class NetworkDiagnosticDialog
         }
 
         rootStack.Children.Add(summaryBanner);
+        var coverSlot = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        if (CoreHost.VideoCovers is { } covers)
+        {
+            rootStack.Children.Add(coverSlot);
+            var copy = new Button { Content = "复制封面记录", HorizontalAlignment = HorizontalAlignment.Right };
+            copy.Click += (_, _) =>
+            {
+                var item = covers.Snapshot(8);
+                coverSlot.Content = BuildCheckCard(covers.Snapshot());
+                var data = new DataPackage();
+                data.SetText($"BiliTouch {App.VersionText} · {Environment.OSVersion} · {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n" +
+                    $"{item.Name} · {item.Summary}\n{item.Detail}");
+                Clipboard.SetContent(data);
+                AppShell.ShowToast("已复制封面记录");
+            };
+            rootStack.Children.Add(copy);
+        }
         rootStack.Children.Add(itemsStack);
         rootStack.Children.Add(suggestionsHeader);
         rootStack.Children.Add(suggestionsStack);
@@ -205,7 +222,7 @@ public static class NetworkDiagnosticDialog
             {
                 textCol.Children.Add(new TextBlock
                 {
-                    Text = item.Detail,
+                    Text = item.Key == "covers" ? item.Detail.Split('\n')[0].TrimEnd() : item.Detail,
                     FontSize = 11,
                     Foreground = tertiaryBrush,
                     TextWrapping = TextWrapping.Wrap
@@ -252,6 +269,7 @@ public static class NetworkDiagnosticDialog
             dlg.IsPrimaryButtonEnabled = false;
             dlg.IsSecondaryButtonEnabled = false;
             itemsStack.Children.Clear();
+            if (CoreHost.VideoCovers is { } log) coverSlot.Content = BuildCheckCard(log.Snapshot());
             suggestionsStack.Children.Clear();
             suggestionsHeader.Visibility = Visibility.Collapsed;
             suggestionsStack.Visibility = Visibility.Collapsed;
@@ -277,8 +295,9 @@ public static class NetworkDiagnosticDialog
                         if (token.IsCancellationRequested) return;
                         dispatcher?.TryEnqueue(() =>
                         {
-                            if (!token.IsCancellationRequested)
-                                itemsStack.Children.Add(BuildCheckCard(item));
+                            if (token.IsCancellationRequested) return;
+                            if (item.Key == "covers") coverSlot.Content = BuildCheckCard(item);
+                            else itemsStack.Children.Add(BuildCheckCard(item));
                         });
                     },
                     ct: token);

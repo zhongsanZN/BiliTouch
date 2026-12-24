@@ -62,6 +62,42 @@ public sealed partial class CommentItemControl : UserControl
     }
 
     private bool _expandedAll;
+    private bool _repliesByHot;
+
+    internal static void UpdateReplySortButtons(Button time, Button hot, bool byHot)
+    {
+        static void SetActive(Button button, bool selected)
+        {
+            button.Background = Application.Current.Resources[selected ? "BiliAccentSoftFillBrush" : "BiliControlFillDefaultBrush"] as Brush;
+            button.Foreground = Application.Current.Resources[selected ? "BiliAccentTextStrongBrush" : "BiliTextSecondaryBrush"] as Brush;
+            button.FontWeight = selected ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal;
+        }
+        SetActive(time, !byHot);
+        SetActive(hot, byHot);
+    }
+
+    private StackPanel CreateReplySortBar()
+    {
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        Button SortButton(string label, bool hot)
+        {
+            var button = new Button
+            {
+                Content = label, Padding = new Thickness(7, 3, 7, 3), FontSize = 12,
+                CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(0)
+            };
+            button.Click += (_, _) =>
+            {
+                if (Item == null || _repliesByHot == hot) return;
+                _repliesByHot = hot;
+                RenderReplies(Item);
+            };
+            bar.Children.Add(button);
+            return button;
+        }
+        UpdateReplySortButtons(SortButton("按时间", false), SortButton("按热度", true), _repliesByHot);
+        return bar;
+    }
 
     internal void HighlightNotice()
     {
@@ -98,6 +134,7 @@ public sealed partial class CommentItemControl : UserControl
     private void BindItem(CommentItem? item)
     {
         _expandedAll = false;
+        _repliesByHot = false;
         if (item == null) return;
 
         var avatarSize = IsFocusHeaderMode ? 40.0 : 28.0;
@@ -205,7 +242,8 @@ public sealed partial class CommentItemControl : UserControl
         var secondary = Application.Current.Resources["BiliTextSecondaryBrush"] as Brush;
         var tertiary = Application.Current.Resources["BiliTextTertiaryBrush"] as Brush;
         var accent = Application.Current.Resources["BiliAccentTextBrush"] as Brush;
-        foreach (var rep in list.Take(_expandedAll ? 40 : 3))
+        if (_expandedAll) RepliesStack.Children.Add(CreateReplySortBar());
+        foreach (var rep in _expandedAll ? item.OrderedDetailReplies(_repliesByHot) : list.Take(3))
         {
             var sub = rep;
             var ct = new WinUiCommentText
@@ -323,7 +361,12 @@ public sealed partial class CommentItemControl : UserControl
             }
         }
 
-        if (!_expandedAll && (item.HasUnshownPreviewReplies || item.ReplyCount > list.Count))
+        if (_expandedAll && item.HasMoreReplies)
+        {
+            ExpandRepliesText.Text = item.IsLoadingReplies ? "正在加载回复…" : item.ReplyMoreText;
+            ExpandRepliesText.Visibility = Visibility.Visible;
+        }
+        else if (!_expandedAll && (item.HasUnshownPreviewReplies || item.ReplyCount > list.Count))
         {
             ExpandRepliesText.Text = !string.IsNullOrEmpty(item.ReplyBoxText)
                 ? item.ReplyBoxText
@@ -447,34 +490,49 @@ public sealed partial class CommentItemControl : UserControl
             return;
         }
 
-        if (_expandedAll || TargetOid <= 0) return;
+        if (TargetOid <= 0 || item.IsLoadingReplies) return;
+        if (_expandedAll && (!item.HasMoreReplies || !ReferenceEquals(e.OriginalSource, ExpandRepliesText))) return;
         e.Handled = true;
-        ExpandRepliesText.Text = "正在加载全部回复…";
-        ExpandRepliesText.Visibility = Visibility.Visible;
-
-        try
+        if (!item.HasMoreReplies)
         {
-            var res = await CoreSvc.Api.GetReplyRepliesAsync(TargetOid, item.Rpid, 1, 20, ReplyType);
-            if (res.ok && res.items.Count > 0)
-            {
-                // 保留原有热门内联回复并与拉取的回复按 rpid 去重合并，再按热门推送优先级重排，绝不丢弃高赞热评
-                var merged = new List<CommentItem>(item.Replies.Count + res.items.Count);
-                var seen = new HashSet<long>();
-                foreach (var existing in item.Replies)
-                    if (existing.Rpid <= 0 || seen.Add(existing.Rpid)) merged.Add(existing);
-                foreach (var r in res.items)
-                    if (r.Rpid <= 0 || seen.Add(r.Rpid)) merged.Add(r);
-
-                item.Replies.Clear();
-                foreach (var r in CommentItem.OrderRepliesByHotPriority(merged))
-                    item.Replies.Add(r);
-                item.SyncPreviewReplies(prioritizeHot: true);
-            }
-            if (!ReferenceEquals(Item, item)) return;
             _expandedAll = true;
             RenderReplies(item);
+            return;
         }
-        catch (Exception ex) { CoreHost.ReportError(ex); }
+        ExpandRepliesText.Text = "正在加载回复…";
+        ExpandRepliesText.Visibility = Visibility.Visible;
+        var account = CoreSvc.Session.CaptureAccount();
+        var oid = TargetOid;
+        var type = ReplyType;
+        item.IsLoadingReplies = true;
+        var failed = false;
+        try
+        {
+            var res = await CoreSvc.Api.GetReplyRepliesAsync(oid, item.Rpid, item.RepliesNextPage, 20, type);
+            if (!ReferenceEquals(Item, item) || oid != TargetOid || type != ReplyType || !account.IsCurrent) return;
+            if (!res.ok) { failed = true; return; }
+            var seen = new HashSet<long>(item.Replies.Select(r => r.Rpid));
+            foreach (var r in res.items)
+                if (r.Rpid > 0 && seen.Add(r.Rpid)) item.Replies.Add(r);
+            item.RepliesNextPage++;
+            if (res.items.Count == 0) item.ReplyCount = item.Replies.Count;
+            item.SyncPreviewReplies();
+            _expandedAll = true;
+        }
+        catch (Exception ex) { failed = true; CoreHost.ReportError(ex); }
+        finally
+        {
+            item.IsLoadingReplies = false;
+            if (ReferenceEquals(Item, item) && oid == TargetOid && type == ReplyType)
+            {
+                RenderReplies(item);
+                if (failed)
+                {
+                    ExpandRepliesText.Text = "加载失败，点击重试";
+                    ExpandRepliesText.Visibility = Visibility.Visible;
+                }
+            }
+        }
     }
 
     private void OnCommentRightTapped(object sender, RightTappedRoutedEventArgs e)

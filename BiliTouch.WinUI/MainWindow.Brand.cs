@@ -35,7 +35,7 @@ public sealed partial class MainWindow
         _homePage.NetworkLoadFailed += OnHomeNetworkFailure;
         CoreOfflineDownloadService.Instance.DownloadCompleted += OnCacheCompleted;
         _homePage.ScrollActivity += _motionPolicy.Activity;
-        HomeBrand.PreparePortrait();
+        HomeBrand.SetMode(CoreSvc.Settings.BrandMotionMode, false);
         HomeBrand.Loaded += (_, _) => SyncBrandMotion();
         if (AppWindow != null) AppWindow.Changed += (_, args) =>
         {
@@ -96,7 +96,8 @@ public sealed partial class MainWindow
     {
         if (_brandDisposed || !_brandEnabled) return;
         var mode = CoreSvc.Settings.BrandMotionMode;
-        HomeBrand.SetPeriod(GreetingPeriod.At(DateTime.Now).Clip, RailOnScreen && mode != BrandMode.Static);
+        HomeBrand.SetMode(mode, RailOnScreen);
+        if (_brandActive && RailOnScreen) _settingsPage?.SyncBrandSample();
         if (!RailOnScreen) { StopBrandMotion(); SyncBrandDomains(); return; }
         if (!RailBrandVisible)
         {
@@ -106,13 +107,13 @@ public sealed partial class MainWindow
         SyncBrandDomains();
         if (!_brandClock.IsEnabled)
         {
-            _motionPolicy.Resume(Environment.TickCount64, mode);
+            _motionPolicy.Resume(Environment.TickCount64);
             _brandClock.Interval = TimeSpan.FromSeconds(15);
             _brandClock.Start();
         }
         if (!BrandVisible) return;
         _homePage.RefreshGreeting();
-        if (_motionPolicy.FirstGreeting && mode is BrandMode.Natural or BrandMode.Lively)
+        if (_motionPolicy.FirstGreeting && mode == BrandMode.Lively)
             TryBrandCue(BrandCue.Greeting);
     }
 
@@ -191,7 +192,7 @@ public sealed partial class MainWindow
 
     private void EnterLogoHover()
     {
-        if (!RailBrandVisible || _insideLogo) return;
+        if (CoreSvc.Settings.BrandMotionMode != BrandMode.Lively || !RailBrandVisible || _insideLogo) return;
         _insideLogo = true;
         _motionPolicy.Activity(Environment.TickCount64);
         _brandHover.Start();
@@ -224,7 +225,7 @@ public sealed partial class MainWindow
 
     private void OnPetPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_petContact != null || !RailBrandVisible || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch ||
+        if (CoreSvc.Settings.BrandMotionMode != BrandMode.Lively || _petContact != null || !RailBrandVisible || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch ||
             !BrandLogo.CapturePointer(e.Pointer)) return;
         _petContact = e.Pointer;
         EnterLogoHover();

@@ -42,9 +42,33 @@ public sealed class BrandMark : Grid
         _timeout.Tick += (_, _) => Finish();
     }
 
-    internal void PreparePortrait() => SetPeriod(GreetingPeriod.At(DateTime.Now).Clip, false);
+    private BrandMode? _mode;
 
-    internal void SetPeriod(BrandClip clip, bool animate)
+    internal void SetMode(BrandMode mode, bool visible)
+    {
+        if (_mode != mode)
+        {
+            Reset();
+            _mode = mode;
+            if (mode == BrandMode.Static)
+            {
+                SetResting(false);
+                Children.Clear();
+                _portrait = null;
+                _face = null;
+                PeriodClip = null;
+                Background = new ImageBrush
+                {
+                    ImageSource = new BitmapImage(new Uri("ms-appx:///Assets/app.png")),
+                    Stretch = Stretch.UniformToFill
+                };
+            }
+            else Background = null;
+        }
+        if (mode != BrandMode.Static) SetPeriod(GreetingPeriod.At(DateTime.Now).Clip, visible);
+    }
+
+    private void SetPeriod(BrandClip clip, bool animate)
     {
         if (PeriodClip != clip)
         {

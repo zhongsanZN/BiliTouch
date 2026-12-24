@@ -627,6 +627,7 @@ public sealed partial class SettingsPage : Page
     {
         _activeTab = Math.Clamp(idx, 0, 3);
         if (_activeTab != 0) StopBrandPreview();
+        else UpdateBrandHint();
         if (_activeTab == 1) SelectByTag(CodecBox, CoreSvc.Settings.PreferredVideoCodec.ToString());
         _syncingTabs = true;
         RadioButton[] tabs = [TabGeneral, TabPlayback, TabData, TabAbout];
@@ -706,20 +707,27 @@ public sealed partial class SettingsPage : Page
         finally { _suppressExternalThemeReload = false; }
     }
 
+    internal void SyncBrandSample()
+    {
+        if (_activeTab == 0 && IsLoaded && Visibility == Visibility.Visible)
+            BrandSample.SetMode(CoreSvc.Settings.BrandMotionMode, true);
+    }
+
     private int _previewIndex;
 
     private void UpdateBrandHint()
     {
-        BrandSample.PreparePortrait();
-        PreviewBrandButton.IsEnabled = Controls.BrandMark.CanAnimate;
-        BrandModeHint.Text = !PreviewBrandButton.IsEnabled ? "系统已关闭动画，保留角色的待机画面。" :
-            CoreSvc.Settings.BrandMotionMode switch
-            {
-                BrandMode.Static => "显示当前时段的表情，不播放动画。",
-                BrandMode.Greetings => "循环播放当前时段的完整动图，不插入探头和互动。",
-                BrandMode.Lively => "按时段循环动图，浏览间歇约每 90–150 秒做一次小动作。",
-                _ => "探头一次后按时段循环动图，互动结束后继续播放。"
-            };
+        var mode = CoreSvc.Settings.BrandMotionMode;
+        BrandSample.SetMode(mode, IsLoaded && Visibility == Visibility.Visible && _activeTab == 0);
+        PreviewBrandButton.Visibility = mode == BrandMode.Lively && Controls.BrandMark.CanAnimate
+            ? Visibility.Visible : Visibility.Collapsed;
+        BrandModeHint.Text = mode switch
+        {
+            BrandMode.Static => "固定显示原版 BiliTouch 图标，关闭角色动画。",
+            _ when !Controls.BrandMark.CanAnimate => "系统动画已关闭，暂时显示当前时段的静止画面。",
+            BrandMode.Period => "按时段循环播放动图，不插入入场或互动动画。",
+            _ => "启动时探头一次，平时按时段循环，操作时播放对应表情。"
+        };
     }
 
     private void OnBrandModeChanged(object sender, SelectionChangedEventArgs e)
@@ -735,6 +743,7 @@ public sealed partial class SettingsPage : Page
     internal void StopBrandPreview()
     {
         BrandSample.Reset();
+        BrandSample.SetResting(false);
         PreviewBrandButton.Content = "预览表情";
     }
 

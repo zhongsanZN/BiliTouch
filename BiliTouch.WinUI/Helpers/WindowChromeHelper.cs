@@ -190,6 +190,18 @@ public static class WindowChromeHelper
         catch { }
     }
 
+    // 已停靠的窗口保持原来的最大化/还原状态，合并显示与 Z 序更新。
+    public static bool TryShowCloakedAtTop(Window window)
+    {
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(window);
+            return hwnd != IntPtr.Zero &&
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        }
+        catch { return false; }
+    }
+
     /// <summary>将窗口置于指定窗口正后方且不抢占焦点（供一镜到底后台预渲染用）。</summary>
     public static void PlaceBehindWindow(Window window, Window frontWindow)
     {
@@ -207,16 +219,16 @@ public static class WindowChromeHelper
     /// 使用 DWMWA_CLOAK 在不改动 WS_EX_LAYERED / 不重建 DirectComposition 交换链的前提下隐身预渲染窗口，
     /// 彻底根治解除 WS_EX_LAYERED + SWP_FRAMECHANGED 造成的 1 帧白/黑闪屏！
     /// </summary>
-    public static void SetCloaked(Window window, bool cloaked)
+    public static bool SetCloaked(Window window, bool cloaked)
     {
         try
         {
             var hwnd = WindowNative.GetWindowHandle(window);
-            if (hwnd == IntPtr.Zero) return;
+            if (hwnd == IntPtr.Zero) return false;
             var val = cloaked ? 1 : 0;
-            DwmSetWindowAttribute(hwnd, DwmwaCloak, ref val, sizeof(int));
+            return DwmSetWindowAttribute(hwnd, DwmwaCloak, ref val, sizeof(int)) >= 0;
         }
-        catch { }
+        catch { return false; }
     }
 
     /// <summary>不抢占焦点显示窗口（配合 DWMWA_CLOAK 在后台完成原生 GPU 渲染首帧，零任务栏闪烁）。</summary>

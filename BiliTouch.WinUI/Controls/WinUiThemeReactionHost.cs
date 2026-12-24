@@ -6,6 +6,7 @@ using BiliTouch.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 
@@ -27,12 +28,11 @@ public sealed class WinUiThemeReactionHost : Canvas
     private readonly Image _poseOffImg;
     private readonly Image _poseOnImg;
     private readonly CompositeTransform _spriteTransform;
-    private readonly DispatcherTimer _animTimer;
+    private Storyboard? _reaction;
 
     private static readonly Dictionary<string, BitmapImage> BitmapCache = new(StringComparer.OrdinalIgnoreCase);
 
     private FrameworkElement? _anchor;
-    private long _startTick;
     private long _lastStarted = long.MinValue / 2;
     private const double DurationMs = 740.0;
 
@@ -56,9 +56,6 @@ public sealed class WinUiThemeReactionHost : Canvas
         _spriteHost.Children.Add(_poseOffImg);
         _spriteHost.Children.Add(_poseOnImg);
         Children.Add(_spriteHost);
-
-        _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        _animTimer.Tick += OnAnimTick;
 
         Loaded += (_, _) =>
         {
@@ -85,7 +82,7 @@ public sealed class WinUiThemeReactionHost : Canvas
     }
 
     internal static bool DefaultEnabled => !WinUiThemeManager.IsSkinEnabled && CoreSvc.Settings.SkinEffects &&
-        BrandMark.CanAnimate && CoreSvc.Settings.BrandMotionMode is BrandMode.Natural or BrandMode.Lively;
+        BrandMark.CanAnimate && CoreSvc.Settings.BrandMotionMode == BrandMode.Lively;
 
     private bool ShowDefault(BrandCue cue, FrameworkElement anchor)
     {
@@ -157,52 +154,51 @@ public sealed class WinUiThemeReactionHost : Canvas
         SetLeft(_spriteHost, x);
         SetTop(_spriteHost, anchor == this ? (ActualHeight - 66) / 2 : y);
         _spriteHost.Visibility = Visibility.Visible;
-        _startTick = Environment.TickCount64;
-        _lastStarted = _startTick;
-        ApplyFrame(0.0);
-        _animTimer.Start();
+        _lastStarted = Environment.TickCount64;
+        _reaction ??= BuildReaction();
+        _reaction.Begin();
         return true;
     }
 
     public void Clear()
     {
-        _animTimer.Stop();
+        _reaction?.Stop();
         _mark?.Reset();
         if (_markHost != null) _markHost.Visibility = Visibility.Collapsed;
         _anchor = null;
         _spriteHost.Visibility = Visibility.Collapsed;
     }
 
-    private void OnAnimTick(object? sender, object e)
+    // 只提交一次独立动画。平移、透明度和换帧保留原分段时间，缩放采样原回弹曲线。
+    private Storyboard BuildReaction()
     {
-        if (_anchor == null)
+        var board = new Storyboard { Duration = TimeSpan.FromMilliseconds(DurationMs) };
+        void Track(DependencyObject target, string property, params (double At, double Value)[] frames)
         {
-            Clear();
-            return;
+            var animation = new DoubleAnimationUsingKeyFrames { Duration = board.Duration };
+            foreach (var (at, value) in frames)
+                animation.KeyFrames.Add(new LinearDoubleKeyFrame
+                {
+                    KeyTime = TimeSpan.FromMilliseconds(at * DurationMs), Value = value
+                });
+            Storyboard.SetTarget(animation, target);
+            Storyboard.SetTargetProperty(animation, property);
+            board.Children.Add(animation);
         }
-        var progress = (Environment.TickCount64 - _startTick) / DurationMs;
-        if (progress >= 1.0)
+        Track(_spriteHost, "Opacity", (0, 0), (.20, 1), (.70, 1), (1, 0));
+        Track(_spriteTransform, "TranslateY", (0, 12), (.20, 0), (.70, 0), (1, -7));
+        Track(_poseOffImg, "Opacity", (0, 1), (.12, 1), (.30, 0));
+        Track(_poseOnImg, "Opacity", (0, 0), (.12, 0), (.30, 1));
+        var bounce = new (double, double)[25];
+        for (int i = 0; i < bounce.Length; ++i)
         {
-            Clear();
-            return;
+            double t = (double)i / (bounce.Length - 1);
+            bounce[i] = (.20 * t, 1 - .22 * Math.Pow(1 - t, 3) + .07 * Math.Sin(t * Math.PI));
         }
-        ApplyFrame(Math.Clamp(progress, 0.0, 1.0));
-    }
-
-    private void ApplyFrame(double progress)
-    {
-        var enter = Math.Min(1.0, progress / 0.20);
-        var leave = Math.Clamp((1.0 - progress) / 0.30, 0.0, 1.0);
-        var scale = 0.78 + 0.22 * (1.0 - Math.Pow(1.0 - enter, 3.0)) + 0.07 * Math.Sin(enter * Math.PI);
-        var ty = 12.0 * (1.0 - enter) - 7.0 * (1.0 - leave);
-        var pose = Math.Clamp((progress - 0.12) / 0.18, 0.0, 1.0);
-
-        _spriteHost.Opacity = enter * leave;
-        _spriteTransform.TranslateY = ty;
-        _spriteTransform.ScaleX = scale;
-        _spriteTransform.ScaleY = scale;
-        _poseOffImg.Opacity = 1.0 - pose;
-        _poseOnImg.Opacity = pose;
+        Track(_spriteTransform, "ScaleX", bounce);
+        Track(_spriteTransform, "ScaleY", bounce);
+        board.Completed += (_, _) => { if (_anchor != null) Clear(); };
+        return board;
     }
 
     private static (string offPath, string onPath) ResolveReactionPaths(WinUiThemeReaction action)

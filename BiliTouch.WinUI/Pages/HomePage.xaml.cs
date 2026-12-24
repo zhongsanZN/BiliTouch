@@ -49,6 +49,7 @@ public sealed partial class HomePage : Page
     private GreetingPeriod? _greeting;
     internal event Action<bool>? SearchInputActivity;
     internal event Action<long>? ScrollActivity;
+    internal long LastScrollTick { get; private set; }
 
     private int _activeTab;
     private bool _syncingTabs;
@@ -115,6 +116,12 @@ public sealed partial class HomePage : Page
             OnAirRow.Visibility = Visibility.Collapsed;
             if (_activeTab == 3) _ = LoadOnAirAsync();
             else _tabLoaded[3] = false;
+            ++_myBangumiGeneration;
+            _myBangumi.Clear();
+            MyBangumiCountText.Text = MyBangumiHint.Text = "";
+            MyBangumiRepeater.Visibility = Visibility.Collapsed;
+            if (_activeTab == 4) _ = LoadMyBangumiAsync();
+            else _tabLoaded[4] = false;
         });
         LiveWall.LoadMoreRequested += () => _ = LoadLiveAsync(reset: false);
         LiveWall.RetryRequested += () => _ = LoadLiveAsync(reset: true);
@@ -164,6 +171,10 @@ public sealed partial class HomePage : Page
         RebuildSearchHistoryChips();
         MoveTabIndicator(animate: false);
 
+#if WINDOWS
+        // 本地性能探针自带固定内容，避免真实推荐请求和网络图片解码混入采样。
+        if (App.LocalPerformanceAudit) return;
+#endif
         if (!_tabLoaded[0])
         {
             _tabLoaded[0] = true;
@@ -272,6 +283,8 @@ public sealed partial class HomePage : Page
             _syncingTabs = false;
         }
 
+        // 从其他一级页直接跳到追番时，先让已有的指示条布局更新恢复分页器视口。
+        MoveTabIndicator(animate: true);
         // 挂载 WinUiHorizontalSwipe 后由分页器统一管理相邻页可见性，禁止先 Collapse 再 Visible 导致布局抖动与焦点外泄至搜索框
         if (_tabSwipe != null)
         {
@@ -286,7 +299,6 @@ public sealed partial class HomePage : Page
             BangumiScroll.Visibility = _activeTab == 4 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        MoveTabIndicator(animate: true);
         UpdateBackToTop(ActiveScrollOffset());
 
         if (_activeTab == 4)
@@ -365,8 +377,10 @@ public sealed partial class HomePage : Page
 
     private void UpdateBackToTop(double offset)
     {
-        ScrollActivity?.Invoke(Environment.TickCount64);
+        LastScrollTick = Environment.TickCount64;
+        ScrollActivity?.Invoke(LastScrollTick);
         var show = offset > BackToTopThreshold;
+        if (BtnTop.IsHitTestVisible == show) return;
         BtnTop.Opacity = show ? 1.0 : 0.0;
         BtnTop.IsHitTestVisible = show;
     }
@@ -613,6 +627,40 @@ public sealed partial class HomePage : Page
         }
     }
 
+    private int _myBangumiGeneration;
+
+    private async Task LoadMyBangumiAsync()
+    {
+        var generation = ++_myBangumiGeneration;
+        var account = CoreSvc.Session.CaptureAccount();
+        if (CoreSvc.Session.HasLogin && long.TryParse(CoreSvc.Session.Current.DedeUserID, out var mid) && mid > 0)
+        {
+            if (_myBangumi.Count == 0)
+            {
+                MyBangumiHint.Text = "正在加载我的追番…";
+                MyBangumiHint.Visibility = Visibility.Visible;
+            }
+            var mine = await CoreSvc.Api.GetMyBangumiAsync(mid, 1, 20);
+            if (generation != _myBangumiGeneration || !account.IsCurrent) return;
+            if (mine.ok && mine.items != null)
+            {
+                _myBangumi.Clear();
+                foreach (var it in mine.items) _myBangumi.Add(it);
+            }
+            MyBangumiHint.Text = !mine.ok ? "我的追番加载失败，下拉重试" :
+                _myBangumi.Count == 0 ? "还没有追番哦，去下面挑几部吧" : "";
+        }
+        else
+        {
+            _myBangumi.Clear();
+            MyBangumiHint.Text = "登录后可查看你的追番列表";
+        }
+        MyBangumiCountText.Text = _myBangumi.Count > 0 ? $"{_myBangumi.Count}" : "";
+        MyBangumiHint.Visibility = !string.IsNullOrEmpty(MyBangumiHint.Text) ? Visibility.Visible : Visibility.Collapsed;
+        MyBangumiRepeater.Visibility = _myBangumi.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateBangumiGridColumns(BangumiScroll.ActualWidth);
+    }
+
     private async Task LoadBangumiAsync(bool reset)
     {
         if (_bangumiLoadingMore) return;
@@ -625,32 +673,12 @@ public sealed partial class HomePage : Page
             BangumiErrorBanner.Visibility = Visibility.Collapsed;
             _bangumiPage = 1;
             _bangumiHasMore = true;
-            _myBangumi.Clear();
             _bangumiRecommend.Clear();
+            _ = LoadMyBangumiAsync();
         }
 
         try
         {
-            if (reset)
-            {
-                if (CoreSvc.Session.HasLogin && long.TryParse(CoreSvc.Session.Current.DedeUserID, out var myMid) && myMid > 0)
-                {
-                    var mine = await CoreSvc.Api.GetMyBangumiAsync(myMid, 1, 20);
-                    if (mine.ok && mine.items != null)
-                        foreach (var it in mine.items) _myBangumi.Add(it);
-
-                    MyBangumiHint.Text = _myBangumi.Count == 0 ? "还没有追番哦，去下面挑几部吧" : "";
-                }
-                else
-                {
-                    MyBangumiHint.Text = "登录后可查看你的追番列表";
-                }
-
-                MyBangumiCountText.Text = _myBangumi.Count > 0 ? $"{_myBangumi.Count}" : "";
-                MyBangumiHint.Visibility = !string.IsNullOrEmpty(MyBangumiHint.Text) ? Visibility.Visible : Visibility.Collapsed;
-                MyBangumiRepeater.Visibility = _myBangumi.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            }
-
             var rec = await CoreSvc.Api.GetBangumiRecommendAsync(_bangumiPage, 36);
             if (!rec.ok || rec.items == null || rec.items.Count == 0)
             {
@@ -677,8 +705,8 @@ public sealed partial class HomePage : Page
                 added++;
             }
 
-            if (added == 0) _bangumiHasMore = false;
-            else _bangumiPage++;
+            _bangumiHasMore = added > 0 && rec.hasNext;
+            if (added > 0) _bangumiPage++;
 
             BangumiRecommendCountText.Text = _bangumiRecommend.Count > 0 ? $"{_bangumiRecommend.Count}" : "";
             BangumiRecommendRepeater.Visibility = _bangumiRecommend.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

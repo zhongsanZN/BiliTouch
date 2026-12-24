@@ -105,8 +105,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     private ID3D11DeviceContext? _context;
     private IDXGISwapChain1? _swapChain;
     private IDXGISwapChain2? _swapChain2;
+    // 只在可呈现的交换链发布或撤下时同步，UI 不等待整帧 D3D 绘制或 Present。
+    private readonly object _mirrorGate = new();
+    private IntPtr _mirrorSource;
     private ID3D11Texture2D? _videoCacheTex;
     private ID3D11Texture2D? _compositeTex;
+    private long _overlayRetryAfter;
     private IntPtr _mpv;
     private IntPtr _renderCtx;
     private LibMpvNative.MpvRenderUpdateFn? _updateCallbackDelegate;
@@ -278,7 +282,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public D3D11DanmakuCompositor Danmaku => _danmaku;
     public PlaybackEngineKind Kind => PlaybackEngineKind.LibMpv;
     public PlaybackState State { get; private set; } = PlaybackState.Idle;
-    public TimeSpan Position { get; private set; }
+    private long _positionTicks;
+    private int _positionQueued;
+    internal volatile bool HiddenTimeline;
+    private long _lastQuietPositionTick;
+    private DispatcherQueueHandler? _deliverPosition;
+    public TimeSpan Position => TimeSpan.FromTicks(Interlocked.Read(ref _positionTicks));
     public TimeSpan Duration { get; private set; }
     public int Volume { get; private set; } = 100;
     public bool IsMuted { get; private set; }
@@ -339,10 +348,26 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     {
         if (hwnd == IntPtr.Zero || _hostHwnd == hwnd) return;
         _hostHwnd = hwnd;
-        RefreshDisplayMetrics();
+        ReadDisplayMetrics();
     }
 
+    private DispatcherQueueTimer? _displayRefresh;
+
     public void RefreshDisplayMetrics()
+    {
+        if (!IsInitialized || _uiQueue == null) return;
+        // 保持交换链尺寸实时更新，只合并窗口移动和缩放触发的 DXGI / ICC 枚举。
+        if (_displayRefresh == null)
+        {
+            _displayRefresh = _uiQueue.CreateTimer();
+            _displayRefresh.IsRepeating = false;
+            _displayRefresh.Interval = TimeSpan.FromMilliseconds(160);
+            _displayRefresh.Tick += (_, _) => ReadDisplayMetrics();
+        }
+        if (!_displayRefresh.IsRunning) _displayRefresh.Start();
+    }
+
+    private void ReadDisplayMetrics()
     {
         if (!IsInitialized) return;
         var nextHz = QueryTargetDanmakuHz(_hostHwnd);
@@ -591,15 +616,22 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     // It never resizes the chain or takes ownership from the playback window.
     internal bool TryMirrorFrame(SwapChainPanel target)
     {
-        if (!Monitor.TryEnter(_d3dLock, 12)) return false;
+        // 不访问 D3D 即时上下文。借用已成功呈现的交换链，重建或关闭时先撤下该指针。
+        // 不在锁内调用 XAML，面板绑定期间用独立 COM 引用保证旧链仍然存活。
+        IntPtr source;
+        lock (_mirrorGate)
+        {
+            source = _mirrorSource;
+            if (_disposed || !_hasVideoFrame || source == IntPtr.Zero) return false;
+            Marshal.AddRef(source);
+        }
         try
         {
-            if (_disposed || !_hasVideoFrame || _swapChain == null || _swapChain.NativePointer == IntPtr.Zero) return false;
-            SetPanelSwapChain(target, _swapChain.NativePointer);
+            SetPanelSwapChain(target, source);
             return true;
         }
         catch (Exception ex) { Debug.WriteLine(ex); return false; }
-        finally { Monitor.Exit(_d3dLock); }
+        finally { Marshal.Release(source); }
     }
 
     internal static void ReleaseMirror(SwapChainPanel target)
@@ -1107,18 +1139,18 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     AlphaMode = AlphaMode.Ignore,
                     Flags = SwapChainFlags.None
                 };
-                var candidate = factory2.CreateSwapChainForComposition(_device, hdrDesc);
-                using var sc3 = candidate.QueryInterfaceOrNull<IDXGISwapChain3>();
+                created = factory2.CreateSwapChainForComposition(_device, hdrDesc);
+                using var sc3 = created.QueryInterfaceOrNull<IDXGISwapChain3>();
                 if (sc3 != null)
                 {
                     sc3.SetColorSpace1(ColorSpaceType.RgbFullG10NoneP709);
-                    created = candidate;
                     activeHdr = true;
                     fmt = Format.R16G16B16A16_Float;
                 }
                 else
                 {
-                    candidate.Dispose();
+                    created.Dispose();
+                    created = null;
                 }
             }
             catch
@@ -2041,11 +2073,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         try { SignalRender(); } catch { }
     }
 
-    private void ReleaseOffscreenTexturesLocked()
+    private void ReleaseOffscreenTexturesLocked(bool resizeOnly = false)
     {
-        _danmaku.ReleaseCachedSurface();
+        lock (_mirrorGate) _mirrorSource = IntPtr.Zero;
+        _danmaku.ReleaseCachedSurface(resizeOnly);
         try { _compositeTex?.Dispose(); } catch { }
         _compositeTex = null;
+        _overlayRetryAfter = 0;
         try { _videoCacheTex?.Dispose(); } catch { }
         _videoCacheTex = null;
         _hasVideoFrame = false;
@@ -2053,7 +2087,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
     private void RecreateVideoCacheTextureLocked(int width, int height)
     {
-        ReleaseOffscreenTexturesLocked();
+        if (_videoCacheTex != null || _compositeTex != null) ReleaseOffscreenTexturesLocked();
         if (_device == null) return;
 
         var texDesc = new Texture2DDescription
@@ -2070,7 +2104,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             MiscFlags = ResourceOptionFlags.None
         };
         _videoCacheTex = _device.CreateTexture2D(texDesc);
-        _compositeTex = _device.CreateTexture2D(texDesc);
+        // 独立合成层仅在首条可见弹幕或字幕到达时分配。
         _hasVideoFrame = false;
     }
 
@@ -2146,7 +2180,8 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     {
         if (!continuousDanmaku)
         {
-            var idleMs = State == PlaybackState.Playing ? 40 : 120;
+            var idleMs = State is PlaybackState.Paused or PlaybackState.Ended ? 500 :
+                State == PlaybackState.Playing ? 40 : 120;
             _renderSignal.WaitOne(idleMs);
             return;
         }
@@ -2193,7 +2228,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     }
 
     // Only populated by the isolated frame-pacing audit. Called on the render thread.
-    internal Action<long,long,long,double,double,int,bool,int>? FrameSample;
+    internal readonly record struct FrameTiming(long Start, long End, long Video, double Media, double Draw,
+        int Active, bool NewVideo, int Hz, long LockWait, long BeforeGate, long GateWait, long Present);
+    internal Action<FrameTiming>? FrameSample;
 
     private void RenderLoop()
     {
@@ -2235,6 +2272,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 catch (ObjectDisposedException) { break; }
                 if (_disposed || _renderCtx == IntPtr.Zero || _swapChain == null || _context == null) break;
 
+                var sample = FrameSample;
                 var frameStartTs = Stopwatch.GetTimestamp();
                 if (continuousDanmaku)
                 {
@@ -2249,6 +2287,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
             {
                 if (_disposed || _renderCtx == IntPtr.Zero || _swapChain == null || _context == null) break;
 
+                var lockWait = sample != null ? Stopwatch.GetTimestamp() - frameStartTs : 0;
                 var forceDraw = _forceMpvRedraw;
                 if (forceDraw) _forceMpvRedraw = false;
                 if (_recreateSurfacePending)
@@ -2280,6 +2319,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                             {
                                 // AddRef 保护 COM 指针生命周期，防止 UI 回调执行前并发销毁引发悬空指针 UAF
                                 Marshal.AddRef(newPtr);
+                                void ReleaseHandoff()
+                                {
+                                    try { Marshal.Release(newPtr); } catch { }
+                                    try { oldSc2?.Dispose(); } catch { }
+                                    try { oldSc?.Dispose(); } catch { }
+                                }
                                 void RebindAndReleaseOld()
                                 {
                                     try
@@ -2291,14 +2336,13 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                                         }
                                     }
                                     catch { }
-                                    finally
-                                    {
-                                        try { Marshal.Release(newPtr); } catch { }
-                                    }
-                                    try { oldSc2?.Dispose(); } catch { }
-                                    try { oldSc?.Dispose(); } catch { }
+                                    finally { ReleaseHandoff(); }
                                 }
-                                if (q != null && !q.HasThreadAccess) q.TryEnqueue(RebindAndReleaseOld);
+                                if (q != null && !q.HasThreadAccess)
+                                {
+                                    // 窗口关闭时队列可能拒绝回调，仍要平衡上面的 AddRef。
+                                    if (!q.TryEnqueue(RebindAndReleaseOld)) ReleaseHandoff();
+                                }
                                 else RebindAndReleaseOld();
                             }
                             else
@@ -2330,7 +2374,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
                     try
                     {
-                        ReleaseOffscreenTexturesLocked();
+                        ReleaseOffscreenTexturesLocked(resizeOnly: true);
                         _context.ClearState();
                         _context.Flush();
 
@@ -2372,6 +2416,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 if (_clearVideoCachePending)
                 {
                     _clearVideoCachePending = false;
+                    lock (_mirrorGate) _mirrorSource = IntPtr.Zero;
                     _hasVideoFrame = false;
                     if (_videoCacheTex != null && _videoCacheTex.NativePointer != IntPtr.Zero)
                     {
@@ -2473,12 +2518,21 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                     backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
                     var bbDesc = backBuffer.Description;
 
-                    if (hasDrawnOverlay && _compositeTex != null && _compositeTex.NativePointer != IntPtr.Zero &&
-                        _compositeTex.Description.Width == bbDesc.Width && _compositeTex.Description.Height == bbDesc.Height)
+                    bool sameSize = _activeWidth == bbDesc.Width && _activeHeight == bbDesc.Height;
+                    if (sameSize && hasDrawnOverlay && _compositeTex == null && _videoCacheTex != null &&
+                        Environment.TickCount64 >= _overlayRetryAfter)
+                    {
+                        try { _compositeTex = _device!.CreateTexture2D(_videoCacheTex.Description); }
+                        catch (Exception ex) when (ex is OutOfMemoryException || ex.HResult == unchecked((int)0x8007000E))
+                        {
+                            // 显存不足时仍呈现原视频，避免每帧重试大纹理分配。
+                            _overlayRetryAfter = Environment.TickCount64 + 1000;
+                        }
+                    }
+                    if (hasDrawnOverlay && sameSize && _compositeTex != null && _compositeTex.NativePointer != IntPtr.Zero)
                     {
                         // 所有 Win2D 弹幕绘制到离屏 _compositeTex（缓存 CanvasRenderTarget，零每帧 COM 抖动，绝不碰 SwapChain backbuffer）
-                        if (_hasVideoFrame && _videoCacheTex != null &&
-                            _videoCacheTex.Description.Width == bbDesc.Width && _videoCacheTex.Description.Height == bbDesc.Height)
+                        if (_hasVideoFrame && _videoCacheTex != null)
                         {
                             _context.CopyResource(_compositeTex, _videoCacheTex);
                         }
@@ -2495,8 +2549,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         _context.ClearState();
                         _context.CopyResource(backBuffer, _compositeTex);
                     }
-                    else if (_hasVideoFrame && _videoCacheTex != null &&
-                             _videoCacheTex.Description.Width == bbDesc.Width && _videoCacheTex.Description.Height == bbDesc.Height)
+                    else if (sameSize && _hasVideoFrame && _videoCacheTex != null)
                     {
                         _context.CopyResource(backBuffer, _videoCacheTex);
                     }
@@ -2519,6 +2572,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
 
                     // SyncInterval=1 与 DWM VBlank 垂直同步呈现，消除开启超分/VSR 切线爆发期异步翻转导致的画面撕裂
                     if (_disposed) break;
+                    long gateStart = sample != null ? Stopwatch.GetTimestamp() : 0;
                     if (!Monitor.TryEnter(PresentationGate, 4))
                     {
                         if (mpvSwapCalled) LibMpvNative.mpv_render_context_report_swap(_renderCtx);
@@ -2526,6 +2580,7 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         SignalRender();
                         continue;
                     }
+                    long presentStart = sample != null ? Stopwatch.GetTimestamp() : 0;
                     int presentCode;
                     try
                     {
@@ -2546,9 +2601,18 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                         PostEvent(() => ErrorOccurred?.Invoke("显卡渲染设备已重置，点击「重试」将自动重建播放器"));
                         break;
                     }
+                    if (presentCode == 0 && _hasVideoFrame && _mirrorSource == IntPtr.Zero)
+                    {
+                        lock (_mirrorGate) _mirrorSource = _swapChain.NativePointer;
+                    }
                     Interlocked.Increment(ref _presentedFrames);
-                    FrameSample?.Invoke(frameStartTs, Stopwatch.GetTimestamp(), videoTicks,
-                        _danmaku.LastStepTime, _danmaku.LastDrawMs, _danmaku.ActiveCount, mpvRendered, targetHz);
+                    if (sample != null)
+                    {
+                        long end = Stopwatch.GetTimestamp();
+                        sample(new(frameStartTs, end, videoTicks, _danmaku.LastStepTime, _danmaku.LastDrawMs,
+                            _danmaku.ActiveCount, mpvRendered, targetHz, lockWait, gateStart - frameStartTs - lockWait,
+                            presentStart - gateStart, end - presentStart));
+                    }
                     if (mpvSwapCalled)
                         LibMpvNative.mpv_render_context_report_swap(_renderCtx);
                     if (mpvRendered)
@@ -3026,9 +3090,20 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
                 if (double.IsFinite(posSec) && posSec >= 0 && posSec < 86400 * 30)
                 {
                     var ts = TimeSpan.FromSeconds(posSec);
-                    Position = ts;
+                    Interlocked.Exchange(ref _positionTicks, ts.Ticks);
                     _danmaku.SyncClock(posSec, PlaybackRate, State == PlaybackState.Playing);
-                    PostEvent(() => PositionChanged?.Invoke(ts));
+                    // 隐藏进度条没有逐帧订阅者。岛进度与音乐检测仍有更新，暂停、定位和时钟不降频。
+                    if ((_parked || HiddenTimeline) && State == PlaybackState.Playing && !_isSeeking)
+                    {
+                        var now = Environment.TickCount64;
+                        if (now - _lastQuietPositionTick < 100) break;
+                        _lastQuietPositionTick = now;
+                    }
+                    // 媒体时钟逐次校准，UI 忙碌时只交付最新位置。
+                    if (PositionChanged != null && _uiQueue is { } queue &&
+                        Interlocked.Exchange(ref _positionQueued, 1) == 0 &&
+                        !queue.TryEnqueue(_deliverPosition ??= DeliverPosition))
+                        Interlocked.Exchange(ref _positionQueued, 0);
                 }
                 break;
 
@@ -3197,6 +3272,12 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         State = next;
         _danmaku.SyncClock(Position.TotalSeconds, PlaybackRate, next == PlaybackState.Playing);
         PostEvent(() => StateChanged?.Invoke(next));
+    }
+
+    private void DeliverPosition()
+    {
+        Interlocked.Exchange(ref _positionQueued, 0);
+        if (!_disposed) PositionChanged?.Invoke(Position);
     }
 
     private void PostEvent(Action action)

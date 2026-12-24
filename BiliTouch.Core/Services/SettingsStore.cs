@@ -17,14 +17,35 @@ public class SettingsStore
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new BrandModeConverter(), new JsonStringEnumConverter() }
     };
+
+    // 旧配置用名称保存。单项迁移失败不能导致其余设置全部回退。
+    private sealed class BrandModeConverter : JsonConverter<BrandMode>
+    {
+        public override BrandMode Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                var name = reader.GetString();
+                if (string.Equals(name, "Greetings", StringComparison.OrdinalIgnoreCase)) return BrandMode.Period;
+                if (Enum.TryParse<BrandMode>(name, true, out var mode) && Enum.IsDefined(mode)) return mode;
+            }
+            else if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int value))
+                return value switch { 0 => BrandMode.Static, 1 => BrandMode.Period, _ => BrandMode.Lively };
+            else reader.Skip();
+            return BrandMode.Lively; // 旧 Natural、Lively 及未识别值
+        }
+
+        public override void Write(Utf8JsonWriter writer, BrandMode value, JsonSerializerOptions options)
+            => writer.WriteStringValue(value.ToString());
+    }
 
     private static string FilePath => Path.Combine(AppPaths.DataDir, "settings.json");
 
     public AppTheme ThemeMode { get; set; } = AppTheme.System;
     public string SkinId { get; set; } = "";
-    public BrandMode BrandMotionMode { get; set; } = BrandMode.Natural;
+    public BrandMode BrandMotionMode { get; set; } = BrandMode.Lively;
     public bool SkinEffects { get; set; } = true;
     public bool SkinUseAccent { get; set; } = true;
     public string FontId {get;set;}="System";
@@ -791,7 +812,7 @@ public class SettingsStore
     {
         ThemeMode = s.ThemeMode;
         SkinId = CoreHost.IsKnownSkinId(s.SkinId) ? s.SkinId : "";
-        BrandMotionMode = Enum.IsDefined(s.BrandMotionMode) ? s.BrandMotionMode : BrandMode.Natural;
+        BrandMotionMode = Enum.IsDefined(s.BrandMotionMode) ? s.BrandMotionMode : BrandMode.Lively;
         SkinEffects = s.SkinEffects;
         SkinUseAccent = s.SkinUseAccent;
 

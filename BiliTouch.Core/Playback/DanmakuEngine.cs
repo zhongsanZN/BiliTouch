@@ -118,10 +118,7 @@ public sealed class DanmakuEngine
         _timeline.Sort(static (a, b) => a.Time.CompareTo(b.Time));
 
         // 保留已发射的实时/自发弹幕，只重置时间轴游标到当前播放位置
-        for (var i = _active.Count - 1; i >= 0; i--)
-        {
-            if (!_active[i].IsLive) _active.RemoveAt(i);
-        }
+        _active.RemoveAll(static item => !item.IsLive);
         var target = Math.Max(0, currentMediaTime);
         _lastMediaTime = target;
         _nextTimelineIndex = LowerBound(Math.Max(0, target - 0.5));
@@ -274,7 +271,7 @@ public sealed class DanmakuEngine
         // 2. 推进并裁剪已离屏弹幕（O(1) 尾交换删除，避免 64B 结构体数组大块搬移）
         for (var i = _active.Count - 1; i >= 0; i--)
         {
-            var item = _active[i];
+            ref var item = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_active)[i];
             var clock = item.IsLive ? _liveClock : mediaTimeSeconds;
             var elapsed = clock - item.SpawnMediaTime;
             if (elapsed >= item.DurationSeconds || elapsed < -0.5)
@@ -295,8 +292,6 @@ public sealed class DanmakuEngine
                 item.CurrentX = (float)DanmakuMotion.RollingX(viewportWidth, item.MeasuredWidth, elapsed, item.DurationSeconds);
                 item.CurrentOpacity = Opacity;
             }
-
-            _active[i] = item;
         }
 
         return _active;

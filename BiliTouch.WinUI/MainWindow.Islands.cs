@@ -567,9 +567,15 @@ public sealed partial class MainWindow
         _activeIsland = task;
         if (_playerWindow != null && _playerWindow != win) _playerWindow.ForceCloseImmediately();
         _playerWindow = win;
-        RenderTop(win.IslandPlayer);
-        if (!pip)
+        // 复用已停靠窗口的舞台坐标，先让合成器接手起飞。窗口准备只执行一次，
+        // 即使低优先级回调晚于动画完成，揭幕也必须等到两帧预渲染提交。
+        bool prepared = false;
+        void Prepare()
         {
+            if (prepared || _playerWindow != win) return;
+            prepared = true;
+            RenderTop(win.IslandPlayer);
+            if (pip) return;
             win.BeginCloakedPreRenderBehind(this);
             win.IslandPlayer.SetIslandParked(false);
         }
@@ -585,14 +591,45 @@ public sealed partial class MainWindow
             else win.RevealAtomicallyAfterPreRender(animateSide:false);
             RenderIslands();
         }
-        if (!top && !pip && WinUiSeamlessTransition.TryConsume(task.Key,this,RootGrid,out var anchor,out _) &&
-            WinUiSeamlessTransition.PlayEntryMorph(this,RootGrid,anchor,new Rect(0,0,RootGrid.ActualWidth,RootGrid.ActualHeight),
-                IslandStage(win,this,RootGrid),targetStageRadius:win.IslandPlayer.IslandRadius,videoTitle:task.Title,onBatchStarted:()=>Carry(win,true),
-                onSettled:done=>win.RunWhenPreRenderCommitted(()=>{ Reveal(); DismissAfterTwoFrames(done); })))
+        void StartCarry()
         {
+            if (_playerWindow != win || prepared) return;
+            Prepare();
+            WinUiSeamlessTransition.RetargetEntryMorph(IslandStage(win,this,RootGrid));
             WinUiSeamlessTransition.TrackEntryStage(win.IslandPlayer.Stage,()=>IslandStage(win,this,RootGrid));
-            return;
+            Carry(win,true);
         }
+        void Settle(Action done)
+        {
+            if (_playerWindow != win) { done(); return; }
+            Prepare();
+            win.RunWhenPreRenderCommitted(()=>{ Reveal(); DismissAfterTwoFrames(done); });
+        }
+        if (!top && !pip && WinUiSeamlessTransition.TryConsume(task.Key,this,RootGrid,out var anchor,out _))
+        {
+            var stage = IslandStage(win,this,RootGrid);
+            // 跨屏、窗口移动和首次从后台启动时没有可靠的旧坐标，先按新窗口位置定位。
+            var previousPos = win.AppWindow.Position;
+            var size = win.AppWindow.Size;
+            var pos = AppWindow.Position;
+            var bounds = AppWindow.Size;
+            if (previousPos.X != pos.X || previousPos.Y != pos.Y || size.Width != bounds.Width || size.Height != bounds.Height ||
+                win.IslandPlayer.Stage.ActualWidth < 32 || win.IslandPlayer.Stage.ActualHeight < 32 ||
+                Math.Abs(WindowChromeHelper.GetDpiScale(win) - WindowChromeHelper.GetDpiScale(this)) > .001)
+            {
+                Prepare();
+                stage = IslandStage(win,this,RootGrid);
+            }
+            if (WinUiSeamlessTransition.PlayEntryMorph(this,RootGrid,anchor,new Rect(0,0,RootGrid.ActualWidth,RootGrid.ActualHeight),
+                stage,targetStageRadius:win.IslandPlayer.IslandRadius,videoTitle:task.Title,
+                onBatchStarted:()=>{ if (prepared) { if (_playerWindow==win) Carry(win,true); } else StartCarry(); },
+                onSettled:Settle))
+            {
+                if (prepared) WinUiSeamlessTransition.TrackEntryStage(win.IslandPlayer.Stage,()=>IslandStage(win,this,RootGrid));
+                return;
+            }
+        }
+        Prepare();
         if (pip) Reveal();
         else win.RunWhenPreRenderCommitted(Reveal);
     }
@@ -632,6 +669,7 @@ public sealed partial class MainWindow
         RenderIslands();
         IslandRail.UpdateLayout();
         var target = (Border)IslandRail.Children[index];
+        Action? finishPark = null;
         var hidden=false;
         void Hide()
         {
@@ -641,7 +679,9 @@ public sealed partial class MainWindow
             // Put the already composed destination in front before withdrawing the old HWND.
             WindowChromeHelper.PlaceAtTopNoActivate(this);
             Activate();
-            win.HidePlayer();
+            if (animate && WinUiSeamlessTransition.IsReturnMorphRunning)
+                finishPark = win.BeginParkTransition();
+            else win.HidePlayer();
             if (pulling) p.SetIslandParked(true);
             // Hidden windows must not keep other media tasks or running meter visuals alive.
             p.LeftSlot.Children.Clear();
@@ -654,7 +694,7 @@ public sealed partial class MainWindow
         }
         if (animate && WinUiSeamlessTransition.Capture(target,item.Key,item.Cover,cornerRadius:target.Height/2,
             sourceWindow:this,remember:false) is { } destination &&
-            p.TriggerReturnMorphToMainWindow(Hide, () => { target.Opacity=1; StopCarry(); RecordDrop(); }, destination))
+            p.TriggerReturnMorphToMainWindow(Hide, () => { target.Opacity=1; StopCarry(); finishPark?.Invoke(); RecordDrop(); }, destination))
         {
             target.Opacity=0;
             return true;

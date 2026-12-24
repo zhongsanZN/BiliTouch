@@ -19,7 +19,24 @@ public sealed partial class VideoWallControl : UserControl
 
     private readonly List<VideoItem> _rawItems = new();
     private readonly HashSet<VideoCardControl> _realizedCards = new();
-    public ObservableCollection<VideoItem> VisibleItems { get; } = new();
+    // 全量替换只通知一次。分页仍逐项追加，避免重置滚动锚点。
+    private sealed class WallItems : ObservableCollection<VideoItem>
+    {
+        internal void Replace(List<VideoItem> all)
+        {
+            CheckReentrancy();
+            var filter = CoreFilterService.Instance;
+            Items.Clear();
+            foreach (var item in all)
+                if (filter.Matches(item)) Items.Add(item);
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    private readonly WallItems _visible = new();
+    public ObservableCollection<VideoItem> VisibleItems => _visible;
 
     public string ExtraActionLabel { get; set; } = "";
     public bool ShowBackToTop { get; set; } = true;
@@ -95,7 +112,7 @@ public sealed partial class VideoWallControl : UserControl
         {
             _realizedCards.Remove(card);
             card.ExtraActionClicked -= OnCardExtraAction;
-            card.Item = null;
+            card.Recycle();
         }
     }
 
@@ -104,9 +121,10 @@ public sealed partial class VideoWallControl : UserControl
     public void SetItems(IEnumerable<VideoItem> items)
     {
         _rawItems.Clear();
-        VisibleItems.Clear();
+        _rawItems.AddRange(items);
         HideErrorBanner();
-        AppendItems(items);
+        _visible.Replace(_rawItems);
+        UpdateFilterState();
     }
 
     public void AppendItems(IEnumerable<VideoItem> items)
@@ -200,12 +218,7 @@ public sealed partial class VideoWallControl : UserControl
 
     private void OnFilterChanged()
     {
-        var filter = CoreFilterService.Instance;
-        VisibleItems.Clear();
-        foreach (var item in _rawItems)
-        {
-            if (filter.Matches(item)) VisibleItems.Add(item);
-        }
+        _visible.Replace(_rawItems);
         if (_rawItems.Count > 0) UpdateFilterState();
     }
 
@@ -239,10 +252,8 @@ public sealed partial class VideoWallControl : UserControl
     private void OnScrollViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
     {
         var offset = Scroller.VerticalOffset;
-        if (ShowBackToTop)
-            BackToTopBtn.Visibility = offset > 400 ? Visibility.Visible : Visibility.Collapsed;
-        else
-            BackToTopBtn.Visibility = Visibility.Collapsed;
+        var visibility = ShowBackToTop && offset > 400 ? Visibility.Visible : Visibility.Collapsed;
+        if (BackToTopBtn.Visibility != visibility) BackToTopBtn.Visibility = visibility;
 
         ScrollOffsetChanged?.Invoke(offset);
 

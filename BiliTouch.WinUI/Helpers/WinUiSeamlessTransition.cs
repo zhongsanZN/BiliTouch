@@ -900,13 +900,19 @@ public static class WinUiSeamlessTransition
                 var video = new SwapChainPanel { Width = stage.ActualWidth, Height = stage.ActualHeight };
                 var picture = new Viewbox { Width = baseW, Height = baseH, Stretch = Stretch.Fill, Child = video };
                 heroCard.Children.Add(picture);
+                BiliTouch.WinUI.MainWindow.MarkMotion("mirrorStart");
                 if (engine.TryMirrorFrame(video))
                 {
+                    BiliTouch.WinUI.MainWindow.MarkMotion("mirrorReady");
                     _returnVideo = video;
                     frame = ElementCompositionPreview.GetElementVisual(picture);
                     frame.CenterPoint = new((float)(baseW / 2), (float)(baseH / 2), 0);
                 }
-                else heroCard.Children.Remove(picture);
+                else
+                {
+                    BiliTouch.WinUI.MainWindow.MarkMotion("coverFallback");
+                    heroCard.Children.Remove(picture);
+                }
             }
 
 #endif
