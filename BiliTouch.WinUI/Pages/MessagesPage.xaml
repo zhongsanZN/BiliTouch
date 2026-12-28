@@ -20,7 +20,7 @@
 
         <!-- 右上角独立刷新按钮（与首页/动态/我的 Right=24, Top=44, 44x44 像素级齐平） -->
         <Grid Grid.Row="0" Grid.RowSpan="3" Canvas.ZIndex="10">
-            <Button Width="44" Height="44" HorizontalAlignment="Right" VerticalAlignment="Top"
+            <Button x:Name="HeaderAction" Width="44" Height="44" HorizontalAlignment="Right" VerticalAlignment="Top"
                     Margin="0,44,24,0" Style="{StaticResource BiliIconButtonStyle}"
                     Click="OnRefreshClick" ToolTipService.ToolTip="刷新消息 (Ctrl+R)">
                 <controls:SkinGlyphControl Kind="Refresh" IconSize="20" HorizontalAlignment="Center" VerticalAlignment="Center">

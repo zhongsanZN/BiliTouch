@@ -177,7 +177,7 @@ public sealed partial class MinePage : Page
             ++_historyGen;
             ++_favGen;
             ++_folderGeneration;
-            ++_laterGeneration;
+            ResetLaterQueue();
             _overviewLoading = false;
             ShowLoggedOutOverview();
             _selectedFolderId = 0;
@@ -880,17 +880,49 @@ public sealed partial class MinePage : Page
         catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"移出失败：{ex.Message}"); }
     }
 
+    private WatchLaterQueue? _laterQueue;
+    private bool _startingLater;
+
+    private void ResetLaterQueue()
+    {
+        ++_laterGeneration;
+        _laterQueue = null;
+        PlayAllLaterButton.IsEnabled = false;
+    }
+
+    private async void OnPlayAllLaterClick(object sender, RoutedEventArgs e)
+    {
+        if (_startingLater || !CoreSvc.Session.HasLogin || _laterQueue is not { Items.Count: > 0 } queue) return;
+        _startingLater = true;
+        PlayAllLaterButton.IsEnabled = false;
+        try { await AppShell.PlayWatchLaterAsync(queue); }
+        catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast("无法开始播放，请重试"); }
+        finally
+        {
+            _startingLater = false;
+            PlayAllLaterButton.IsEnabled = _laterQueue?.Items.Count > 0 && CoreSvc.Session.HasLogin;
+        }
+    }
+
     private async Task LoadLaterAsync()
     {
+        ResetLaterQueue();
+        LaterCountText.Text = "";
         if (!CoreSvc.Session.HasLogin) { LaterWall.ShowEmpty("登录后可查看稍后再看"); return; }
-        int generation = ++_laterGeneration;
+        int generation = _laterGeneration;
         LaterWall.ShowLoading("正在加载稍后再看…");
         var (ok, err, items, count) = await CoreSvc.Api.GetWatchLaterAsync();
         if (generation != _laterGeneration) return;
         if (!ok || items == null) { LaterWall.ShowEmpty(err ?? "加载失败", showRetry: true); return; }
         LaterCountText.Text = $"共 {count} 条稍后再看";
         if (items.Count == 0) { LaterWall.Clear(); LaterWall.ShowEmpty("稍后再看列表为空"); }
-        else LaterWall.SetItems(items);
+        else
+        {
+            LaterWall.SetItems(items);
+            _laterQueue = new WatchLaterQueue(items);
+            PlayAllLaterButton.IsEnabled = !_startingLater && _laterQueue.Items.Count > 0;
+            if (_laterQueue.Items.Count == 0) LaterCountText.Text += " · 暂无可播放视频";
+        }
     }
 
     private async void OnRemoveLaterItem(VideoItem item)
@@ -901,6 +933,7 @@ public sealed partial class MinePage : Page
             var res = await CoreSvc.Api.RemoveWatchLaterAsync(item.Aid);
             if (res.ok)
             {
+                ResetLaterQueue();
                 LaterWall.RemoveItem(item);
                 UserStateBus.Instance.PublishWatchLater(item.Aid, item.Bvid, added: false);
                 AppShell.ShowToast("已移出稍后再看");
@@ -927,7 +960,7 @@ public sealed partial class MinePage : Page
             if (await WinUiDialogService.ShowAsync(dlg, XamlRoot) != ContentDialogResult.Primary) return;
 
             var res = await CoreSvc.Api.ClearWatchLaterAsync();
-            if (res.ok) { LaterWall.Clear(); LaterCountText.Text = "共 0 条稍后再看"; LaterWall.ShowEmpty("稍后再看已清空"); AppShell.ShowToast("稍后再看已清空"); }
+            if (res.ok) { ResetLaterQueue(); LaterWall.Clear(); LaterCountText.Text = "共 0 条稍后再看"; LaterWall.ShowEmpty("稍后再看已清空"); AppShell.ShowToast("稍后再看已清空"); }
             else AppShell.ShowToast($"清空失败：{res.err}");
         }
         catch (Exception ex) { CoreHost.ReportError(ex); AppShell.ShowToast($"清空失败：{ex.Message}"); }

@@ -27,7 +27,7 @@ public sealed partial class MainWindow : Window
     private const double DesktopMinWidth = 840;
     private const double TabletPortraitMinWidth = 480;
     private const double WindowMinHeight = 660;
-    private const double CaptionHeightDip = 20;
+    private const double CaptionHeightDip = 56;
 
     private readonly HomePage _homePage = new();
     private FollowPage? _followPage;
@@ -57,7 +57,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
 
-        // 1:1 自定义无边框壳层：隐藏系统标题栏/三键，采用自绘 WindowButtons + 20px 拖动区
+        // 1:1 自定义无边框壳层：隐藏系统标题栏/三键，采用自绘 WindowButtons，复用页面标题行的空白区域
         WindowChromeHelper.ConfigureCustomFramelessChrome(this);
         WindowChromeHelper.ApplyInitialDipSizeAndCenter(this, 1280, 800);
         WindowButtons.AttachWindow(this);
@@ -116,8 +116,15 @@ public sealed partial class MainWindow : Window
             (delta, pt) => WinUiWheelScroll.TryHandleWindowWheel(this, delta, pt));
         _middleClickAutoscroll = WinUiMiddleClickAutoscroll.Install(RootGrid);
 
+        _homePage.SearchInputElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
+        foreach (var host in new UIElement[] { EmbeddedHost, EmbeddedPlayerHost, GuideOverlay, PartitionScrim })
+            host.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => ScheduleCaptionUpdate());
         RootGrid.Loaded += (_, _) =>
         {
+            RootGrid.XamlRoot.Changed += (root, _) =>
+            {
+                if (_captionDpi != root.RasterizationScale) ScheduleCaptionUpdate();
+            };
             ApplyResponsiveLayout(force: true);
             MoveNavIndicators(animate: false);
             UpdateDragRectangles();
@@ -170,6 +177,7 @@ public sealed partial class MainWindow : Window
     {
         AppShell.ShowToastHandler = ShowToast;
         AppShell.OpenVideoItemHandler = item => OpenVideo(item.Bvid, item.Title, 0, 0);
+        AppShell.PlayWatchLaterHandler = queue => OpenVideoAsync(queue.Items[0].Bvid, queue.Items[0].Title, 0, 0, queue: queue);
         AppShell.OpenBvidHandler = (bvid, title, cid, epId) => OpenVideo(bvid, title, cid, epId);
         AppShell.OpenLocalVideoHandler = OpenLocalVideo;
         AppShell.OpenOfflineEntryHandler = OpenOfflineVideo;
@@ -420,9 +428,14 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("暂时无法打开这条消息"); }
     }
 
-    private async void OpenVideo(string bvid, string? title, long cid, long epId, MessageNotification? notice = null)
+    private void OpenVideo(string bvid, string? title, long cid, long epId, MessageNotification? notice = null) =>
+        _ = OpenVideoAsync(bvid, title, cid, epId, notice);
+
+    private async Task OpenVideoAsync(string bvid, string? title, long cid, long epId,
+        MessageNotification? notice = null, WatchLaterQueue? queue = null)
     {
         var openGen = ++_openVideoGen;
+        var accountVersion = CoreSvc.Session.AccountVersion;
         // Keep all three tasks if the new video cannot even resolve its metadata.
         var checkedDetail = _islands.Count == 3 && !_islands.Exists(t => t.Key == bvid) &&
             IslandPolicy.Victim(_islands) != null ? CoreSvc.Api.GetVideoAsync(bvid) : null;
@@ -431,18 +444,26 @@ public sealed partial class MainWindow : Window
             try
             {
                 var resolved = await checkedDetail;
-                if (openGen != _openVideoGen) return;
-                if (!resolved.ok || resolved.data == null) { ShowToast(resolved.err ?? "无法打开视频"); return; }
+                if (openGen != _openVideoGen || (queue != null && accountVersion != CoreSvc.Session.AccountVersion)) return;
+                if (!resolved.ok || resolved.data == null)
+                {
+                    if (queue?.Adjacent(bvid, 1) is { } next && WatchLaterQueue.IsUnavailableError(resolved.err))
+                        await OpenVideoAsync(next.Bvid, next.Title, 0, 0, queue: queue);
+                    else ShowToast(resolved.err ?? "无法打开视频");
+                    return;
+                }
             }
             catch (Exception ex) { CoreHost.ReportError(ex); ShowToast("加载失败，已保留原任务"); return; }
         }
-        var parked = notice == null ? null : _islands.Find(t => t.Key == bvid)?.Window;
+        var parked = notice == null && queue == null ? null : _islands.Find(t => t.Key == bvid)?.Window;
         if (!IsTabletPortrait && !Reserve(bvid))
         {
             if (parked != null && notice != null) await parked.IslandPlayer.FocusNotificationAsync(notice);
+            if (parked != null && parked == _playerWindow && queue != null)
+                await parked.PlayBvidAsync(bvid, title, queue: queue);
             return;
         }
-        var pending = WinUiSeamlessTransition.PeekPending(bvid);
+        var pending = queue == null ? WinUiSeamlessTransition.PeekPending(bvid) : null;
         PlayerView.InitialStream? initial = null;
         bool handedOff = false;
         void PrepareStream(Task<(bool ok, string? err, VideoDetail? data)> detail)
@@ -494,7 +515,7 @@ public sealed partial class MainWindow : Window
             var pDirect = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
             handedOff = true;
-            _ = pDirect.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial);
+            await pDirect.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial, queue: queue);
             return;
         }
 
@@ -643,7 +664,7 @@ public sealed partial class MainWindow : Window
 
         var directWin = EnsureDesktopPlayerWindow(activate: true);
         handedOff = true;
-        _ = directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial);
+        await directWin.PlayBvidAsync(bvid, title, cid, epId, checkedDetail, notice: notice, initial: initial, queue: queue);
     }
 
     private static void DismissAfterTwoFrames(Action dismiss)
@@ -712,11 +733,13 @@ public sealed partial class MainWindow : Window
             _embeddedPlayer = new PlayerView();
             _embeddedPlayer.SetHostWindow(this);
             _embeddedPlayer.SetEmbeddedMode(true);
+            _embeddedPlayer.TopActionsElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _embeddedPlayer.EmbeddedBackRequested += CloseEmbeddedPlayer;
             _embeddedPlayer.FullscreenToggleRequested += fs =>
             {
                 AppWindow?.SetPresenter(fs ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
                 _embeddedPlayer.SetFullscreenUi(fs);
+                ScheduleCaptionUpdate();
             };
             EmbeddedPlayerContent.Content = _embeddedPlayer;
         }
@@ -1363,6 +1386,10 @@ public sealed partial class MainWindow : Window
                 if (child.Visibility != vis) child.Visibility = vis;
             }
             _visibleTopLevelPage = targetPage;
+            if (_headerAction != null) _headerAction.SizeChanged -= OnHeaderActionSizeChanged;
+            _headerAction = (targetPage as FrameworkElement)?.FindName(targetPage is SearchPage ? "BtnBack" : "HeaderAction") as FrameworkElement;
+            if (_headerAction != null) _headerAction.SizeChanged += OnHeaderActionSizeChanged;
+            ScheduleCaptionUpdate();
             if (!HomeBrand.Looping) HomeBrand.Reset();
             SyncBrandMotion();
             if (_settingsPage != targetPage) _settingsPage?.StopBrandPreview();
@@ -1403,6 +1430,7 @@ public sealed partial class MainWindow : Window
         if (_searchPage == null)
         {
             _searchPage = new SearchPage(query);
+            _searchPage.SearchInputElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _searchPage.BackRequested += () => SelectNav(_prevNavBeforeSearch);
         }
         else
@@ -2030,22 +2058,47 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private FrameworkElement? _headerAction;
+    private double _captionDpi;
+    private bool _captionPending;
+
+    private void OnHeaderActionSizeChanged(object sender, SizeChangedEventArgs args) => ScheduleCaptionUpdate();
+
+    // 切页时新控件尚未排版。合并同一次布局的变更，避免保留上一页的命中区域。
+    private void ScheduleCaptionUpdate()
+    {
+        if (_captionPending) return;
+        _captionPending = DispatcherQueue.TryEnqueue(() =>
+        {
+            _captionPending = false;
+            if (!RootGrid.IsLoaded) return;
+            RootGrid.UpdateLayout();
+            UpdateDragRectangles();
+        });
+    }
+
     private void UpdateDragRectangles()
     {
-        FrameworkElement? activeSearch = null;
-        if (EmbeddedHost.Visibility != Visibility.Visible)
+        _captionDpi = WindowChromeHelper.GetDpiScale(this);
+        if (GuideOverlay.Visibility == Visibility.Visible || PartitionScrim.Visibility == Visibility.Visible)
         {
-            if (_activeNav == 0) activeSearch = _homePage.SearchInputElement;
-            else if (_activeNav == 5 && _searchPage != null) activeSearch = _searchPage.SearchInputElement;
+            WindowChromeHelper.UpdateCaptionDragRectangles(this, RootGrid, 0);
+            return;
         }
-        WindowChromeHelper.UpdateCaptionDragRectangles(
-            this,
-            RootGrid,
-            CaptionHeightDip,
-            WindowButtons,
-            TabletTopActions,
-            BrandLogo,
-            activeSearch);
+        if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer is { } player)
+        {
+            WindowChromeHelper.UpdateCaptionDragRectangles(this, RootGrid, PlayerView.CaptionHeightDip,
+                player.EmbeddedBackElement, player.TopActionsElement);
+            return;
+        }
+        var topLevel = EmbeddedHost.Visibility != Visibility.Visible;
+        var home = topLevel && _activeNav == 0;
+        WindowChromeHelper.UpdateCaptionDragRectangles(this, RootGrid, CaptionHeightDip,
+            WindowButtons, TabletTopActions, NavRail.Visibility == Visibility.Visible ? BrandLogo : null,
+            topLevel ? _headerAction : null,
+            home ? _homePage.SearchInputElement : topLevel && _activeNav == 5 ? _searchPage?.SearchInputElement : null,
+            home ? _homePage.FindName("HomePartitionButton") as FrameworkElement : null,
+            home ? _homePage.FindName("HomeRefreshButton") as FrameworkElement : null);
     }
 
     public void RefreshFeedMetrics() => _homePage.RefreshMetrics();

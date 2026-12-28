@@ -12,6 +12,9 @@ public static class AppShell
 {
     public static Action<string>? ShowToastHandler { get; set; }
     public static Action<VideoItem>? OpenVideoItemHandler { get; set; }
+    public static Func<WatchLaterQueue, Task>? PlayWatchLaterHandler { get; set; }
+    public static Task PlayWatchLaterAsync(WatchLaterQueue queue) =>
+        queue.Items.Count > 0 && PlayWatchLaterHandler != null ? PlayWatchLaterHandler(queue) : Task.CompletedTask;
     public static Action<string, string?, long, long>? OpenBvidHandler { get; set; }
     public static Action<string, string?>? OpenLocalVideoHandler { get; set; }
     public static Action<OfflineEntry>? OpenOfflineEntryHandler { get; set; }

@@ -12,6 +12,18 @@ internal static class CorePlaybackTests
 {
     public static void Run(Action<bool, string> check)
     {
+        foreach (double dpi in new[] { 1.0, 1.25, 1.5, 2.0 })
+        {
+            int width = (int)(1000 * dpi), height = (int)(56 * dpi);
+            var spans = CaptionGeometry.Build(width, height, dpi,
+                [(350.2, 16, 649.8, 64), (860, 4, 1002, 40), (760, 44, 910, 88), (-5, 18, 56, 60)]);
+            bool Drag(double x, double y) => spans.Any(s => x * dpi >= s.Left && x * dpi < s.Right && y * dpi < s.Height);
+            check(Drag(200, 54) && Drag(700, 54) && !Drag(200, 56), $"caption: full height on either side at {dpi}");
+            check(!Drag(500, 32) && !Drag(20, 30) && !Drag(900, 20), $"caption: search, brand and controls excluded at {dpi}");
+            check(Drag(800, 40) && !Drag(800, 44) && !Drag(860, 50), $"caption: preserve space above second row at {dpi}");
+        }
+        check(CaptionGeometry.Build(1280, 0, 1, []).Count == 0, "caption: no drag area in fullscreen");
+
         // 1. CoreSvc 与 WPF Svc 单例严格同源，杜绝双份实例分裂状态
         check(ReferenceEquals(Svc.Api, CoreSvc.Api), "Svc.Api delegates to CoreSvc.Api singleton");
         check(ReferenceEquals(Svc.Session, CoreSvc.Session), "Svc.Session delegates to CoreSvc.Session singleton");

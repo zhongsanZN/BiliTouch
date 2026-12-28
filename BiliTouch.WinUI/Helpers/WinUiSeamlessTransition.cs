@@ -124,7 +124,7 @@ public static class WinUiSeamlessTransition
     {
         var w = hostDipW > 100 ? hostDipW : 1280;
         var h = hostDipH > 100 ? hostDipH : 760;
-        const double topH = 44.0;
+        const double topH = Controls.PlayerView.CaptionHeightDip;
         var bodyH = Math.Max(200, h - topH);
 
         if (isTabletPortrait || (w > 100 && w < 820))
@@ -315,7 +315,7 @@ public static class WinUiSeamlessTransition
     }
 
     /// <summary>
-    /// 构建高连续感播放器容器壳体（1:1 匹配真实播放器 44px 顶栏 + 400px 右栏分隔线、主题皮肤底图，
+    /// 构建高连续感播放器容器壳体（1:1 匹配真实播放器 顶栏 + 400px 右栏分隔线、主题皮肤底图，
     /// 以及并排 / 网页 / 竖屏三列三种舞台布局骨架），让「一镜到底」展开/收拢全程与真实播放器严丝合缝。
     /// </summary>
     private static (Border shell, Grid? chromeLayer, Border? stageBacking) BuildContinuousPlayerShell(
@@ -336,10 +336,10 @@ public static class WinUiSeamlessTransition
             ?? new SolidColorBrush(Microsoft.UI.Colors.White);
 
         var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Controls.PlayerView.CaptionHeightDip) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        // 顶部 44px 真实播放器顶栏框架（使用轻量缓存 Image 而非临时 Win2D SkinSurfaceControl，杜绝每次开关视频泄漏 GPU 纹理与 CanvasControl）
+        // 顶部 真实播放器顶栏框架（使用轻量缓存 Image 而非临时 Win2D SkinSurfaceControl，杜绝每次开关视频泄漏 GPU 纹理与 CanvasControl）
         var topBarGrid = new Grid();
         if (BiliTouch.WinUI.Services.WinUiThemeManager.IsSkinEnabled)
             AddLightweightSkinBackdrop(topBarGrid, isHeader: true);
@@ -362,7 +362,7 @@ public static class WinUiSeamlessTransition
         Grid.SetRow(topBar, 0);
 
         var chromeLayer = new Grid();
-        chromeLayer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
+        chromeLayer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Controls.PlayerView.CaptionHeightDip) });
         chromeLayer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         chromeLayer.Children.Add(topBar);
 
@@ -468,7 +468,7 @@ public static class WinUiSeamlessTransition
     /// <summary>
     /// 100% GPU DirectComposition 合成线程驱动的入场「一镜到底」：
     /// - 0 次截图、0 次 UI 线程逐帧回调、0 次 CornerRadius 重排；
-    /// - 携带真实播放器 44px 顶栏 + 右侧栏连贯壳体，展开全程平滑渐现，彻底消除落位跳出感；
+    /// - 携带真实播放器 顶栏 + 右侧栏连贯壳体，展开全程平滑渐现，彻底消除落位跳出感；
     /// - 配合 DWMWA_CLOAK 后台预渲染 + 原子解除隐身，彻底根治进入闪屏与卡顿。
     /// </summary>
     public static bool PlayEntryMorph(

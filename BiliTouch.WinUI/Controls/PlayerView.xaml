@@ -11,11 +11,11 @@
 
     <Grid x:Name="LayoutRoot" SizeChanged="OnLayoutRootSizeChanged">
         <Grid.RowDefinitions>
-            <RowDefinition x:Name="TopBarRow" Height="44" />
+            <RowDefinition x:Name="TopBarRow" Height="52" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- ============ 1:1 原版 44px 无边框顶栏（支持星动派对 / 影之刃零等主题底图） ============ -->
+        <!-- ============ 触控无边框顶栏（支持星动派对 / 影之刃零等主题底图） ============ -->
         <Border x:Name="PlayerTopBar"
                 Grid.Row="0"
                 Background="{StaticResource BiliAppBackgroundBrush}"
