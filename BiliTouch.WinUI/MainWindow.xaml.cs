@@ -59,7 +59,12 @@ public sealed partial class MainWindow : Window
 
         // 1:1 自定义无边框壳层：隐藏系统标题栏/三键，采用自绘 WindowButtons，复用页面标题行的空白区域
         WindowChromeHelper.ConfigureCustomFramelessChrome(this);
+        var minWidth = CoreSvc.Settings.TabletMode == TabletMode.Off ? DesktopMinWidth : TabletPortraitMinWidth;
+#if WINDOWS
+        MainWindowPlacement.Initialize(this, minWidth, WindowMinHeight);
+#else
         WindowChromeHelper.ApplyInitialDipSizeAndCenter(this, 1280, 800);
+#endif
         WindowButtons.AttachWindow(this);
         WinUiSeamlessTransition.RegisterMainWindow(this);
         InitIslands();
@@ -872,6 +877,11 @@ public sealed partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("BILITOUCH_BACK_AUDIT") is { Length: > 0 } backClip)
         {
             await AuditPlayerHistoryAsync(outDir, backClip);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_PLACEMENT_AUDIT") is { } placementTest)
+        {
+            await AuditPlacementAsync(outDir, placementTest);
             return;
         }
         if (Environment.GetEnvironmentVariable("BILITOUCH_TRAY_AUDIT") == "1")
