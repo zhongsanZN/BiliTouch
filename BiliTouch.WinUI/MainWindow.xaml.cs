@@ -795,6 +795,14 @@ public sealed partial class MainWindow : Window
     {
         Directory.CreateDirectory(outDir);
 #if WINDOWS
+        if (Environment.GetEnvironmentVariable("BILITOUCH_END_PINCH_AUDIT") is { Length: > 0 } pinchClip)
+        {
+            var player = EnsureEmbeddedPlayer();
+            EmbeddedPlayerHost.Visibility = Visibility.Visible;
+            await Task.Delay(400);
+            await player.AuditEndPinchAsync(pinchClip, outDir, () => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen);
+            return;
+        }
         if (Environment.GetEnvironmentVariable("BILITOUCH_HOME_LATER_AUDIT") == "1")
         {
             // 在隔离资料目录内验证两个入口、实际布局和窄窗口下的控件命中。

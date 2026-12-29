@@ -4794,12 +4794,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!detached && _sideTab == 1 && !_commentsLoaded) _ = LoadCommentsAsync(reset: true);
     }
 
+    private bool _animateSideIndicator;
+
     private void MoveSideTabIndicator(bool animate)
     {
-        RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
-        var target = tabs[Math.Clamp(_sideTab, 0, tabs.Length - 1)];
-        target.UpdateLayout();
-        WinUiTabIndicator.MoveToTab(SideTabIndicator, target, SideTabsRow, animate);
+        // 全屏切回网页布局时侧栏还在重新挂载，强制 UpdateLayout 会重入尺寸变更。
+        // 合并同一帧的请求，等实际布局完成再对齐指示条。
+        _animateSideIndicator = animate;
+        SideTabsRow.LayoutUpdated -= PositionSideIndicator;
+        SideTabsRow.LayoutUpdated += PositionSideIndicator;
+        SideTabsRow.InvalidateArrange();
+    }
+
+    private void PositionSideIndicator(object? sender, object e)
+    {
+        SideTabsRow.LayoutUpdated -= PositionSideIndicator;
+        if (_disposed || SidePanelHost.Visibility != Visibility.Visible) return;
+        var target = _sideTab == 0 ? SideTabIntro : SecondaryTabButton;
+        WinUiTabIndicator.MoveToTab(SideTabIndicator, target, SideTabsRow, _animateSideIndicator);
     }
 
     private void OnSideTabSwipeProgress(int fromIdx, int toIdx, double fraction)
@@ -5791,10 +5803,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     // ---- 1:1 完整触屏 / 精密触控板 / 鼠标 / 键盘手势引擎（严格对齐 WPF 历史迭代） ----
 
-    private bool IsInsideControlBar(DependencyObject? source)
+    private bool IsInsideControlBar(DependencyObject? source, bool allowEndOverlay = false)
     {
         for (var d = source; d != null && !ReferenceEquals(d, VideoStage); d = VisualTreeHelper.GetParent(d))
-            if (ReferenceEquals(d, ControlBar) || ReferenceEquals(d, SkipNoticeBorder) || ReferenceEquals(d, EndOverlay)
+            if (ReferenceEquals(d, ControlBar) || ReferenceEquals(d, SkipNoticeBorder)
+                || (!allowEndOverlay && ReferenceEquals(d, EndOverlay))
                 || ReferenceEquals(d, StatsBadge) || ReferenceEquals(d, BtnWebBackToVideo) || d is ButtonBase or Slider or TextBox)
                 return true;
         return false;
@@ -5856,10 +5869,41 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private bool CanStartStageGesture(DependencyObject? source, PointerDeviceType device, out bool pinchOnly)
+    {
+        // 已播完时只放行全屏触摸捏合，重播按钮等交互控件仍优先处理输入。
+        pinchOnly = device == PointerDeviceType.Touch && _isFullscreen && EndOverlay.Visibility == Visibility.Visible;
+        return !IsInsideControlBar(source, allowEndOverlay: pinchOnly);
+    }
+
+    private bool TrackStageTouch(uint id, Windows.Foundation.Point position, PointerDeviceType device, bool pinchOnly)
+    {
+        _lastTouchInputTick = Environment.TickCount64;
+        _controlAutoHideTimer?.Stop();
+        _activeTouches[id] = position;
+        _twoFingerTap.Press(id, position.X, position.Y, _lastTouchInputTick,
+            !pinchOnly && device == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
+        if (pinchOnly || _activeTouches.Count >= 2)
+        {
+            // 结束遮罩上的第一指或普通画面的第二指落下：立刻锁死本轮手势为双指捏合，彻底禁止单指音量/亮度误触发直到所有手指抬起
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            _wheelAccum = 0;
+            CancelSingleTouchGesture();
+            if (_activeTouches.Count == 2)
+            {
+                _pinchStartDist = CurrentPinchDistance();
+                _pinchActive = _pinchStartDist > 24;
+                _pinchTriggered = false;
+            }
+        }
+        return _pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil;
+    }
+
     private void OnStagePointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
-        Focus(FocusState.Programmatic);
+        if (!CanStartStageGesture(e.OriginalSource as DependencyObject, e.Pointer.PointerDeviceType, out var pinchOnly)) return;
+        if (!pinchOnly) Focus(FocusState.Programmatic);
 
         var pt = e.GetCurrentPoint(VideoStage);
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
@@ -5901,32 +5945,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         // ---- 触屏 / 触控笔：双指捏合全屏 + 单指四向手势 + 双击播放暂停（已移除首次弹窗干扰） ----
-        _lastTouchInputTick = Environment.TickCount64;
-        _controlAutoHideTimer?.Stop();
-        _activeTouches[e.Pointer.PointerId] = pt.Position;
-        _twoFingerTap.Press(e.Pointer.PointerId, pt.Position.X, pt.Position.Y, _lastTouchInputTick,
-            e.Pointer.PointerDeviceType == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
-        if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 1)
+        if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 0)
             _capturedTouchPointer = e.Pointer;
-
-        if (_activeTouches.Count >= 2)
-        {
-            // 第二根手指落下：立刻锁死本轮手势为双指捏合，彻底禁止单指音量/亮度误触发直到所有手指抬起
-            _pinchSessionLocked = true;
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
-            _wheelAccum = 0;
-            CancelSingleTouchGesture();
-            if (_activeTouches.Count == 2)
-            {
-                _pinchStartDist = CurrentPinchDistance();
-                _pinchActive = _pinchStartDist > 24;
-                _pinchTriggered = false;
-            }
-            e.Handled = true;
-            return;
-        }
-
-        if (_pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil)
+        if (TrackStageTouch(e.Pointer.PointerId, pt.Position, e.Pointer.PointerDeviceType, pinchOnly))
         {
             e.Handled = true;
             return;
@@ -5948,6 +5969,20 @@ public sealed partial class PlayerView : UserControl, IDisposable
         e.Handled = true;
     }
 
+    private bool TrackStageMove(uint id, Windows.Foundation.Point pt)
+    {
+        _twoFingerTap.Move(id, pt.X, pt.Y);
+        _activeTouches[id] = pt;
+
+        if (_activeTouches.Count >= 2)
+        {
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            CheckPinchGesture();
+        }
+        return _pinchSessionLocked || _pinchActive;
+    }
+
     private void OnStagePointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
@@ -5964,19 +5999,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.ContainsKey(e.Pointer.PointerId)) return;
         var pt = e.GetCurrentPoint(VideoStage).Position;
-        _twoFingerTap.Move(e.Pointer.PointerId, pt.X, pt.Y);
-        _activeTouches[e.Pointer.PointerId] = pt;
-
-        if (_activeTouches.Count >= 2)
-        {
-            _pinchSessionLocked = true;
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
-            CheckPinchGesture();
-            e.Handled = true;
-            return;
-        }
-
-        if (_pinchSessionLocked || _pinchActive)
+        if (TrackStageMove(e.Pointer.PointerId, pt))
         {
             e.Handled = true;
             return;
@@ -6023,6 +6046,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private void FinishPinchContact()
+    {
+        // 双指捏合期间抬起手指：绝不触发单指音量/进度/双击；所有手指抬起后再给 400ms 尾包静默窗口
+        _pinchVolumeSuppressUntil = Environment.TickCount64 + 400;
+        _wheelAccum = 0;
+        if (_activeTouches.Count == 0)
+        {
+            _pinchSessionLocked = false;
+            _pinchTriggered = false;
+        }
+        CancelSingleTouchGesture();
+    }
+
     private void OnStagePointerReleased(object sender, PointerRoutedEventArgs e)
     {
         _touchHoldTimer?.Stop();
@@ -6058,15 +6094,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_activeTouches.Count < 2) _pinchActive = false;
         if (_pinchSessionLocked)
         {
-            // 双指捏合期间抬起手指：绝不触发单指音量/进度/双击；所有手指抬起后再给 400ms 尾包静默窗口
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 400;
-            _wheelAccum = 0;
-            if (_activeTouches.Count == 0)
-            {
-                _pinchSessionLocked = false;
-                _pinchTriggered = false;
-            }
-            CancelSingleTouchGesture();
+            FinishPinchContact();
             e.Handled = true;
             if (twoFingerMenu) ShowStageContextMenu(releasePoint);
             return;
