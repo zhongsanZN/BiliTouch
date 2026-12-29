@@ -485,6 +485,7 @@
                     <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
                             BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="14">
+                            <Button Content="自定义播放器快捷键" Click="OnShortcutsClick" MinHeight="40" />
                             <StackPanel x:Name="GuideGesture" Spacing="4">
                                 <Grid>
                                     <Grid.ColumnDefinitions>

@@ -6589,18 +6589,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             $"双指横滑进度    {(settings.PlayerTouchpadWebStyle ? "已关闭" : "已开启")}\n" +
             $"鼠标长按加速    {((settings.HoldToSpeed ?? !settings.PlayerTouchpadWebStyle) ? "已开启" : "已关闭")}\n" +
             "以上操作可在「设置 → 播放」中调整。\n\n" +
-            "Space / Enter / K   播放 / 暂停\n" +
-            "ESC                 退出画廊 → 评论详情 → 全屏 → 铺满 → 返回/关窗\n" +
-            "← / →               快退 / 快进 5 秒（长按 → 临时 2.0x 快进）\n" +
-            "Shift + ← / →       快退 / 快进 30 秒\n" +
-            "↑ / ↓               音量 +5% / -5%\n" +
-            "F / W / P           全屏 / 铺满窗口 / 画中画小窗\n" +
-            "Ctrl + S            截取当前视频画面并复制到剪贴板\n" +
-            "M / D / L           静音 / 弹幕开关 / 单集循环\n" +
-            "[ / ]               减慢 / 加快播放倍速\n" +
-            ", / .               逐帧后退 / 逐帧前进\n" +
-            "0 ~ 9               跳转至 0% ~ 90% 进度\n" +
-            "I                   视频统计信息面板\n" +
+            PlayerShortcuts.Help + "\nEsc    退出当前模式或返回\n\n" +
             "双指点按 / 右键      打开视频详情右键菜单\n" +
             "双指张开 / 捏合      进入 / 退出全屏\n" +
             "三指张开 / 捏合      缩放画面，三指移动可平移\n" +
@@ -6859,18 +6848,16 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return false;
         }
 
-        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (ctrl && !alt && !shift && e.Key == VirtualKey.S)
+        var action = PlayerShortcuts.Resolve(PlayerChord.Read(e.Key));
+        if (action.Ctrl && action.Key == VirtualKey.S)
         {
             _ = CaptureScreenshotAsync();
             e.Handled = true;
             return true;
         }
-        if (ctrl || alt) return false;
+        var shift = action.Shift;
 
-        switch (e.Key)
+        switch (action.Key)
         {
             case VirtualKey.Space:
             case VirtualKey.Enter:
@@ -6894,6 +6881,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 }
                 if (!_rightKeyDown)
                 {
+                    _heldSeekKey = e.Key;
                     _rightKeyDown = true;
                     _rightKeyFastForward = false;
                     if (_rightKeyHoldTimer == null)
@@ -6997,7 +6985,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         var d = Math.Abs(PlaybackRates[i] - cur);
                         if (d < bestDiff) { bestDiff = d; idx = i; }
                     }
-                    var nextIdx = Math.Clamp(idx + (e.Key == (VirtualKey)221 ? 1 : -1), 0, PlaybackRates.Length - 1);
+                    var nextIdx = Math.Clamp(idx + (action.Key == (VirtualKey)221 ? 1 : -1), 0, PlaybackRates.Length - 1);
                     var nextRate = PlaybackRates[nextIdx];
                     _engine.SetRate(nextRate);
                     RateText.Text = $"{nextRate:0.##}x";
@@ -7010,7 +6998,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case (VirtualKey)190: // '.' 逐帧前进
                 if (_engine != null)
                 {
-                    var fwd = e.Key == (VirtualKey)190;
+                    var fwd = action.Key == (VirtualKey)190;
                     _engine.FrameStep(fwd);
                     ShowHud(fwd ? "前进一帧" : "后退一帧", fwd ? "\uE893" : "\uE892");
                 }
@@ -7029,7 +7017,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case VirtualKey.Number9:
                 if (_engine != null && SeekSlider.Maximum > 2)
                 {
-                    var pct = (int)e.Key - (int)VirtualKey.Number0;
+                    var pct = (int)action.Key - (int)VirtualKey.Number0;
                     var sec = SeekSlider.Maximum * (pct / 10.0);
                     SeekByUser(TimeSpan.FromSeconds(sec));
                     _engine.Danmaku.ResetClock(sec);
@@ -7052,9 +7040,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         return false;
     }
 
+    private VirtualKey _heldSeekKey;
+
     public bool HandleWindowPreviewKeyUp(KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Right || !_rightKeyDown) return false;
+        if (e.Key != _heldSeekKey || !_rightKeyDown) return false;
         _rightKeyHoldTimer?.Stop();
         var wasFf = _rightKeyFastForward;
         _rightKeyDown = false;

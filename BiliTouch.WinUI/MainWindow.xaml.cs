@@ -884,6 +884,27 @@ public sealed partial class MainWindow : Window
             await AuditPlacementAsync(outDir, placementTest);
             return;
         }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_KEYS_AUDIT") == "1")
+        {
+            for (int i = 0; i < 100 && Content.XamlRoot == null; i++) await Task.Delay(50);
+            var dialog = Pages.PlayerShortcutDialog.Create();
+            dialog.XamlRoot = Content.XamlRoot;
+            var pending = dialog.ShowAsync();
+            await Task.Delay(400);
+            dialog.Hide();
+            await pending;
+            var map = PlayerShortcuts.Defaults();
+            var seek = new PlayerChord(Windows.System.VirtualKey.Right);
+            var custom = new PlayerChord(Windows.System.VirtualKey.J, Ctrl: true);
+            map[seek] = custom;
+            PlayerShortcuts.Save(map);
+            if (PlayerShortcuts.Load()[seek] != custom || PlayerShortcuts.Resolve(custom) != seek ||
+                PlayerShortcuts.Resolve(seek) != default) throw new InvalidOperationException("Shortcut override");
+            PlayerShortcuts.Save(PlayerShortcuts.Defaults());
+            foreach (var key in map.Keys)
+                if (PlayerShortcuts.Resolve(key) != key) throw new InvalidOperationException("Shortcut reset");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("BILITOUCH_TRAY_AUDIT") == "1")
         {
             var tray = WinUiTrayService.Instance;
