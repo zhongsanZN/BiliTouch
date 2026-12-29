@@ -775,6 +775,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         SetWatchLaterQueue(queue);
+        _laterCursor?.Enter(bvid);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
@@ -1630,6 +1631,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
+        _laterCursor?.SetDirection(d.Pages.FindIndex(p => p.Cid == _activeCid), d.Pages.FindIndex(p => p.Cid == part.Cid));
         var sessionGen = _playbackSessionGen;
         BeginMediaChange();
         _activeCid = part.Cid;

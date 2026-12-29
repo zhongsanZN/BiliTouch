@@ -6,7 +6,8 @@ namespace BiliTouch.WinUI.Controls;
 
 public sealed partial class PlayerView
 {
-    private WatchLaterQueue? _watchLater;
+    private WatchLaterCursor? _laterCursor;
+    private WatchLaterQueue? _watchLater => _laterCursor?.Queue;
     private long _laterAccountVersion;
 
     private bool IsCurrentLaterQueue(WatchLaterQueue queue) =>
@@ -15,7 +16,7 @@ public sealed partial class PlayerView
     private void SetWatchLaterQueue(WatchLaterQueue? queue)
     {
         if (ReferenceEquals(_watchLater, queue)) return;
-        _watchLater = queue;
+        _laterCursor = queue == null ? null : new WatchLaterCursor(queue);
         _laterAccountVersion = CoreSvc.Session.AccountVersion;
         SeasonStack.Children.Clear();
         SeasonSection.Visibility = Visibility.Collapsed;
@@ -33,7 +34,9 @@ public sealed partial class PlayerView
 
     private bool SkipUnavailableLater(string? error)
     {
-        if (_watchLater == null || !WatchLaterQueue.IsUnavailableError(error) || !MoveInWatchLater(1)) return false;
+        if (_laterCursor is not { } cursor || !IsCurrentLaterQueue(cursor.Queue)
+            || cursor.AfterUnavailable(error) is not { } next) return false;
+        _ = PlayBvidAsync(next.Bvid, next.Title, queue: cursor.Queue);
         ShowHud("该视频暂不可播放，已跳过");
         return true;
     }

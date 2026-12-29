@@ -447,7 +447,7 @@ public sealed partial class MainWindow : Window
                 if (openGen != _openVideoGen || (queue != null && accountVersion != CoreSvc.Session.AccountVersion)) return;
                 if (!resolved.ok || resolved.data == null)
                 {
-                    if (queue?.Adjacent(bvid, 1) is { } next && WatchLaterQueue.IsUnavailableError(resolved.err))
+                    if (queue?.AfterUnavailable(bvid, 1, resolved.err) is { } next)
                         await OpenVideoAsync(next.Bvid, next.Title, 0, 0, queue: queue);
                     else ShowToast(resolved.err ?? "无法打开视频");
                     return;
