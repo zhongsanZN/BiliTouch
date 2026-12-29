@@ -797,6 +797,14 @@ public sealed partial class MainWindow : Window
 #if WINDOWS
         if (Environment.GetEnvironmentVariable("BILITOUCH_END_PINCH_AUDIT") is { Length: > 0 } pinchClip)
         {
+            if (Environment.GetEnvironmentVariable("BILITOUCH_ZOOM_AUDIT") == "portrait")
+            {
+                CoreSvc.Settings.SetTabletMode(TabletMode.Always);
+                WindowChromeHelper.SetMinDipSize(this, TabletPortraitMinWidth, WindowMinHeight);
+                WindowChromeHelper.ResizeClientDip(this, 480, 860);
+                await Task.Delay(400);
+                ApplyResponsiveLayout(force: true);
+            }
             var player = EnsureEmbeddedPlayer();
             EmbeddedPlayerHost.Visibility = Visibility.Visible;
             await Task.Delay(400);

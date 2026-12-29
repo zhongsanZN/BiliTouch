@@ -221,11 +221,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private bool _rightKeyFastForward;
     private DispatcherTimer? _rightKeyHoldTimer;
 
-    // 滚轮音量累加 + Ctrl+Wheel 触控板捏合全屏
+    // 普通滚轮音量累加；Ctrl+滚轮独立缩放画面
     private int _wheelAccum;
-    private int _pinchWheelAccum;
-    private bool _pinchWheelConsumed;
-    private DispatcherTimer? _pinchWheelIdle;
 
     // 精密触控板 / 传统横向滚轮：视频区细粒度拖拽进度 + 信息栏双页跟手切换
     private long _ptpVideoStartMs;
@@ -401,6 +398,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     public void SetPipUi(bool isPip)
     {
+        if (isPip) ResetVideoZoom();
         _isPip = isPip;
         PipTools.Visibility=isPip ? Visibility.Visible : Visibility.Collapsed;
         if (isPip) CloseCommentPicture();
@@ -3737,6 +3735,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnEndReached()
     {
         if (_watchLater is { } queue && (_awaitingStream || !IsCurrentLaterQueue(queue))) return;
+        ResetVideoZoom();
         PlayNextEpisode(forceAdvance: false);
     }
 
@@ -5880,6 +5879,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         _lastTouchInputTick = Environment.TickCount64;
         _controlAutoHideTimer?.Stop();
+        if (_activeTouches.Count == 0) _touchOnly = true;
+        _touchOnly &= device == PointerDeviceType.Touch;
         _activeTouches[id] = position;
         _twoFingerTap.Press(id, position.X, position.Y, _lastTouchInputTick,
             !pinchOnly && device == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
@@ -5890,7 +5891,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
             _wheelAccum = 0;
             CancelSingleTouchGesture();
-            if (_activeTouches.Count == 2)
+            if (_activeTouches.Count >= 3)
+                StartVideoZoom();
+            else if (_activeTouches.Count == 2 && !_threeFingerSession)
             {
                 _pinchStartDist = CurrentPinchDistance();
                 _pinchActive = _pinchStartDist > 24;
@@ -5978,7 +5981,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
         {
             _pinchSessionLocked = true;
             _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
-            CheckPinchGesture();
+            if (_threeFingerSession) MoveVideoZoom();
+            else CheckPinchGesture();
         }
         return _pinchSessionLocked || _pinchActive;
     }
@@ -6086,12 +6090,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         _lastTouchInputTick = Environment.TickCount64;
-        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        if (!RemoveStageContact(e.Pointer.PointerId)) return;
         var releasePoint = e.GetCurrentPoint(VideoStage).Position;
         bool twoFingerMenu = _twoFingerTap.Release(e.Pointer.PointerId, releasePoint.X, releasePoint.Y,
             _lastTouchInputTick, _activeTouches.Count, _pinchTriggered || _holdSpeedActive);
         try { VideoStage.ReleasePointerCapture(e.Pointer); } catch { }
-        if (_activeTouches.Count < 2) _pinchActive = false;
         if (_pinchSessionLocked)
         {
             FinishPinchContact();
@@ -6150,8 +6153,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStagePointerCanceled(object sender, PointerRoutedEventArgs e)
     {
         _twoFingerTap.Reset();
-        _activeTouches.Remove(e.Pointer.PointerId);
-        if (_activeTouches.Count < 2) _pinchActive = false;
+        RemoveStageContact(e.Pointer.PointerId);
         if (_activeTouches.Count == 0) { _pinchSessionLocked = false; _pinchTriggered = false; }
         _mouseLeftDown = false;
         CancelSingleTouchGesture();
@@ -6161,7 +6163,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_capturedTouchPointer != null && e.Pointer.PointerId == _capturedTouchPointer.PointerId)
             _capturedTouchPointer = null;
-        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        if (!RemoveStageContact(e.Pointer.PointerId)) return;
         _twoFingerTap.Reset();
         if (_activeTouches.Count == 0)
         {
@@ -6283,6 +6285,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var item = new ToggleMenuFlyoutItem { Text = label, IsChecked = curAspect == m };
             item.Click += (_, _) =>
             {
+                ResetVideoZoom();
                 _engine?.SetVideoAspectMode(m);
                 ShowHud($"画面比例：{label}", "\uE740");
             };
@@ -6299,6 +6302,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var item = new ToggleMenuFlyoutItem { Text = lbl, IsChecked = curRot == d };
             item.Click += (_, _) =>
             {
+                ResetVideoZoom();
                 _engine?.SetVideoRotation(d);
                 ShowHud($"画面旋转：{lbl}", "\uE7AD");
             };
@@ -6559,7 +6563,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
             "0 ~ 9               跳转至 0% ~ 90% 进度\n" +
             "I                   视频统计信息面板\n" +
             "双指点按 / 右键      打开视频详情右键菜单\n" +
-            "双指张开 / 捏合      进入 / 退出全屏";
+            "双指张开 / 捏合      进入 / 退出全屏\n" +
+            "三指张开 / 捏合      缩放画面，三指移动可平移\n" +
+            "Ctrl + 滚轮          以指针为中心缩放，轻点画面后可还原";
         var dlg = new ContentDialog
         {
             Title = "播放器快捷键与手势说明",
@@ -6593,11 +6599,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var delta = props.MouseWheelDelta;
         if (delta == 0) return;
 
-        // 1. 触控板捏合（Windows 以 Ctrl+Wheel 投递）→ 进入 / 退出全屏（并静默 500ms 尾包防止松手误调音量）
-        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        // Windows 也可能把触控板捏合投递成 Ctrl+滚轮。
+        var ctrl = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) ||
+            InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (ctrl)
         {
-            HandleTrackpadPinchWheel(delta);
+            ZoomWithWheel(delta, e.GetCurrentPoint(VideoStage).Position);
             e.Handled = true;
             return;
         }
@@ -6635,37 +6642,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
             UpdateVolumeIconVisual();
         }
         e.Handled = true;
-    }
-
-    private void HandleTrackpadPinchWheel(int delta)
-    {
-        _wheelAccum = 0;
-        _pinchVolumeSuppressUntil = Environment.TickCount64 + 520;
-        if (_pinchWheelIdle == null)
-        {
-            _pinchWheelIdle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-            _pinchWheelIdle.Tick += (_, _) =>
-            {
-                _pinchWheelIdle.Stop();
-                _pinchWheelConsumed = false;
-                _pinchWheelAccum = 0;
-            };
-        }
-        _pinchWheelIdle.Stop();
-        _pinchWheelIdle.Start();
-        if (_pinchWheelConsumed) return;
-        if (Math.Sign(delta) != Math.Sign(_pinchWheelAccum)) _pinchWheelAccum = 0;
-        _pinchWheelAccum += delta;
-        if (Math.Abs(_pinchWheelAccum) < 120) return;
-
-        var enter = _pinchWheelAccum > 0;
-        _pinchWheelConsumed = true;
-        _pinchWheelAccum = 0;
-        if (_isFullscreen != enter)
-        {
-            FullscreenToggleRequested?.Invoke(enter);
-            ShowHud(enter ? "捏合张开 · 全屏" : "捏合收拢 · 退出全屏", enter ? "\uE740" : "\uE73F");
-        }
     }
 
     // ---- 统一横向触控板 / 横向滚轮路由（PlayerWindow / MainWindow 嵌入式播放器共用） ----
@@ -7151,6 +7127,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void ResetForReuse()
     {
         if (_disposed) return;
+        ResetVideoZoom();
         ReportCurrentHistory(force: true);
         _readyForResume = false;
         StopHeaderSignal();
@@ -7168,7 +7145,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _touchTapTimer?.Stop();
         _mouseSingleClickTimer?.Stop();
         _rightKeyHoldTimer?.Stop();
-        _pinchWheelIdle?.Stop();
         _legacyHWheelIdle?.Stop();
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();
@@ -7220,6 +7196,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         DmCharCountText.Visibility = Visibility.Collapsed;
         _twoFingerTap.Reset();
         _activeTouches.Clear();
+        _threeFingerSession = _pinchSessionLocked = _pinchActive = _pinchTriggered = false;
         _touchSession = null;
         _updatingSlider = true;
         SeekSlider.Minimum = 0;
@@ -7276,6 +7253,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_viewportPending) CompositionTarget.Rendering -= ApplyVideoZoom;
         StopHeaderSignal();
         ++_playbackSessionGen;
         ++_streamGen;
@@ -7307,7 +7285,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _touchTapTimer?.Stop();
         _mouseSingleClickTimer?.Stop();
         _rightKeyHoldTimer?.Stop();
-        _pinchWheelIdle?.Stop();
         _legacyHWheelIdle?.Stop();
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();

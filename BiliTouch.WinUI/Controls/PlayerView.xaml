@@ -400,6 +400,25 @@
                         </StackPanel>
                     </Border>
 
+                    <Button x:Name="ResetZoomButton" Visibility="Collapsed"
+                            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                            Margin="0,0,0,90" MinHeight="44" Padding="14,7" CornerRadius="12"
+                            Background="#D9202026" Foreground="White" RequestedTheme="Dark"
+                            BorderThickness="1" BorderBrush="#33FFFFFF"
+                            Opacity="{Binding Opacity, ElementName=ControlBar, Mode=OneWay}"
+                            IsHitTestVisible="{Binding IsHitTestVisible, ElementName=ControlBar, Mode=OneWay}"
+                            PointerEntered="OnControlBarPointerEntered" PointerExited="OnControlBarPointerExited"
+                            AutomationProperties.Name="还原画面" Click="OnResetZoomClick">
+                        <Button.OpacityTransition>
+                            <ScalarTransition Duration="0:0:0.20" />
+                        </Button.OpacityTransition>
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                            <TextBlock Text="还原画面" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ZoomPercent" Foreground="#D8FFFFFF" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
                     <!-- ============ 底部沉浸渐变播控栏 ============ -->
                     <Border x:Name="ControlBar" SizeChanged="OnResumeHintSizeChanged"
                             RequestedTheme="Dark"

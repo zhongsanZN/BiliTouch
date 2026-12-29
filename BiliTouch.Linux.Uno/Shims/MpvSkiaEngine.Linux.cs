@@ -846,6 +846,23 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         RequestUiInvalidate();
     }
 
+    internal double? DisplayAspectRatio => _videoWidth > 0 && _videoHeight > 0
+        ? (double)_videoWidth / _videoHeight : null;
+
+    internal void SetVideoViewport(double scale, double panX, double panY)
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            // mpv 的 video-zoom 为以 2 为底的对数；不缩放弹幕和 XAML 控件。
+            double zoom = Math.Log2(scale);
+            LibMpvNative.mpv_set_property(_mpv, "video-zoom", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&zoom));
+            LibMpvNative.mpv_set_property(_mpv, "video-pan-x", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&panX));
+            LibMpvNative.mpv_set_property(_mpv, "video-pan-y", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&panY));
+        }
+        SignalRender();
+    }
+
     public void SetVideoRotation(int degrees)
     {
         // 在 Skia SKCanvas 矩阵直接旋转，彻底根治 libmpv SW mp_image_crop 断言崩溃
