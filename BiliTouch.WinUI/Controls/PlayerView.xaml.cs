@@ -254,7 +254,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     internal const double CaptionHeightDip = 52;
     internal FrameworkElement HomeAction => IslandHome;
     public FrameworkElement TopActionsElement => TopRightActions;
-    public FrameworkElement EmbeddedBackElement => BtnEmbeddedBack;
+    internal FrameworkElement NavigationElement => PlayerNavigation;
     public WindowButtonsControl WindowButtons => PlayerWindowButtons;
 
     public event Action? EmbeddedBackRequested;
@@ -762,7 +762,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    public async Task PlayBvidAsync(
+    public Task PlayBvidAsync(
         string bvid,
         string? title = null,
         long cid = 0,
@@ -771,7 +771,23 @@ public sealed partial class PlayerView : UserControl, IDisposable
         bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null,
         WatchLaterQueue? queue = null)
     {
+        if (_disposed) return Task.CompletedTask;
+        ClearVideoHistory();
+        return PlayInPlaceAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice, initial, queue);
+    }
+
+    private async Task PlayInPlaceAsync(
+        string bvid,
+        string? title = null,
+        long cid = 0,
+        long epId = 0,
+        Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null,
+        WatchLaterQueue? queue = null, VideoReturn? previous = null)
+    {
         if (_disposed) return;
+        _offlineSource = null;
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(queue);
         _laterCursor?.Enter(bvid);
         BeginMediaChange();
@@ -873,7 +889,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     }
                     EnsureEngineInitialized();
                     if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
-                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
+                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen);
                     if (_disposed || sessionGen != _playbackSessionGen) return;
                     if (_activeCid > 0)
                         _ = LoadDanmakuAsync(_activeBvid, _activeCid, 0, sessionGen);
@@ -915,8 +931,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (notice != null) _ = FocusNotificationAsync(notice);
 
             var partCid = _activeCid;
-            var ticket = _resumeTicket;
-            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen, initial: initial);
+            // 明确回退到离开时的位置，避免云端历史覆盖本次定位。
+            var ticket = previous == null ? _resumeTicket : (int?)null;
+            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen, initial: initial);
             if (_disposed || sessionGen != _playbackSessionGen) return;
 
             if (partCid == _activeCid)
@@ -927,8 +944,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _ = LoadSponsorBlockAsync(_activeBvid, partCid, sessionGen);
             }
             _ = LoadInteractionStateAsync(detail, sessionGen);
-            _ = LoadRelatedAsync(_activeBvid, sessionGen);
             _ = LoadEpisodesAsync(detail, sessionGen);
+            if (previous != null) RestoreRecommendations(previous, sessionGen);
+            else _ = LoadRelatedAsync(_activeBvid, sessionGen);
             if (notice == null && (_sideTab == 1 || _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait))
                 _ = LoadCommentsAsync(reset: true);
         }
@@ -945,6 +963,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false, string? audioUri = null)
     {
         if (_disposed) return;
+        ClearVideoHistory();
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(null);
         BeginMediaChange();
         ++_playbackSessionGen;
@@ -987,9 +1007,18 @@ public sealed partial class PlayerView : UserControl, IDisposable
         });
     }
 
-    public async Task PlayOfflineEntryAsync(OfflineEntry entry)
+    public Task PlayOfflineEntryAsync(OfflineEntry entry)
+    {
+        if (_disposed) return Task.CompletedTask;
+        ClearVideoHistory();
+        return PlayOfflineInPlaceAsync(entry);
+    }
+
+    private async Task PlayOfflineInPlaceAsync(OfflineEntry entry, VideoReturn? previous = null)
     {
         if (_disposed) return;
+        _offlineSource = entry;
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(null);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
@@ -1050,11 +1079,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
             VideoUri = videoPath,
             AudioUri = string.IsNullOrWhiteSpace(audioPath) ? null : audioPath,
             Title = entry.Title,
+            StartPositionSeconds = previous?.Position ?? 0,
             InitialMuted = Owner?.BackgroundMusic(this) == true,
             InitialVolume = CoreSvc.Settings.PlayerVolume
         });
         if (_disposed || sessionGen != _playbackSessionGen) return;
 
+        if (previous != null) RestoreRecommendations(previous, sessionGen);
         if (!string.IsNullOrWhiteSpace(entry.Bvid) && entry.Cid > 0)
         {
             _ = LoadDanmakuAsync(entry.Bvid, entry.Cid, entry.DurationSeconds, sessionGen);
@@ -1066,7 +1097,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _activeAid = det.Aid;
                 BindDetailMetadata(det);
                 if (_sideTab == 1 || UsesDetachedCommentsLayout) _ = LoadCommentsAsync(true);
-                _ = LoadRelatedAsync(entry.Bvid, sessionGen);
+                if (previous == null) _ = LoadRelatedAsync(entry.Bvid, sessionGen);
             }
         }
     }
@@ -1322,7 +1353,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         BtnFollowUp.Style = Application.Current.Resources[_isFollowing ? "BiliSubtleButtonStyle" : "BiliAccentButtonStyle"] as Style;
     }
 
-    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int sessionGen, int ticket)
+    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int sessionGen, int? ticket)
     {
         try
         {
@@ -1330,8 +1361,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             long savedMs = 0;
             var tracks = await CoreSvc.Api.GetSubtitlesAsync(bvid, cid, aid, ms => savedMs = ms);
             if (_disposed || sessionGen != _playbackSessionGen || _activeCid != cid) return;
-            if (savedMs > 0 && !string.IsNullOrEmpty(account))
-                _ = OfferResumeAsync(savedMs, ticket, account, cid);
+            if (ticket is int resumeTicket && savedMs > 0 && !string.IsNullOrEmpty(account))
+                _ = OfferResumeAsync(savedMs, resumeTicket, account, cid);
             _subtitleTracks = tracks;
             SubtitleBtnText.Text = _subtitleTracks.Count > 0 ? $"字幕({_subtitleTracks.Count})" : "字幕";
 
@@ -1416,16 +1447,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    private async Task LoadRelatedAsync(string bvid, int? expectedSessionGen = null)
+    private async Task LoadRelatedAsync(string bvid, int sessionGen)
     {
-        var sessionGen = expectedSessionGen ?? _playbackSessionGen;
-        RelatedStack.Children.Clear();
         var (ok, _, items) = await CoreSvc.Api.GetRelatedAsync(bvid);
         if (_disposed || sessionGen != _playbackSessionGen || _activeBvid != bvid || !ok || items == null) return;
 
-        foreach (var v in items.Take(18))
+        BindRelatedItems(items.Take(18), sessionGen);
+    }
+
+    private void BindRelatedItems(IEnumerable<VideoItem> items, int sessionGen)
+    {
+        RelatedStack.Children.Clear();
+        foreach (var item in items)
         {
-            var item = v;
             var grid = new Grid { ColumnSpacing = 10 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1478,6 +1512,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
             var row = new Border
             {
+                Tag = item,
                 Padding = new Thickness(4),
                 CornerRadius = new CornerRadius(8),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
@@ -1485,17 +1520,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
             };
             row.PointerEntered += (_, _) => row.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
             row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            void PlayHere(VideoItem video)
+            {
+                if (_disposed || sessionGen != _playbackSessionGen || video.Bvid == _activeBvid) return;
+                WinUiSeamlessTransition.Capture(covHost, video.Bvid, video.Cover, img.Source,
+                    cornerRadius: 6.0, sourceWindow: _hostWindow);
+                _ = PlayRecommendationAsync(video, sessionGen);
+            }
+
             var suppressRelatedTap = VideoCardContextMenuHelper.Attach(
                 row,
                 () => item,
                 new VideoCardMenuOptions
                 {
                     PlayLabel = "在当前窗口播放",
-                    OnPlay = v =>
-                    {
-                        WinUiSeamlessTransition.Capture(covHost, v.Bvid, v.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
-                        _ = PlayBvidAsync(v.Bvid, v.Title);
-                    },
+                    OnPlay = PlayHere,
                     SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
                     OnSecondaryOpen = _embeddedMode ? null : AppShell.OpenVideo,
                     OnAfterBlock = _ => row.Visibility = Visibility.Collapsed,
@@ -1504,8 +1543,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             row.Tapped += (_, _) =>
             {
                 if (WinUiHorizontalSwipe.ShouldSuppressTap || suppressRelatedTap()) return;
-                WinUiSeamlessTransition.Capture(covHost, item.Bvid, item.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
-                _ = PlayBvidAsync(item.Bvid, item.Title);
+                PlayHere(item);
             };
             RelatedStack.Children.Add(row);
         }
@@ -1597,7 +1635,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     Padding = new Thickness(10, 7, 10, 7)
                 };
                 Func<bool>? suppressPress=null;
-                btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid); };
+                btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) _ = PlayInPlaceAsync(e.Bvid, e.Title, e.Cid); };
                 if (!string.IsNullOrWhiteSpace(e.Bvid))
                 {
                     var epVideo = new VideoItem
@@ -1615,7 +1653,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         new VideoCardMenuOptions
                         {
                             PlayLabel = "在当前窗口播放",
-                            OnPlay = v => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid),
+                            OnPlay = v => _ = PlayInPlaceAsync(e.Bvid, e.Title, e.Cid),
                             SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
                             OnSecondaryOpen = _embeddedMode ? null : _ => AppShell.OpenBvid(e.Bvid, e.Title, e.Cid),
                             HideBlockActions = true,
@@ -1632,6 +1670,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _laterCursor?.SetDirection(d.Pages.FindIndex(p => p.Cid == _activeCid), d.Pages.FindIndex(p => p.Cid == part.Cid));
         var sessionGen = _playbackSessionGen;
         BeginMediaChange();
+        _offlineSource = null;
         _activeCid = part.Cid;
         _activeSubtitleKey = "";
         _subtitleTracks.Clear();
@@ -3734,7 +3773,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnEndReached()
     {
-        if (_watchLater is { } queue && (_awaitingStream || !IsCurrentLaterQueue(queue))) return;
+        if (_awaitingStream || (_watchLater is { } queue && !IsCurrentLaterQueue(queue))) return;
         ResetVideoZoom();
         PlayNextEpisode(forceAdvance: false);
     }
@@ -3763,7 +3802,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (sIdx >= 0 && sIdx + 1 < eps.Count)
             {
                 var nextEp = eps[sIdx + 1];
-                _ = PlayBvidAsync(nextEp.Bvid, nextEp.Title, nextEp.Cid);
+                _ = PlayInPlaceAsync(nextEp.Bvid, nextEp.Title, nextEp.Cid);
                 return;
             }
         }
@@ -3792,7 +3831,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (sIdx > 0)
             {
                 var prevEp = eps[sIdx - 1];
-                _ = PlayBvidAsync(prevEp.Bvid, prevEp.Title, prevEp.Cid);
+                _ = PlayInPlaceAsync(prevEp.Bvid, prevEp.Title, prevEp.Cid);
                 return;
             }
         }
@@ -6474,7 +6513,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_activeEpId > 0 || (_activeCid > 0 && _detail != null))
                 _ = OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
             else
-                _ = PlayBvidAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId, queue: _watchLater);
+                _ = PlayInPlaceAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId, queue: _watchLater);
         }
     }
 
@@ -7127,6 +7166,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void ResetForReuse()
     {
         if (_disposed) return;
+        ClearVideoHistory();
         ResetVideoZoom();
         ReportCurrentHistory(force: true);
         _readyForResume = false;

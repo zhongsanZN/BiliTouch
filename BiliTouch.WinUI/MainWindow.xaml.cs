@@ -740,6 +740,7 @@ public sealed partial class MainWindow : Window
             _embeddedPlayer = new PlayerView();
             _embeddedPlayer.SetHostWindow(this);
             _embeddedPlayer.SetEmbeddedMode(true);
+            _embeddedPlayer.NavigationElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _embeddedPlayer.TopActionsElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _embeddedPlayer.EmbeddedBackRequested += CloseEmbeddedPlayer;
             _embeddedPlayer.FullscreenToggleRequested += fs =>
@@ -866,6 +867,11 @@ public sealed partial class MainWindow : Window
                 mine.SelectTab(0);
                 await Task.Delay(450);
             }
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_BACK_AUDIT") is { Length: > 0 } backClip)
+        {
+            await AuditPlayerHistoryAsync(outDir, backClip);
             return;
         }
         if (Environment.GetEnvironmentVariable("BILITOUCH_TRAY_AUDIT") == "1")
@@ -2168,7 +2174,7 @@ public sealed partial class MainWindow : Window
         if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer is { } player)
         {
             WindowChromeHelper.UpdateCaptionDragRectangles(this, RootGrid, PlayerView.CaptionHeightDip,
-                player.EmbeddedBackElement, player.TopActionsElement);
+                player.NavigationElement, player.TopActionsElement);
             return;
         }
         var topLevel = EmbeddedHost.Visibility != Visibility.Visible;

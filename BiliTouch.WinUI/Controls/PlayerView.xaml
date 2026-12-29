@@ -30,16 +30,20 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <Button x:Name="BtnEmbeddedBack"
-                        Visibility="Collapsed"
-                        Style="{StaticResource BiliBareIconButtonStyle}"
-                        Width="36" Height="36"
-                        Click="OnEmbeddedBackClick"
-                        ToolTipService.ToolTip="返回主界面">
-                    <controls:SkinGlyphControl Kind="Back" IconSize="20">
-                        <TextBlock Text="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" />
-                    </controls:SkinGlyphControl>
-                </Button>
+                <StackPanel x:Name="PlayerNavigation" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button x:Name="BtnVideoBack" IsEnabled="False"
+                            Style="{StaticResource BiliBareIconButtonStyle}" Width="44" Height="44"
+                            Click="OnVideoBackClick" AutomationProperties.Name="返回上一个视频"
+                            ToolTipService.ToolTip="返回上一个视频">
+                        <FontIcon Glyph="&#xE72B;" FontSize="18" />
+                    </Button>
+                    <Button x:Name="BtnEmbeddedBack" Visibility="Collapsed"
+                            Style="{StaticResource BiliBareIconButtonStyle}" Width="44" Height="44"
+                            Click="OnEmbeddedBackClick" AutomationProperties.Name="返回主界面"
+                            ToolTipService.ToolTip="返回主界面">
+                        <FontIcon Glyph="&#xE80F;" FontSize="17" />
+                    </Button>
+                </StackPanel>
 
                 <Grid Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <Grid.ColumnDefinitions>

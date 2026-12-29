@@ -132,6 +132,7 @@ public sealed partial class PlayerWindow : Window
             Player.Focus(FocusState.Programmatic);
         };
         RootHost.SizeChanged += (_, _) => UpdateDragRects();
+        Player.NavigationElement.SizeChanged += (_, _) => UpdateDragRects();
         Player.TopActionsElement.SizeChanged += (_, _) => UpdateDragRects();
         Player.PipActions.SizeChanged += (_,_)=>UpdateDragRects();
         Player.IslandBar.SizeChanged += (_,_)=>UpdateDragRects();
@@ -456,7 +457,7 @@ public sealed partial class PlayerWindow : Window
             return;
         }
         WindowChromeHelper.UpdateCaptionDragRectangles(this, RootHost, Controls.PlayerView.CaptionHeightDip,
-            Player.TopActionsElement, Player.HomeAction,
+            Player.NavigationElement, Player.TopActionsElement, Player.HomeAction,
             Player.LeftSlot.Children.Count > 0 ? Player.LeftSlot : null,
             Player.RightSlot.Children.Count > 0 ? Player.RightSlot : null);
     }
