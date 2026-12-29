@@ -139,6 +139,7 @@ public sealed partial class MainWindow
     {
         SyncSlots(p.LeftSlot,0,_islands.Count>0 ? 1 : 0,true);
         SyncSlots(p.RightSlot,1,_islands.Count>1 ? 1 : 0,true);
+        if (_playerWindow?.IslandPlayer == p) _playerWindow.UpdateDragRects();
     }
     // Keep page visuals on their original XamlRoot. Weak keys let both the panel and
     // the task be collected after a close. Video meters are never cached here.
@@ -822,9 +823,9 @@ public sealed partial class MainWindow
         foreach (var b in Targets())
         {
             var pt = _layer.TransformToVisual(b).TransformPoint(pos);
-            // The centre pill sits in a 44-DIP title bar. Extend its target vertically to
+            // The centre pill sits in the title bar. Extend its target vertically to
             // the window edge without widening it into either adjacent task.
-            var edge = _from != null && b.Tag is not IslandTask ? 8d : 0d;
+            var edge = _from != null && b.Tag is not IslandTask ? Math.Max(0, (PlayerView.CaptionHeightDip - b.ActualHeight) / 2 + 1) : 0d;
             if (!new Rect(0,-edge,b.ActualWidth,b.ActualHeight + 2*edge).Contains(pt)) continue;
             next = b;
             if (b.Tag is IslandTask t)

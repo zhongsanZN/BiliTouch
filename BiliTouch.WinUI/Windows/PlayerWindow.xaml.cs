@@ -123,11 +123,16 @@ public sealed partial class PlayerWindow : Window
         RootHost.PreviewKeyUp += (_, e) => Player.HandleWindowPreviewKeyUp(e);
         RootHost.Loaded += (_, _) =>
         {
+            RootHost.XamlRoot.Changed += (root, _) =>
+            {
+                if (_captionDpi != root.RasterizationScale) UpdateDragRects();
+            };
             UpdateDragRects();
             _precisionTouchpad?.RefreshChildHooks();
             Player.Focus(FocusState.Programmatic);
         };
         RootHost.SizeChanged += (_, _) => UpdateDragRects();
+        Player.TopActionsElement.SizeChanged += (_, _) => UpdateDragRects();
         Player.PipActions.SizeChanged += (_,_)=>UpdateDragRects();
         Player.IslandBar.SizeChanged += (_,_)=>UpdateDragRects();
         Activated += (_, args) =>
@@ -440,16 +445,20 @@ public sealed partial class PlayerWindow : Window
 
     private void OnThemeChanged() => WindowChromeHelper.SetImmersiveDarkMode(this, WinUiThemeManager.IsDark);
 
-    private void UpdateDragRects()
+    private double _captionDpi;
+
+    internal void UpdateDragRects()
     {
-        WindowChromeHelper.UpdateCaptionDragRectangles(
-            this,
-            RootHost,
-            44,
-            Player.TopActionsElement,
-            Player.IslandBar,
-            Player.PipActions,
-            Player.EmbeddedBackElement);
+        _captionDpi = WindowChromeHelper.GetDpiScale(this);
+        if (_isFullscreen || _isPip)
+        {
+            WindowChromeHelper.UpdateCaptionDragRectangles(this, RootHost, _isFullscreen ? 0 : 44, Player.PipActions);
+            return;
+        }
+        WindowChromeHelper.UpdateCaptionDragRectangles(this, RootHost, Controls.PlayerView.CaptionHeightDip,
+            Player.TopActionsElement, Player.HomeAction,
+            Player.LeftSlot.Children.Count > 0 ? Player.LeftSlot : null,
+            Player.RightSlot.Children.Count > 0 ? Player.RightSlot : null);
     }
 
     public Task PlayBvidAsync(
@@ -458,10 +467,10 @@ public sealed partial class PlayerWindow : Window
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, Controls.PlayerView.InitialStream? initial = null)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, Controls.PlayerView.InitialStream? initial = null, WatchLaterQueue? queue = null)
     {
         Title = string.IsNullOrWhiteSpace(title) ? $"BiliTouch · {bvid}" : $"{title} - BiliTouch";
-        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice, initial);
+        return Player.PlayBvidAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice, initial, queue);
     }
 
     public Task PlayLocalFileAsync(string path, string? title = null)

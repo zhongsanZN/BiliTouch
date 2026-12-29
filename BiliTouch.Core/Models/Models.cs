@@ -58,6 +58,9 @@ public class VideoItem : System.ComponentModel.INotifyPropertyChanged
 
     public bool IsLive => RoomId > 0;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUnavailable { get; set; }
+
     private bool _isSelected;
 
     /// <summary>

@@ -25,7 +25,7 @@
 
         <!-- 右上角独立按钮覆层（1:1 复刻 HomePage Right=24/76, Top=44，严格避让右上系统三键） -->
         <Grid Grid.Row="0" Grid.RowSpan="3" Canvas.ZIndex="10">
-            <StackPanel Orientation="Horizontal"
+            <StackPanel x:Name="HeaderAction" Orientation="Horizontal"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
                         Margin="0,44,24,0"

@@ -13,7 +13,7 @@ namespace BiliTouch.WinUI.Helpers;
 /// 1:1 复刻原版 WPF FluentWindow + DwmInterop 的窗口壳层能力：
 /// - 正确按当前显示器 DPI 换算物理像素（杜绝高 DPI 下 1280x800 被缩小成 640x400 DIP）
 /// - 初始尺寸夹取到鼠标所在显示器的工作区并居中
-/// - TitleBarHeightOption.Collapsed 隐藏系统标题栏与三键，仅保留顶部 20 DIP 拖动区（避让交互控件）
+/// - TitleBarHeightOption.Collapsed 隐藏系统标题栏与三键，将顶部空白区域交给系统处理窗口拖动和双击
 /// - DWM 圆角 + 深浅色沉浸属性 + 桌面/平板最小宽度约束
 /// </summary>
 public static class WindowChromeHelper
@@ -361,7 +361,7 @@ public static class WindowChromeHelper
     }
 
     /// <summary>
-    /// 设置顶部 CaptionHeight=20 DIP 的精确窗口拖动矩形，自动挖空所有交互控件区域（WindowButtons、TabletTopActions 等），
+    /// 设置顶部窗口拖动矩形，自动挖空所有交互控件区域（WindowButtons、TabletTopActions 等），
     /// 保证顶部不占布局高度且不吞掉任何按钮/输入框点击。
     /// </summary>
     public static void UpdateCaptionDragRectangles(Window window, FrameworkElement root, double captionHeightDip, params FrameworkElement?[] excludeElements)
@@ -371,6 +371,12 @@ public static class WindowChromeHelper
             var tb = window.AppWindow?.TitleBar;
             var host = window.Content as FrameworkElement ?? root;
             if (tb == null || host.ActualWidth <= 0) return;
+            if (captionHeightDip <= 0 || window.AppWindow!.Presenter.Kind == AppWindowPresenterKind.FullScreen)
+            {
+                Microsoft.UI.Input.InputNonClientPointerSource.GetForWindowId(window.AppWindow!.Id)
+                    .ClearRegionRects(Microsoft.UI.Input.NonClientRegionKind.Caption);
+                return;
+            }
 
             var scale = GetDpiScale(window);
             var uiScale = host is BiliTouch.WinUI.Controls.ScaleLayoutHost slh ? slh.ScaleFactor : 1.0;
@@ -378,7 +384,7 @@ public static class WindowChromeHelper
             var totalW = (int)Math.Round(host.ActualWidth * scale);
             var capH = Math.Max(1, (int)Math.Round(effectiveCapDip * scale));
 
-            var blocked = new List<(int Left, int Right)>();
+            var blocked = new List<(double Left, double Top, double Right, double Bottom)>();
             foreach (var el in excludeElements)
             {
                 if (el == null || el.Visibility != Visibility.Visible || el.ActualWidth <= 0 || el.ActualHeight <= 0)
@@ -386,25 +392,13 @@ public static class WindowChromeHelper
                 try
                 {
                     var bounds = el.TransformToVisual(host).TransformBounds(new Rect(0, 0, el.ActualWidth, el.ActualHeight));
-                    if (bounds.Bottom <= 0 || bounds.Top >= effectiveCapDip) continue;
-                    var l = Math.Clamp((int)Math.Floor(bounds.Left * scale), 0, totalW);
-                    var r = Math.Clamp((int)Math.Ceiling(bounds.Right * scale), 0, totalW);
-                    if (r > l) blocked.Add((l, r));
+                    blocked.Add((bounds.Left, bounds.Top, bounds.Right, bounds.Bottom));
                 }
                 catch { }
             }
 
-            blocked.Sort((a, b) => a.Left.CompareTo(b.Left));
-            var rects = new List<RectInt32>();
-            var cursor = 0;
-            foreach (var (l, r) in blocked)
-            {
-                if (l > cursor)
-                    rects.Add(new RectInt32(cursor, 0, l - cursor, capH));
-                cursor = Math.Max(cursor, r);
-            }
-            if (cursor < totalW)
-                rects.Add(new RectInt32(cursor, 0, totalW - cursor, capH));
+            var columns = BiliTouch.Helpers.CaptionGeometry.Build(totalW, capH, scale, blocked);
+            var rects = columns.ConvertAll(c => new RectInt32(c.Left, 0, c.Right - c.Left, c.Height));
 
             tb.SetDragRectangles(rects.ToArray());
         }

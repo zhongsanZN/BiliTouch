@@ -49,6 +49,7 @@ internal static class Program
             if (args.Contains("--user-ui") || args.Contains("--gesture-review")) MotionReviewHost.Configure(Artifacts);
             if(args.Contains("--gesture-review")) MotionReviewHost.Run();
             else if(args.Contains("--ci")) RunCiSuite();
+            else if(args.Contains("--watch-later")) WatchLaterTests.Run(Check);
             else if(args.Contains("--brand-motion")) BrandMotionTests.Run(Check);
             else if(args.Contains("--foundation")) FoundationTests.Run(Check);
             else if(args.Contains("--audit-fixes")) AuditFixesTests.Run(Check);
@@ -206,6 +207,7 @@ internal static class Program
         CommentFixesTests.Run(Check);
         FollowSortTests.Run(Check, Artifacts);
         CorePlaybackTests.Run(Check);
+        WatchLaterTests.Run(Check);
         V041StabilizationTests.Run(Check);
         V043AuditFixesTests.Run(Check);
         V045FeedbackFixesTests.Run(Check);

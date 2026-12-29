@@ -999,39 +999,57 @@ public partial class ApiClient
             if (!SessionManager.Instance.HasLogin) return (false, "稍后再看需要登录", null, 0);
             await EnsureBuvidAsync();
 
-            var (code, msg, data) = await GetJsonAsync(
-                "https://api.bilibili.com/x/v2/history/toview",
-                null,
-                sign: false,
-                referer: "https://www.bilibili.com/watchlater/list");
+            // 普通响应一次返回全表。只有服务端明确提示还有数据时才请求后续页。
+            var version = SessionManager.Instance.AccountVersion;
+            var result = await ReadWatchLaterAsync((page, size) =>
+            {
+                if (!SessionManager.Instance.HasLogin || version != SessionManager.Instance.AccountVersion)
+                    throw new OperationCanceledException("账号已切换，请重新加载");
+                return GetJsonAsync("https://api.bilibili.com/x/v2/history/toview",
+                    page == 1 ? null : new Dictionary<string, string> { ["pn"] = page.ToString(), ["ps"] = size.ToString() },
+                    sign: false, referer: "https://www.bilibili.com/watchlater/list");
+            });
+            return version == SessionManager.Instance.AccountVersion ? result : (false, "账号已切换，请重新加载", null, 0);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message, null, 0);
+        }
+    }
 
+    internal static async Task<(bool ok, string? err, List<VideoItem>? items, int count)> ReadWatchLaterAsync(
+        Func<int, int, Task<(int code, string? msg, JsonElement? data)>> fetch)
+    {
+        var items = new List<VideoItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int size = 0, total = 0, received = 0;
+        for (int page = 1; page <= 200; page++)
+        {
+            var (code, msg, data) = await fetch(page, size).ConfigureAwait(false);
             if (code != 0 || data == null)
                 return (false, msg ?? $"请求失败 (code {code})", null, 0);
 
-            var count = 0;
-            JsonElement arr;
-            if (data.Value.ValueKind == JsonValueKind.Array)
+            var arr = data.Value;
+            bool? more = null;
+            if (arr.ValueKind == JsonValueKind.Object)
             {
-                arr = data.Value;
-                count = arr.GetArrayLength();
+                total = Math.Max(total, GetInt(arr, "count"));
+                if (arr.TryGetProperty("has_more", out var flag))
+                    more = flag.ValueKind == JsonValueKind.True || flag.ToString() == "1";
+                if (!arr.TryGetProperty("list", out var list)) return (false, "缺少稍后再看列表", null, 0);
+                if (list.ValueKind == JsonValueKind.Null && total == 0 && more != true && page == 1)
+                    return (true, null, items, 0);
+                arr = list;
             }
-            else if (data.Value.TryGetProperty("list", out var lst) && lst.ValueKind == JsonValueKind.Array)
-            {
-                arr = lst;
-                count = GetInt(data.Value, "count");
-                if (count <= 0) count = arr.GetArrayLength();
-            }
-            else
-            {
-                return (false, "接口返回结构不认识", null, 0);
-            }
-
-            var items = new List<VideoItem>();
+            if (arr.ValueKind != JsonValueKind.Array) return (false, "稍后再看数据格式异常", null, 0);
+            if (page == 1) size = arr.GetArrayLength();
+            received += arr.GetArrayLength();
+            int before = seen.Count;
             foreach (var e in arr.EnumerateArray())
             {
                 if (e.ValueKind != JsonValueKind.Object) continue;
-                var bvid = GetStr(e, "bvid");
-                if (string.IsNullOrEmpty(bvid)) continue;
+                var bvid = GetStr(e, "bvid").Trim();
+                if (bvid.Length == 0 || !seen.Add(bvid)) continue;
 
                 var cover = GetStr(e, "pic");
                 string author = "";
@@ -1045,6 +1063,7 @@ public partial class ApiClient
                 {
                     Bvid = bvid,
                     Aid = GetLong(e, "aid"),
+                    IsUnavailable = GetInt(e, "state") < 0 || GetStr(e, "title") == "已失效视频",
                     Title = GetStr(e, "title").StripHtml(),
                     Cover = UrlUtil.Normalize(cover),
                     Author = author,
@@ -1055,12 +1074,13 @@ public partial class ApiClient
                     Pubdate = GetLong(e, "add_at")
                 });
             }
-            return (true, null, items, count > 0 ? count : items.Count);
+            if (page > 1 && before == seen.Count && arr.GetArrayLength() > 0)
+                return (false, "稍后再看分页重复，请刷新重试", null, 0);
+            if (more == false || (more == null && received >= total))
+                return (true, null, items, total > 0 ? total : items.Count);
+            if (arr.GetArrayLength() == 0) break;
         }
-        catch (Exception ex)
-        {
-            return (false, ex.Message, null, 0);
-        }
+        return (false, "稍后再看列表加载不完整，请刷新重试", null, 0);
     }
 
     /// <summary>

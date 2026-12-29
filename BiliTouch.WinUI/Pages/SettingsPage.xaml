@@ -16,7 +16,7 @@
         <!-- 行 0：68px 标准页面标题（与首页/动态/我的/消息 TitleMargin=24,20,24,8 像素级齐平） -->
         <Grid Grid.Row="0" Margin="24,20,24,8">
             <TextBlock Text="应用设置" Style="{StaticResource BiliPageTitleStyle}" VerticalAlignment="Top" />
-            <Button Content="使用入门" HorizontalAlignment="Left" Margin="128,0,0,0" MinHeight="36"
+            <Button x:Name="HeaderAction" Content="使用入门" HorizontalAlignment="Left" Margin="128,0,0,0" MinHeight="36"
                     Style="{StaticResource BiliTagChipStyle}" Click="OnOpenGuideClick"/>
         </Grid>
 

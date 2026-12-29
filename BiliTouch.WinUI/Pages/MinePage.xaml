@@ -21,7 +21,7 @@
 
         <!-- 右上角独立刷新按钮（1:1 对齐 HomePage Right=24, Top=44, 44x44） -->
         <Grid Grid.Row="0" Grid.RowSpan="3" Canvas.ZIndex="10">
-            <Button Width="44" Height="44"
+            <Button x:Name="HeaderAction" Width="44" Height="44"
                     HorizontalAlignment="Right" VerticalAlignment="Top"
                     Margin="0,44,24,0"
                     Style="{StaticResource BiliIconButtonStyle}"
@@ -281,10 +281,18 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="10" Margin="24,8,24,8">
-                    <TextBlock x:Name="LaterCountText" VerticalAlignment="Center" FontSize="13" Foreground="{StaticResource BiliTextSecondaryBrush}" />
-                    <Button Content="清空稍后再看" Style="{StaticResource BiliSubtleButtonStyle}" Click="OnClearLaterClick" />
-                </StackPanel>
+                <Grid Grid.Row="0" ColumnSpacing="10" Margin="24,8,24,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="LaterCountText" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{StaticResource BiliTextSecondaryBrush}" />
+                    <Button x:Name="PlayAllLaterButton" Grid.Column="1" IsEnabled="False" Content="播放全部"
+                            Style="{StaticResource BiliAccentButtonStyle}" Click="OnPlayAllLaterClick"
+                            ToolTipService.ToolTip="按列表顺序连续播放，跳过失效视频" />
+                    <Button Grid.Column="2" Content="清空稍后再看" Style="{StaticResource BiliSubtleButtonStyle}" Click="OnClearLaterClick" />
+                </Grid>
                 <controls:VideoWallControl x:Name="LaterWall" Grid.Row="1" />
             </Grid>
 

@@ -254,6 +254,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private int _wavePhase;
 
     public FrameworkElement DragBar => PlayerTopBar;
+    internal const double CaptionHeightDip = 52;
+    internal FrameworkElement HomeAction => IslandHome;
     public FrameworkElement TopActionsElement => TopRightActions;
     public FrameworkElement EmbeddedBackElement => BtnEmbeddedBack;
     public WindowButtonsControl WindowButtons => PlayerWindowButtons;
@@ -390,7 +392,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _isFullscreen = isFullscreen;
         if (isFullscreen) CloseCommentPicture();
         var hideChrome = _isFullscreen || _isPip;
-        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
+        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(CaptionHeightDip);
         PlayerTopBar.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
         FullscreenGlyph.Text = isFullscreen ? "\uE73F" : "\uE92D";
         ApplyLayoutMode();
@@ -403,7 +405,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         PipTools.Visibility=isPip ? Visibility.Visible : Visibility.Collapsed;
         if (isPip) CloseCommentPicture();
         var hideChrome = _isFullscreen || _isPip;
-        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(44);
+        TopBarRow.Height = hideChrome ? new GridLength(0) : new GridLength(CaptionHeightDip);
         PlayerTopBar.Visibility = hideChrome ? Visibility.Collapsed : Visibility.Visible;
         ApplyLayoutMode();
         UpdateCommentFloatingChromeVisibility();
@@ -447,6 +449,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private (bool canPrev, bool canNext) GetEpisodeNavigationAvailability()
     {
+        if (_watchLater is { } queue)
+        {
+            var part = _detail?.Pages.FindIndex(p => p.Cid == _activeCid) ?? -1;
+            return (part > 0 || queue.Adjacent(_activeBvid, -1) != null,
+                (part >= 0 && part + 1 < _detail!.Pages.Count) || queue.Adjacent(_activeBvid, 1) != null);
+        }
         if (_detail != null && _detail.Pages.Count > 1)
         {
             var idx = _detail.Pages.FindIndex(p => p.Cid == _activeCid);
@@ -568,7 +576,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             _engine.FirstFramePresented += OnFirstFramePresented;
             _engine.ErrorOccurred += OnErrorOccurred;
             _engine.EndReached += OnEndReached;
-            ApplyEndMode(CoreSvc.Settings.PlayEndMode, persist: false);
+            ApplyEndMode(_watchLater == null ? CoreSvc.Settings.PlayEndMode : 0, persist: false);
             _engine.SetVolume(CoreSvc.Settings.PlayerVolume);
             ApplyEnhancementFromSettings();
             _engine.Danmaku.ApplySettings(CoreSvc.Settings);
@@ -762,9 +770,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         long cid = 0,
         long epId = 0,
         Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
-        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null)
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null,
+        WatchLaterQueue? queue = null)
     {
         if (_disposed) return;
+        SetWatchLaterQueue(queue);
+        _laterCursor?.Enter(bvid);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
@@ -795,7 +806,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _isLiked = false;
         _coinCount = 0;
         _isFav = false;
-        _isWatchLater = false;
+        _isWatchLater = queue != null;
         _isFollowing = false;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
@@ -873,7 +884,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
                 StopSeamlessMorph(restoreUi: true);
                 HideLoadingOverlay();
-                ShowErrorOverlay("获取稿件信息失败", err ?? "未知错误");
+                if (!SkipUnavailableLater(err)) ShowErrorOverlay("获取稿件信息失败", err ?? "未知错误");
                 return;
             }
 
@@ -936,6 +947,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false, string? audioUri = null)
     {
         if (_disposed) return;
+        SetWatchLaterQueue(null);
         BeginMediaChange();
         ++_playbackSessionGen;
         ResetCommentsForVideo();
@@ -980,6 +992,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayOfflineEntryAsync(OfflineEntry entry)
     {
         if (_disposed) return;
+        SetWatchLaterQueue(null);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
         EnsurePlaybackTimersRunning();
@@ -1124,6 +1137,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 ShowHud("切换失败，保留原播放流");
                 return false;
             }
+            if (SkipUnavailableLater(play.err)) return false;
             ShowErrorOverlay("无法获取播放地址", play.err ?? "该视频可能为番剧/充电专属/互动视频或受权限限制，可尝试在浏览器中打开");
             return false;
         }
@@ -1207,6 +1221,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         UpdateCommentCount(d.ReplyTotal);
         TopTitleText.Text = d.Title;
+        if (_hostWindow is AppWindows.PlayerWindow window && !string.IsNullOrWhiteSpace(d.Title))
+            window.Title = $"{d.Title} - BiliTouch";
         DetailTitleText.Text = d.Title;
         ListenOverlayTitle.Text = d.Title;
         _currentCoverUrl = d.Pic;
@@ -1550,6 +1566,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
         }
 
+        // 列表播放不接入当前稿件的原生合集，避免自动续播偏离稍后再看的顺序。
+        if (_watchLater is { } queue)
+        {
+            ShowWatchLaterQueue(queue, d.Bvid, hasMultiPart);
+            return;
+        }
+
         var seasonRes = await CoreSvc.Api.GetSeasonAsync(d.Bvid);
         if (_disposed || sessionGen != _playbackSessionGen || _activeBvid != d.Bvid) return;
         var hasSeason = seasonRes.ok && seasonRes.data != null && seasonRes.data.Episodes.Count > 1;
@@ -1608,6 +1631,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
+        _laterCursor?.SetDirection(d.Pages.FindIndex(p => p.Cid == _activeCid), d.Pages.FindIndex(p => p.Cid == part.Cid));
         var sessionGen = _playbackSessionGen;
         BeginMediaChange();
         _activeCid = part.Cid;
@@ -3710,7 +3734,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    private void OnEndReached() => PlayNextEpisode(forceAdvance: false);
+    private void OnEndReached()
+    {
+        if (_watchLater is { } queue && (_awaitingStream || !IsCurrentLaterQueue(queue))) return;
+        PlayNextEpisode(forceAdvance: false);
+    }
 
     private void PlayNextEpisode(bool forceAdvance)
     {
@@ -3729,6 +3757,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
         }
+        if (MoveInWatchLater(1)) return;
         if (_seasonEpisodes is { Count: > 1 } eps && !string.IsNullOrEmpty(_activeBvid))
         {
             var sIdx = eps.FindIndex(ep => string.Equals(ep.Bvid, _activeBvid, StringComparison.OrdinalIgnoreCase));
@@ -3757,6 +3786,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return;
             }
         }
+        if (MoveInWatchLater(-1)) return;
         if (_seasonEpisodes is { Count: > 1 } eps && !string.IsNullOrEmpty(_activeBvid))
         {
             var sIdx = eps.FindIndex(ep => string.Equals(ep.Bvid, _activeBvid, StringComparison.OrdinalIgnoreCase));
@@ -6412,7 +6442,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (_activeEpId > 0 || (_activeCid > 0 && _detail != null))
                 _ = OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
             else
-                _ = PlayBvidAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId);
+                _ = PlayBvidAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId, queue: _watchLater);
         }
     }
 
@@ -7124,6 +7154,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         ResetFavRing();
 
         DetachAndDisposeEngine(background: true);
+        SetWatchLaterQueue(null);
 
         _detail = null;
         _seasonEpisodes = null;
