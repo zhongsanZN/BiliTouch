@@ -80,6 +80,8 @@ public sealed partial class HomePage : Page
     private WinUiModuleGestures? _moduleGestures;
 
     public event Action<FrameworkElement>? PartitionToggleRequested;
+    public event Action? WatchLaterRequested;
+    public FrameworkElement ActionsElement => HomeActions;
     public WinUiHorizontalSwipe? SwipeHostController => _tabSwipe;
     public FrameworkElement SearchInputElement => SearchInputHost;
     public FrameworkElement PartitionButtonElement => HomePartitionButton;
@@ -399,6 +401,7 @@ public sealed partial class HomePage : Page
 
     private void OnRefreshClick(object sender, RoutedEventArgs e) => _ = RefreshAndScrollTopAsync();
     private void OnPartitionClick(object sender, RoutedEventArgs e) => PartitionToggleRequested?.Invoke(HomePartitionButton);
+    private void OnWatchLaterClick(object sender, RoutedEventArgs e) => WatchLaterRequested?.Invoke();
 
     private async Task RefreshAndScrollTopAsync()
     {
@@ -728,8 +731,8 @@ public sealed partial class HomePage : Page
         if (double.IsNaN(w) || w <= 0) return SearchBoxW;
         if (WinUiResponsive.CurrentPosture == WinUiLayoutPosture.TabletPortrait)
             return Math.Clamp(w - 108 - 224, 150, 380);
-        if (w >= 980) return SearchBoxW;
-        return Math.Clamp(w - 280, 170, SearchBoxW);
+        // 居中时两侧各预留 24 + 3 × 44 + 2 × 8 + 8 DIP，避免遮住稍后再看。
+        return Math.Clamp(w - 360, 170, SearchBoxW);
     }
 
     private double EffectiveSearchCardW()
@@ -743,6 +746,7 @@ public sealed partial class HomePage : Page
     {
         var tablet = WinUiResponsive.CurrentPosture == WinUiLayoutPosture.TabletPortrait;
         var narrow = ActualWidth > 0 && ActualWidth < 920;
+        TabsRow.Margin = new Thickness(ActualWidth < 504 ? 8 : 24, 0, 24, 0);
         HomeGreetingPanel.Visibility = tablet || narrow ? Visibility.Collapsed : Visibility.Visible;
 
         if (!_searchOpen)
