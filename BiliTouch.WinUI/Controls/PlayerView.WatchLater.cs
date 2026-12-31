@@ -37,7 +37,7 @@ public sealed partial class PlayerView
         if (_laterCursor is not { } cursor || !IsCurrentLaterQueue(cursor.Queue)
             || cursor.AfterUnavailable(error) is not { } next) return false;
         // A definite unavailable entry follows the restored traversal direction; don't retry it forever.
-        if (_videoHistory.SkipReturn(CurrentAccountVersion, _playbackSessionGen)) SyncVideoBack();
+        ConsumeUnavailableVideoReturn(error);
         _ = PlayInPlaceAsync(next.Bvid, next.Title, queue: cursor.Queue);
         ShowHud("该视频暂不可播放，已跳过");
         return true;

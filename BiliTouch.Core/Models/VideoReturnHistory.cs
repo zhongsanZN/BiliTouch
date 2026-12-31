@@ -67,8 +67,10 @@ internal sealed class VideoReturnHistory
     internal bool CompleteReturn(long account, int generation, bool mediaStarted) =>
         _prepared && mediaStarted && ConsumeReturn(account, generation);
 
-    // Only an explicit permanent queue restriction may consume an unstarted return.
-    internal bool SkipReturn(long account, int generation) => ConsumeReturn(account, generation);
+    // An explicitly unavailable item must not trap the Back chain even when there is
+    // no queue successor. Reuse the strict watch-later classifier; ambiguous errors remain retryable.
+    internal bool ConsumeUnavailable(long account, int generation, string? error) =>
+        WatchLaterQueue.IsUnavailableError(error) && ConsumeReturn(account, generation);
 
     private bool ConsumeReturn(long account, int generation)
     {

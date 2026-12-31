@@ -906,7 +906,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
                 StopSeamlessMorph(restoreUi: true);
                 HideLoadingOverlay();
-                if (!SkipUnavailableLater(err)) ShowErrorOverlay("获取稿件信息失败", err ?? "未知错误");
+                if (!SkipUnavailableLater(err))
+                {
+                    ConsumeUnavailableVideoReturn(err);
+                    ShowErrorOverlay("获取稿件信息失败", err ?? "未知错误");
+                }
                 return;
             }
 
@@ -1191,6 +1195,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 return false;
             }
             if (SkipUnavailableLater(play.err)) return false;
+            ConsumeUnavailableVideoReturn(play.err);
             ShowErrorOverlay("无法获取播放地址", play.err ?? "该视频可能为番剧/充电专属/互动视频或受权限限制，可尝试在浏览器中打开");
             return false;
         }

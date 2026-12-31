@@ -78,6 +78,11 @@ public sealed partial class PlayerView
         if (_videoHistory.CompleteReturn(CurrentAccountVersion, _playbackSessionGen, started)) SyncVideoBack();
     }
 
+    private void ConsumeUnavailableVideoReturn(string? error)
+    {
+        if (_videoHistory.ConsumeUnavailable(CurrentAccountVersion, _playbackSessionGen, error)) SyncVideoBack();
+    }
+
     private void AbandonPendingVideoReturn()
     {
         _videoHistory.AbandonReturn();

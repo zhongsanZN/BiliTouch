@@ -61,8 +61,26 @@ internal static class VideoReturnTests
 
         history.Remember(previous, guest, 5);
         history.BeginSource(guest, 6, previous);
-        check(history.SkipReturn(guest, 6) && history.Count == 0,
+        check(history.ConsumeUnavailable(guest, 6, restriction) && history.Count == 0,
             "video return: a definite queue skip may consume unstarted unavailable entry");
+
+        // No queue successor (or no queue at all): a deleted video is not a dead end in the Back history.
+        var older = previous with { Bvid = a.Bvid, Position = 25, QueueCursor = null };
+        var unqueued = previous with { QueueCursor = null };
+        history.Remember(older, guest, 6);
+        history.Remember(unqueued, guest, 6);
+        history.BeginSource(guest, 6, unqueued);
+        string[] ambiguous = ["网络请求超时", "访问权限不足 (-403)", "登录状态失效 (-101)", "风控 (-352)", "请求过于频繁 (-412)", "DASH 与 durl 均未返回可播放流（可能是大会员/充电专属/互动视频，或该清晰度无源）"];
+        check(ambiguous.All(error => !history.ConsumeUnavailable(guest, 6, error)) &&
+            history.Pending(guest, 6) == unqueued && history.Count == 2,
+            "video return: transient/ambiguous errors retain the same unqueued return and earlier history");
+        check(history.ConsumeUnavailable(guest, 6, "稿件不可见 (62002)") &&
+            history.Pending(guest, 6) == null && history.Peek(guest, 6) == older,
+            "video return: definite unavailable item with no successor allows Back to the earlier source");
+        history.BeginSource(guest, 6, older);
+        history.MarkPrepared(older, guest, 6);
+        history.CompleteReturn(guest, 6, true);
+
         history.Remember(previous, guest, 6);
         history.BeginSource(guest, 7, previous);
         history.AbandonReturn();
