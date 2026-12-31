@@ -305,7 +305,7 @@
                             <TextBlock x:Name="ErrorOverlayTitle" Text="视频暂时无法播放" FontSize="15" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
                             <TextBlock x:Name="ErrorOverlayMessage" Text="" FontSize="12.5" Foreground="#C8FFFFFF" TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,4,0,0">
-                                <Button Content="重试" Style="{StaticResource BiliTagChipStyle}" Foreground="White" Background="#38FFFFFF" Padding="18,7" Click="OnErrorRetryClick" />
+                                <Button x:Name="BtnErrorRetry" Content="重试" Style="{StaticResource BiliTagChipStyle}" Foreground="White" Background="#38FFFFFF" Padding="18,7" Click="OnErrorRetryClick" />
                                 <Button x:Name="BtnErrorDiagnose" Content="排查原因" Style="{StaticResource BiliTagChipStyle}" Foreground="White" Background="#38FFFFFF" Padding="18,7" Click="OnErrorDiagnoseClick" />
                                 <Button x:Name="BtnErrorOpenBrowser" Content="在浏览器中打开" Style="{StaticResource BiliAccentButtonStyle}" Padding="18,7" Click="OnErrorOpenBrowserClick" />
                             </StackPanel>

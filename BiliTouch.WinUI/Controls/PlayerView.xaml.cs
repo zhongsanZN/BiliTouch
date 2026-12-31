@@ -266,6 +266,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public PlayerView()
     {
         InitializeComponent();
+        CoreSvc.Session.AccountChanged += OnVideoHistoryAccountChanged;
         ActionReaction.AttachTyping(CommentInput, TypingSlot);
         PlayerTopBar.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Owner?.SyncBrandDomains());
         MuteBrand.PlaybackChanged += playing =>
@@ -786,12 +787,17 @@ public sealed partial class PlayerView : UserControl, IDisposable
         WatchLaterQueue? queue = null, VideoReturn? previous = null)
     {
         if (_disposed) return;
+        var sourceAccount = CurrentAccountVersion;
+        if (previous != null && previous.AccountVersion != sourceAccount) return;
         _offlineSource = null;
         RelatedStack.Children.Clear();
         SetWatchLaterQueue(queue);
+        if (previous?.QueueCursor is { } cursor) _laterCursor = cursor.Snapshot();
         _laterCursor?.Enter(bvid);
+        RestoreReturnEndMode(previous);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
+        BeginVideoSource(sessionGen, sourceAccount, previous);
         EnsurePlaybackTimersRunning();
 
         var alreadyPrebound = skipInternalMorph && !string.IsNullOrWhiteSpace(bvid)
@@ -874,7 +880,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 (ok, err, detail) = preloadedDetail != null
                     ? await preloadedDetail
                     : await CoreSvc.Api.GetVideoAsync(_activeBvid);
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
             }
 
             if (!ok || detail == null)
@@ -885,12 +891,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     while (_seamlessRunning && !_seamlessFadingOut && !_disposed && sessionGen == _playbackSessionGen)
                     {
                         await Task.Delay(16);
-                        if (_disposed || sessionGen != _playbackSessionGen) return;
+                        if (!IsCurrentVideoSource(sessionGen)) return;
                     }
                     EnsureEngineInitialized();
-                    if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
-                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen);
-                    if (_disposed || sessionGen != _playbackSessionGen) return;
+                    if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
+                    RestoreReturnEndMode(previous);
+                    var streamOpened = await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen);
+                    if (!IsCurrentVideoSource(sessionGen)) return;
+                    if (streamOpened && previous != null) PrepareVideoReturn(previous, sessionGen);
                     if (_activeCid > 0)
                         _ = LoadDanmakuAsync(_activeBvid, _activeCid, 0, sessionGen);
                     return;
@@ -906,12 +914,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
             while (_seamlessRunning && !_seamlessFadingOut && !_disposed && sessionGen == _playbackSessionGen)
             {
                 await Task.Delay(16);
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
             }
 
             EnsureEngineInitialized();
-            if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
+            if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
 
+            RestoreReturnEndMode(previous);
             _detail = detail;
             _activeAid = detail.Aid;
             if (_activeCid <= 0) _activeCid = detail.Cid;
@@ -933,8 +942,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var partCid = _activeCid;
             // 明确回退到离开时的位置，避免云端历史覆盖本次定位。
             var ticket = previous == null ? _resumeTicket : (int?)null;
-            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen, initial: initial);
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            var opened = await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen, initial: initial);
+            if (!IsCurrentVideoSource(sessionGen)) return;
 
             if (partCid == _activeCid)
             {
@@ -945,14 +954,17 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
             _ = LoadInteractionStateAsync(detail, sessionGen);
             _ = LoadEpisodesAsync(detail, sessionGen);
-            if (previous != null) RestoreRecommendations(previous, sessionGen);
+            if (previous != null)
+            {
+                if (opened) PrepareVideoReturn(previous, sessionGen);
+            }
             else _ = LoadRelatedAsync(_activeBvid, sessionGen);
             if (notice == null && (_sideTab == 1 || _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait))
                 _ = LoadCommentsAsync(reset: true);
         }
         catch (Exception ex)
         {
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             CoreHost.ReportError(ex);
             StopSeamlessMorph(restoreUi: true);
             HideLoadingOverlay();
@@ -968,6 +980,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         SetWatchLaterQueue(null);
         BeginMediaChange();
         ++_playbackSessionGen;
+        BeginVideoSource(_playbackSessionGen, CurrentAccountVersion, null);
         ResetCommentsForVideo();
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
@@ -1017,17 +1030,26 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private async Task PlayOfflineInPlaceAsync(OfflineEntry entry, VideoReturn? previous = null)
     {
         if (_disposed) return;
+        var sourceAccount = CurrentAccountVersion;
+        if (previous != null && previous.AccountVersion != sourceAccount) return;
         _offlineSource = entry;
         RelatedStack.Children.Clear();
         SetWatchLaterQueue(null);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
+        BeginVideoSource(sessionGen, sourceAccount, previous);
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
-        if (_engine == null || !_engine.IsInitialized) return;
+        if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
+        RestoreReturnEndMode(previous);
 
         ResetCommentsForVideo();
         _detail = null;
+        _activeBvid = entry.Bvid;
+        _activeCid = entry.Cid;
+        _activeEpId = 0;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
         string videoPath;
         string? audioPath = null;
         if (entry.IsExternalClientCache)
@@ -1039,25 +1061,26 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
             catch (Exception ex)
             {
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
                 HideLoadingOverlay();
                 CoreHost.ReportError(ex);
                 ShowErrorOverlay("离线缓存无法播放", ex.Message);
                 return;
             }
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             HideLoadingOverlay();
         }
         else
         {
             videoPath = entry.FilePath;
         }
+        if (!System.IO.File.Exists(videoPath))
+        {
+            HideLoadingOverlay();
+            ShowErrorOverlay("离线缓存无法播放", "找不到原离线文件，请恢复文件后重试。");
+            return;
+        }
 
-        _activeBvid = entry.Bvid;
-        _activeCid = entry.Cid;
-        _activeEpId = 0;
-        _activeRedirectUrl = "";
-        ClearStreamFailoverState();
         _seasonEpisodes = null;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
@@ -1083,14 +1106,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
             InitialMuted = Owner?.BackgroundMusic(this) == true,
             InitialVolume = CoreSvc.Settings.PlayerVolume
         });
-        if (_disposed || sessionGen != _playbackSessionGen) return;
+        if (!IsCurrentVideoSource(sessionGen)) return;
 
-        if (previous != null) RestoreRecommendations(previous, sessionGen);
+        if (previous != null && _engine.State != PlaybackState.Error) PrepareVideoReturn(previous, sessionGen);
         if (!string.IsNullOrWhiteSpace(entry.Bvid) && entry.Cid > 0)
         {
             _ = LoadDanmakuAsync(entry.Bvid, entry.Cid, entry.DurationSeconds, sessionGen);
             var (ok, _, det) = await CoreSvc.Api.GetVideoAsync(entry.Bvid);
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             if (ok && det != null)
             {
                 _detail = det;
@@ -1123,6 +1146,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         if (_disposed || _engine == null || sessionGen != _playbackSessionGen) return false;
+        var account = CoreSvc.Session.CaptureAccount();
         var myStreamGen = ++_streamGen;
         if (startSec > 0 || switching) CancelResume();
         _readyForResume = false;
@@ -1140,7 +1164,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             ? await CoreSvc.Api.GetPgcPlayUrlAsync(_activeEpId, cid, preferredQn, audio, codec)
             : await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, audio, codec);
 
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen) return false;
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen) return false;
 
         // 若 PGC 接口偶发受限但持有有效 BV + CID，再尝试一次普通 UGC 接口兜底
         if ((!play.ok || string.IsNullOrEmpty(play.url))
@@ -1152,7 +1176,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         var eng = _engine;
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
             return false;
 
         if (!play.ok || string.IsNullOrEmpty(play.url))
@@ -1240,7 +1264,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             InitialRate = eng.PlaybackRate,
             StartPositionSeconds = startSec
         });
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng.State == PlaybackState.Error)
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng.State == PlaybackState.Error)
             return false;
         if (keepPaused) eng.Pause();
         return true;
@@ -1450,7 +1474,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private async Task LoadRelatedAsync(string bvid, int sessionGen)
     {
         var (ok, _, items) = await CoreSvc.Api.GetRelatedAsync(bvid);
-        if (_disposed || sessionGen != _playbackSessionGen || _activeBvid != bvid || !ok || items == null) return;
+        if (!IsCurrentVideoSource(sessionGen) || _activeBvid != bvid || !ok || items == null) return;
 
         BindRelatedItems(items.Take(18), sessionGen);
     }
@@ -1522,7 +1546,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             void PlayHere(VideoItem video)
             {
-                if (_disposed || sessionGen != _playbackSessionGen || video.Bvid == _activeBvid) return;
+                if (!IsCurrentVideoSource(sessionGen) || video.Bvid == _activeBvid) return;
                 WinUiSeamlessTransition.Capture(covHost, video.Bvid, video.Cover, img.Source,
                     cornerRadius: 6.0, sourceWindow: _hostWindow);
                 _ = PlayRecommendationAsync(video, sessionGen);
@@ -1667,6 +1691,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
+        AbandonPendingVideoReturn();
         _laterCursor?.SetDirection(d.Pages.FindIndex(p => p.Cid == _activeCid), d.Pages.FindIndex(p => p.Cid == part.Cid));
         var sessionGen = _playbackSessionGen;
         BeginMediaChange();
@@ -2985,6 +3010,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_disposed) return;
         if (_awaitingStream) return;
         _readyForResume = true;
+        CompleteVideoReturnIfReady();
         ResetStallTracking();
         var isBufferingNow = _engine?.State == PlaybackState.Buffering;
         if (!isBufferingNow)
@@ -3520,6 +3546,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnPositionChanged(TimeSpan pos)
     {
+        if (_videoHistory.HasPreparedReturn) CompleteVideoReturnIfReady();
         if (_disposed) return;
         if (Environment.TickCount64 - _islandProgressTick >= 500)
         {
@@ -3560,6 +3587,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStateChanged(PlaybackState state)
     {
         var playing = state == PlaybackState.Playing;
+        if (state is PlaybackState.Playing or PlaybackState.Paused) CompleteVideoReturnIfReady();
         if (!playing)
         {
             LeaveMusicDomain();
@@ -3728,7 +3756,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             {
                 var attempt = _activeStreamBackupIndex;
                 var total = _activeStreamTotalBackups;
-                var resumeSec = _engine.Position.TotalSeconds > 1.0 ? _engine.Position.TotalSeconds : _activeStreamStartSec;
+                var resumeSec = PendingVideoReturn?.Position ??
+                    (_engine.Position.TotalSeconds > 1.0 ? _engine.Position.TotalSeconds : _activeStreamStartSec);
                 ShowLoadingOverlay($"主线路异常，自动切换备用线路 ({attempt}/{total})…");
                 ShowHud($"自动切换备用线路 ({attempt}/{total})…", "\uE72C");
                 _ = RetryBackupStreamAsync(nextVideo, nextAudio, resumeSec, _activeStreamSessionGen, _activeStreamMyGen);
@@ -3761,6 +3790,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 InitialRate = eng.PlaybackRate,
                 StartPositionSeconds = resumeSec
             });
+            if (IsCurrentVideoSource(sessionGen) && myStreamGen == _streamGen &&
+                eng.State != PlaybackState.Error && PendingVideoReturn is { } previous)
+                PrepareVideoReturn(previous, sessionGen);
         }
         catch (Exception ex)
         {
@@ -6507,13 +6539,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnErrorRetryClick(object sender, RoutedEventArgs e)
     {
         HideErrorOverlay();
+        if (PendingVideoReturn is { } previous)
+        {
+            _ = ReturnToVideoAsync(previous);
+            return;
+        }
         if (_activeEpId > 0 || !string.IsNullOrWhiteSpace(_activeBvid))
         {
             EnsureEngineInitialized();
-            if (_activeEpId > 0 || (_activeCid > 0 && _detail != null))
+            if (IsCurrentVideoSource(_playbackSessionGen) && (_activeEpId > 0 || (_activeCid > 0 && _detail != null)))
                 _ = OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
             else
-                _ = PlayInPlaceAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId, queue: _watchLater);
+                _ = PlayInPlaceAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId,
+                    queue: _watchLater is { } queue && IsCurrentLaterQueue(queue) ? queue : null);
         }
     }
 
@@ -7283,6 +7321,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CoreSvc.Session.AccountChanged -= OnVideoHistoryAccountChanged;
+        ClearVideoHistory();
         if (_viewportPending) CompositionTarget.Rendering -= ApplyVideoZoom;
         StopHeaderSignal();
         ++_playbackSessionGen;

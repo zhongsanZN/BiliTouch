@@ -29,11 +29,12 @@ public sealed partial class PlayerView
             for (int i = 0; i < 140 && !condition(); i++) await Task.Delay(100);
             Check(condition(), label);
         }
-        void Back()
+        void Invoke(Button button)
         {
-            var peer = new ButtonAutomationPeer(BtnVideoBack);
+            var peer = new ButtonAutomationPeer(button);
             ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         }
+        void Back() => Invoke(BtnVideoBack);
         void CheckButton()
         {
             var root = (FrameworkElement)host.Content;
@@ -98,9 +99,11 @@ public sealed partial class PlayerView
         await PlayOfflineInPlaceAsync(b);
         await Wait(() => _readyForResume, "second frame");
         BindRelatedItems([firstList[1]], _playbackSessionGen);
+        ApplyEndMode(2, persist: false);
         RememberCurrentVideo();
         await PlayOfflineInPlaceAsync(c);
         await Wait(() => _readyForResume, "third frame");
+        ApplyEndMode(0, persist: false);
         CheckButton();
         Check(BtnEmbeddedBack.Visibility == Visibility.Visible &&
             BtnEmbeddedBack.TransformToVisual(this).TransformPoint(default).X >
@@ -109,8 +112,24 @@ public sealed partial class PlayerView
         await Wait(() => _activeBvid == "B" && _readyForResume, "C to B");
         Check(_videoHistory.Count == 1 && BtnVideoBack.IsEnabled, "one left");
         Check(VisibleRecommendations().Single() == firstList[1], "B list restored");
-        Back();
-        await Wait(() => _activeBvid == "A" && _readyForResume && _engine!.Position.TotalSeconds >= 1, "B to A");
+        Check(!_autoPlayNext && !_engine!.IsLooping, "B end mode restored despite changed mode in C");
+
+        // Temporarily remove only our own synthetic clip, then retry through the actual error button.
+        // No external URL or account is used in this offline scenario.
+        var savedReturn = _videoHistory.Peek(CurrentAccountVersion, _playbackSessionGen)!;
+        var parked = a.FilePath + ".audit-unavailable";
+        File.Move(a.FilePath, parked);
+        try
+        {
+            Back();
+            await Wait(() => ErrorOverlay.Visibility == Visibility.Visible, "missing return file shows retry");
+            Check(ReferenceEquals(PendingVideoReturn, savedReturn) && _videoHistory.Count == 1 &&
+                BtnVideoBack.IsEnabled, "failed Back retains exact snapshot");
+        }
+        finally { File.Move(parked, a.FilePath); }
+        Invoke(BtnErrorRetry);
+        await Wait(() => _activeBvid == "A" && _readyForResume && _engine!.Position.TotalSeconds >= 1, "retry B to A");
+        Check(Math.Abs(_engine!.Position.TotalSeconds - savedReturn.Position) < 2, "retry restored saved position");
         Check(!BtnVideoBack.IsEnabled, "history exhausted");
         Check(VisibleRecommendations().SequenceEqual(firstList), "A list restored");
         RememberCurrentVideo();

@@ -50,6 +50,7 @@ internal static class Program
             if(args.Contains("--gesture-review")) MotionReviewHost.Run();
             else if(args.Contains("--ci")) RunCiSuite();
             else if(args.Contains("--watch-later")) WatchLaterTests.Run(Check);
+            else if(args.Contains("--video-return")) VideoReturnTests.Run(Check);
             else if(args.Contains("--brand-motion")) BrandMotionTests.Run(Check);
             else if(args.Contains("--foundation")) FoundationTests.Run(Check);
             else if(args.Contains("--audit-fixes")) AuditFixesTests.Run(Check);
@@ -208,6 +209,7 @@ internal static class Program
         FollowSortTests.Run(Check, Artifacts);
         CorePlaybackTests.Run(Check);
         WatchLaterTests.Run(Check);
+        VideoReturnTests.Run(Check);
         V041StabilizationTests.Run(Check);
         V043AuditFixesTests.Run(Check);
         V045FeedbackFixesTests.Run(Check);

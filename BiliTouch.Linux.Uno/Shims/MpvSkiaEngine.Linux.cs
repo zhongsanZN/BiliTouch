@@ -303,6 +303,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public D3D11DanmakuCompositor Danmaku => _danmaku;
     public PlaybackEngineKind Kind => PlaybackEngineKind.LibMpv;
     public PlaybackState State { get; private set; } = PlaybackState.Idle;
+    // The readiness flags are reset by OpenAsync, before handing a new file to mpv.
+    internal bool HasStartedCurrentMedia => _fileLoaded &&
+        (!IsVideoOutputEnabled || (_hasVideoFrame && Volatile.Read(ref _firstFrameNotified) != 0));
     public TimeSpan Position { get; private set; }
     public TimeSpan Duration { get; private set; }
     public int Volume { get; private set; } = 100;
