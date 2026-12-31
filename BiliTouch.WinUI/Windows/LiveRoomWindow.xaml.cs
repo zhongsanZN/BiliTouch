@@ -2653,17 +2653,15 @@ public sealed partial class LiveRoomWindow : Window
             }
             return;
         }
-        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (ctrl && !alt && e.Key == VirtualKey.S)
+        var action = PlayerShortcuts.Resolve(PlayerChord.Read(e.Key));
+        if (action.Ctrl && action.Key == VirtualKey.S)
         {
             _ = CaptureLiveScreenshotAsync();
             e.Handled = true;
             return;
         }
-        if (ctrl || alt) return;
 
-        switch (e.Key)
+        switch (action.Key)
         {
             case VirtualKey.Space:
             case VirtualKey.Enter:
@@ -2700,7 +2698,7 @@ public sealed partial class LiveRoomWindow : Window
             case VirtualKey.Down:
                 if (_engine != null)
                 {
-                    var step = e.Key == VirtualKey.Up ? 5 : -5;
+                    var step = action.Key == VirtualKey.Up ? 5 : -5;
                     var v = Math.Clamp(_engine.Volume + step, 0, 100);
                     _engine.SetVolume(v);
                     if (v > 0 && _engine.IsMuted) _engine.SetMuted(false);

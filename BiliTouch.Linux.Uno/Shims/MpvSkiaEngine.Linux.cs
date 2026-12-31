@@ -303,6 +303,9 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
     public D3D11DanmakuCompositor Danmaku => _danmaku;
     public PlaybackEngineKind Kind => PlaybackEngineKind.LibMpv;
     public PlaybackState State { get; private set; } = PlaybackState.Idle;
+    // The readiness flags are reset by OpenAsync, before handing a new file to mpv.
+    internal bool HasStartedCurrentMedia => _fileLoaded &&
+        (!IsVideoOutputEnabled || (_hasVideoFrame && Volatile.Read(ref _firstFrameNotified) != 0));
     public TimeSpan Position { get; private set; }
     public TimeSpan Duration { get; private set; }
     public int Volume { get; private set; } = 100;
@@ -844,6 +847,23 @@ public sealed unsafe class MpvSwapChainEngine : IPlaybackEngine
         // 在 Skia SKCanvas 矩阵直接水平翻转，零卡顿且不触发 libmpv 滤镜重建
         _isMirrored = mirrored;
         RequestUiInvalidate();
+    }
+
+    internal double? DisplayAspectRatio => _videoWidth > 0 && _videoHeight > 0
+        ? (double)_videoWidth / _videoHeight : null;
+
+    internal void SetVideoViewport(double scale, double panX, double panY)
+    {
+        lock (_mpvLock)
+        {
+            if (!IsInitialized) return;
+            // mpv 的 video-zoom 为以 2 为底的对数；不缩放弹幕和 XAML 控件。
+            double zoom = Math.Log2(scale);
+            LibMpvNative.mpv_set_property(_mpv, "video-zoom", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&zoom));
+            LibMpvNative.mpv_set_property(_mpv, "video-pan-x", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&panX));
+            LibMpvNative.mpv_set_property(_mpv, "video-pan-y", LibMpvNative.MPV_FORMAT_DOUBLE, (IntPtr)(&panY));
+        }
+        SignalRender();
     }
 
     public void SetVideoRotation(int degrees)

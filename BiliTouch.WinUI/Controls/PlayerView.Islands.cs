@@ -116,7 +116,7 @@ public sealed partial class PlayerView
         var side=Math.Max(1,(width-240)/2-16);
         IslandActionsHost.MaxWidth=_embeddedMode ? double.PositiveInfinity : side;
         var part=string.IsNullOrEmpty(TopPartText.Text) ? 0 : side*.31;
-        TopTitleText.MaxWidth=_embeddedMode ? double.PositiveInfinity : Math.Max(0,side-part-12);
+        TopTitleText.MaxWidth=_embeddedMode ? double.PositiveInfinity : Math.Max(0,side-part-12-BtnVideoBack.Width);
         TopPartText.MaxWidth=_embeddedMode ? double.PositiveInfinity : Math.Max(0,part);
         WatchLaterTopText.Visibility=ListenBtnLabel.Visibility=(!_embeddedMode && side<460) ? Visibility.Collapsed : Visibility.Visible;
     }

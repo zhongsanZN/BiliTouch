@@ -18,6 +18,7 @@ public sealed partial class PlayerView
     // 仅在更换稿件或分 P 时清空时间轴。切画质、重试播放地址仍复用原弹幕。
     private void BeginMediaChange()
     {
+        ResetVideoZoom();
         StopHeaderSignal();
         ReportCurrentHistory(force: true);
         _history.Reset();
@@ -120,7 +121,12 @@ public sealed partial class PlayerView
         if (!_disposed && ticket == _resumeTicket) CancelResume();
     }
 
-    private void OnResumeHintSizeChanged(object sender, SizeChangedEventArgs e) => UpdateResumeHint();
+    private void OnResumeHintSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, ControlBar))
+            ResetZoomButton.Margin = new Thickness(0, 0, 0, e.NewSize.Height + 4);
+        UpdateResumeHint();
+    }
 
     // 跟随上次观看的位置。按钮在窄窗和两端避让，刻度保留在原位置。
     private void UpdateResumeHint()

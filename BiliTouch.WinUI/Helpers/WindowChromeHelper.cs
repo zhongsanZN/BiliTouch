@@ -58,6 +58,28 @@ public static class WindowChromeHelper
     private static extern IntPtr MonitorFromPoint(PointStruct pt, int flags);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromRect(ref RectStruct rect, int flags);
+
+    internal static bool TryGetWorkArea(RectInt32 bounds, out RectInt32 work, out double scale)
+    {
+        work = default;
+        scale = 1;
+        var rect = new RectStruct
+        {
+            Left = bounds.X, Top = bounds.Y,
+            Right = bounds.X + bounds.Width, Bottom = bounds.Y + bounds.Height
+        };
+        var monitor = MonitorFromRect(ref rect, MonitorDefaultToNearest);
+        var info = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+        if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info)) return false;
+        var area = info.rcWork;
+        work = new RectInt32(area.Left, area.Top, area.Right - area.Left, area.Bottom - area.Top);
+        if (GetDpiForMonitor(monitor, MdtEffectiveDpi, out var dpi, out _) == 0 && dpi > 0)
+            scale = dpi / 96.0;
+        return work.Width > 0 && work.Height > 0;
+    }
+
+    [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]

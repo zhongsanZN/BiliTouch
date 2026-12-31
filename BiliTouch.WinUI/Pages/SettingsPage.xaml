@@ -485,6 +485,7 @@
                     <Border Padding="20" CornerRadius="12" Background="{StaticResource BiliCardBackgroundBrush}"
                             BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                         <StackPanel Spacing="14">
+                            <Button Content="自定义播放器快捷键" Click="OnShortcutsClick" MinHeight="40" />
                             <StackPanel x:Name="GuideGesture" Spacing="4">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -493,7 +494,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel VerticalAlignment="Center" Spacing="2">
                                         <TextBlock Text="双指横滑调整进度" FontSize="14" FontWeight="SemiBold" />
-                                        <TextBlock Text="仅作用于视频画面，保留捏合全屏和右键菜单" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
+                                        <TextBlock Text="仅作用于视频画面，保留触屏双指全屏和右键菜单" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <RadioButton x:Name="TouchpadEnhancedBtn" Content="开启" Tag="enhanced" GroupName="TouchpadStyleSeg" Style="{StaticResource BiliSortChipStyle}" Checked="OnTouchpadPlayerStyleChecked" />
@@ -1308,7 +1309,7 @@
                                 BorderBrush="{StaticResource BiliCardBorderBrush}" BorderThickness="1">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="滑动、轻点，自然衔接" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="横滑翻页与细粒度调整进度，左右分区调节亮度和音量；触屏双击播放/暂停、双指张开捏合全屏、长按临时 2x 加速。"
+                                <TextBlock Text="横滑翻页与细粒度调整进度，左右分区调节亮度和音量；触屏双击播放/暂停、双指张开捏合全屏、长按临时 2x 加速。三指或 Ctrl + 滚轮可缩放画面，轻点画面后可还原。"
                                            FontSize="12.5" Foreground="{StaticResource BiliTextSecondaryBrush}" TextWrapping="Wrap" />
                                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
                                     <Button Content="网络环境检测" Style="{StaticResource BiliTagChipStyle}" Padding="14,7" FontSize="13" Click="OnRunNetworkDiagnosticClick" />

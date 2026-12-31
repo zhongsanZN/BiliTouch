@@ -68,5 +68,8 @@ internal sealed class WatchLaterCursor(WatchLaterQueue queue)
         if (from >= 0 && to >= 0 && from != to) _step = to > from ? 1 : -1;
     }
 
+    // Navigation history restores a new per-player cursor, not a mutable alias.
+    internal WatchLaterCursor Snapshot() => new(Queue) { _bvid = _bvid, _step = _step };
+
     internal VideoItem? AfterUnavailable(string? error) => Queue.AfterUnavailable(_bvid, _step, error);
 }
