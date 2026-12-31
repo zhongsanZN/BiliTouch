@@ -28,7 +28,7 @@ public sealed partial class PlayerView
     {
         if (_watchLater is not { } queue || !IsCurrentLaterQueue(queue)
             || queue.Adjacent(_activeBvid, step) is not { } item) return false;
-        _ = PlayBvidAsync(item.Bvid, item.Title, queue: queue);
+        _ = PlayInPlaceAsync(item.Bvid, item.Title, queue: queue);
         return true;
     }
 
@@ -36,7 +36,9 @@ public sealed partial class PlayerView
     {
         if (_laterCursor is not { } cursor || !IsCurrentLaterQueue(cursor.Queue)
             || cursor.AfterUnavailable(error) is not { } next) return false;
-        _ = PlayBvidAsync(next.Bvid, next.Title, queue: cursor.Queue);
+        // A definite unavailable entry follows the restored traversal direction; don't retry it forever.
+        if (_videoHistory.SkipReturn(CurrentAccountVersion, _playbackSessionGen)) SyncVideoBack();
+        _ = PlayInPlaceAsync(next.Bvid, next.Title, queue: cursor.Queue);
         ShowHud("该视频暂不可播放，已跳过");
         return true;
     }
@@ -59,7 +61,7 @@ public sealed partial class PlayerView
         list.ItemClick += (_, args) =>
         {
             if (IsCurrentLaterQueue(queue) && args.ClickedItem is VideoItem item && item.Bvid != _activeBvid)
-                _ = PlayBvidAsync(item.Bvid, item.Title, queue: queue);
+                _ = PlayInPlaceAsync(item.Bvid, item.Title, queue: queue);
         };
         SeasonStack.Children.Add(list);
         if (index >= 0) list.ScrollIntoView(queue.Items[index]);

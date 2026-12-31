@@ -221,11 +221,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private bool _rightKeyFastForward;
     private DispatcherTimer? _rightKeyHoldTimer;
 
-    // 滚轮音量累加 + Ctrl+Wheel 触控板捏合全屏
+    // 普通滚轮音量累加；Ctrl+滚轮独立缩放画面
     private int _wheelAccum;
-    private int _pinchWheelAccum;
-    private bool _pinchWheelConsumed;
-    private DispatcherTimer? _pinchWheelIdle;
 
     // 精密触控板 / 传统横向滚轮：视频区细粒度拖拽进度 + 信息栏双页跟手切换
     private long _ptpVideoStartMs;
@@ -257,7 +254,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     internal const double CaptionHeightDip = 52;
     internal FrameworkElement HomeAction => IslandHome;
     public FrameworkElement TopActionsElement => TopRightActions;
-    public FrameworkElement EmbeddedBackElement => BtnEmbeddedBack;
+    internal FrameworkElement NavigationElement => PlayerNavigation;
     public WindowButtonsControl WindowButtons => PlayerWindowButtons;
 
     public event Action? EmbeddedBackRequested;
@@ -269,6 +266,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public PlayerView()
     {
         InitializeComponent();
+        CoreSvc.Session.AccountChanged += OnVideoHistoryAccountChanged;
         ActionReaction.AttachTyping(CommentInput, TypingSlot);
         PlayerTopBar.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Owner?.SyncBrandDomains());
         MuteBrand.PlaybackChanged += playing =>
@@ -401,6 +399,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     public void SetPipUi(bool isPip)
     {
+        if (isPip) ResetVideoZoom();
         _isPip = isPip;
         PipTools.Visibility=isPip ? Visibility.Visible : Visibility.Collapsed;
         if (isPip) CloseCommentPicture();
@@ -764,7 +763,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    public async Task PlayBvidAsync(
+    public Task PlayBvidAsync(
         string bvid,
         string? title = null,
         long cid = 0,
@@ -773,11 +772,32 @@ public sealed partial class PlayerView : UserControl, IDisposable
         bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null,
         WatchLaterQueue? queue = null)
     {
+        if (_disposed) return Task.CompletedTask;
+        ClearVideoHistory();
+        return PlayInPlaceAsync(bvid, title, cid, epId, preloadedDetail, skipInternalMorph, notice, initial, queue);
+    }
+
+    private async Task PlayInPlaceAsync(
+        string bvid,
+        string? title = null,
+        long cid = 0,
+        long epId = 0,
+        Task<(bool ok, string? err, VideoDetail? data)>? preloadedDetail = null,
+        bool skipInternalMorph = false, BiliTouch.Models.MessageNotification? notice = null, InitialStream? initial = null,
+        WatchLaterQueue? queue = null, VideoReturn? previous = null)
+    {
         if (_disposed) return;
+        var sourceAccount = CurrentAccountVersion;
+        if (previous != null && previous.AccountVersion != sourceAccount) return;
+        _offlineSource = null;
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(queue);
+        if (previous?.QueueCursor is { } cursor) _laterCursor = cursor.Snapshot();
         _laterCursor?.Enter(bvid);
+        RestoreReturnEndMode(previous);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
+        BeginVideoSource(sessionGen, sourceAccount, previous);
         EnsurePlaybackTimersRunning();
 
         var alreadyPrebound = skipInternalMorph && !string.IsNullOrWhiteSpace(bvid)
@@ -860,7 +880,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 (ok, err, detail) = preloadedDetail != null
                     ? await preloadedDetail
                     : await CoreSvc.Api.GetVideoAsync(_activeBvid);
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
             }
 
             if (!ok || detail == null)
@@ -871,12 +891,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     while (_seamlessRunning && !_seamlessFadingOut && !_disposed && sessionGen == _playbackSessionGen)
                     {
                         await Task.Delay(16);
-                        if (_disposed || sessionGen != _playbackSessionGen) return;
+                        if (!IsCurrentVideoSource(sessionGen)) return;
                     }
                     EnsureEngineInitialized();
-                    if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
-                    await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen);
-                    if (_disposed || sessionGen != _playbackSessionGen) return;
+                    if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
+                    RestoreReturnEndMode(previous);
+                    var streamOpened = await OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen);
+                    if (!IsCurrentVideoSource(sessionGen)) return;
+                    if (streamOpened && previous != null) PrepareVideoReturn(previous, sessionGen);
                     if (_activeCid > 0)
                         _ = LoadDanmakuAsync(_activeBvid, _activeCid, 0, sessionGen);
                     return;
@@ -892,12 +914,13 @@ public sealed partial class PlayerView : UserControl, IDisposable
             while (_seamlessRunning && !_seamlessFadingOut && !_disposed && sessionGen == _playbackSessionGen)
             {
                 await Task.Delay(16);
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
             }
 
             EnsureEngineInitialized();
-            if (_engine == null || !_engine.IsInitialized || sessionGen != _playbackSessionGen) return;
+            if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
 
+            RestoreReturnEndMode(previous);
             _detail = detail;
             _activeAid = detail.Aid;
             if (_activeCid <= 0) _activeCid = detail.Cid;
@@ -917,9 +940,10 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (notice != null) _ = FocusNotificationAsync(notice);
 
             var partCid = _activeCid;
-            var ticket = _resumeTicket;
-            await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, 0, sessionGen, initial: initial);
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            // 明确回退到离开时的位置，避免云端历史覆盖本次定位。
+            var ticket = previous == null ? _resumeTicket : (int?)null;
+            var opened = await OpenStreamAsync(_activeBvid, partCid, CoreSvc.Settings.PreferredQualityQn, previous?.Position ?? 0, sessionGen, initial: initial);
+            if (!IsCurrentVideoSource(sessionGen)) return;
 
             if (partCid == _activeCid)
             {
@@ -929,14 +953,18 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 _ = LoadSponsorBlockAsync(_activeBvid, partCid, sessionGen);
             }
             _ = LoadInteractionStateAsync(detail, sessionGen);
-            _ = LoadRelatedAsync(_activeBvid, sessionGen);
             _ = LoadEpisodesAsync(detail, sessionGen);
+            if (previous != null)
+            {
+                if (opened) PrepareVideoReturn(previous, sessionGen);
+            }
+            else _ = LoadRelatedAsync(_activeBvid, sessionGen);
             if (notice == null && (_sideTab == 1 || _mountedLayout is PlayerLayoutMode.Web or PlayerLayoutMode.Portrait))
                 _ = LoadCommentsAsync(reset: true);
         }
         catch (Exception ex)
         {
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             CoreHost.ReportError(ex);
             StopSeamlessMorph(restoreUi: true);
             HideLoadingOverlay();
@@ -947,9 +975,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public async Task PlayLocalFileAsync(string path, string? title = null, bool muted = false, string? audioUri = null)
     {
         if (_disposed) return;
+        ClearVideoHistory();
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(null);
         BeginMediaChange();
         ++_playbackSessionGen;
+        BeginVideoSource(_playbackSessionGen, CurrentAccountVersion, null);
         ResetCommentsForVideo();
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
@@ -989,18 +1020,36 @@ public sealed partial class PlayerView : UserControl, IDisposable
         });
     }
 
-    public async Task PlayOfflineEntryAsync(OfflineEntry entry)
+    public Task PlayOfflineEntryAsync(OfflineEntry entry)
+    {
+        if (_disposed) return Task.CompletedTask;
+        ClearVideoHistory();
+        return PlayOfflineInPlaceAsync(entry);
+    }
+
+    private async Task PlayOfflineInPlaceAsync(OfflineEntry entry, VideoReturn? previous = null)
     {
         if (_disposed) return;
+        var sourceAccount = CurrentAccountVersion;
+        if (previous != null && previous.AccountVersion != sourceAccount) return;
+        _offlineSource = entry;
+        RelatedStack.Children.Clear();
         SetWatchLaterQueue(null);
         BeginMediaChange();
         var sessionGen = ++_playbackSessionGen;
+        BeginVideoSource(sessionGen, sourceAccount, previous);
         EnsurePlaybackTimersRunning();
         EnsureEngineInitialized();
-        if (_engine == null || !_engine.IsInitialized) return;
+        if (_engine == null || !_engine.IsInitialized || !IsCurrentVideoSource(sessionGen)) return;
+        RestoreReturnEndMode(previous);
 
         ResetCommentsForVideo();
         _detail = null;
+        _activeBvid = entry.Bvid;
+        _activeCid = entry.Cid;
+        _activeEpId = 0;
+        _activeRedirectUrl = "";
+        ClearStreamFailoverState();
         string videoPath;
         string? audioPath = null;
         if (entry.IsExternalClientCache)
@@ -1012,25 +1061,26 @@ public sealed partial class PlayerView : UserControl, IDisposable
             }
             catch (Exception ex)
             {
-                if (_disposed || sessionGen != _playbackSessionGen) return;
+                if (!IsCurrentVideoSource(sessionGen)) return;
                 HideLoadingOverlay();
                 CoreHost.ReportError(ex);
                 ShowErrorOverlay("离线缓存无法播放", ex.Message);
                 return;
             }
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             HideLoadingOverlay();
         }
         else
         {
             videoPath = entry.FilePath;
         }
+        if (!System.IO.File.Exists(videoPath))
+        {
+            HideLoadingOverlay();
+            ShowErrorOverlay("离线缓存无法播放", "找不到原离线文件，请恢复文件后重试。");
+            return;
+        }
 
-        _activeBvid = entry.Bvid;
-        _activeCid = entry.Cid;
-        _activeEpId = 0;
-        _activeRedirectUrl = "";
-        ClearStreamFailoverState();
         _seasonEpisodes = null;
         _subtitleTracks.Clear();
         _activeSubCues = Array.Empty<SubtitleCue>();
@@ -1052,23 +1102,25 @@ public sealed partial class PlayerView : UserControl, IDisposable
             VideoUri = videoPath,
             AudioUri = string.IsNullOrWhiteSpace(audioPath) ? null : audioPath,
             Title = entry.Title,
+            StartPositionSeconds = previous?.Position ?? 0,
             InitialMuted = Owner?.BackgroundMusic(this) == true,
             InitialVolume = CoreSvc.Settings.PlayerVolume
         });
-        if (_disposed || sessionGen != _playbackSessionGen) return;
+        if (!IsCurrentVideoSource(sessionGen)) return;
 
+        if (previous != null && _engine.State != PlaybackState.Error) PrepareVideoReturn(previous, sessionGen);
         if (!string.IsNullOrWhiteSpace(entry.Bvid) && entry.Cid > 0)
         {
             _ = LoadDanmakuAsync(entry.Bvid, entry.Cid, entry.DurationSeconds, sessionGen);
             var (ok, _, det) = await CoreSvc.Api.GetVideoAsync(entry.Bvid);
-            if (_disposed || sessionGen != _playbackSessionGen) return;
+            if (!IsCurrentVideoSource(sessionGen)) return;
             if (ok && det != null)
             {
                 _detail = det;
                 _activeAid = det.Aid;
                 BindDetailMetadata(det);
                 if (_sideTab == 1 || UsesDetachedCommentsLayout) _ = LoadCommentsAsync(true);
-                _ = LoadRelatedAsync(entry.Bvid, sessionGen);
+                if (previous == null) _ = LoadRelatedAsync(entry.Bvid, sessionGen);
             }
         }
     }
@@ -1094,6 +1146,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         var sessionGen = expectedSessionGen ?? _playbackSessionGen;
         if (_disposed || _engine == null || sessionGen != _playbackSessionGen) return false;
+        var account = CoreSvc.Session.CaptureAccount();
         var myStreamGen = ++_streamGen;
         if (startSec > 0 || switching) CancelResume();
         _readyForResume = false;
@@ -1111,7 +1164,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             ? await CoreSvc.Api.GetPgcPlayUrlAsync(_activeEpId, cid, preferredQn, audio, codec)
             : await CoreSvc.Api.GetPlayUrlAsync(bvid, cid, preferredQn, audio, codec);
 
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen) return false;
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen) return false;
 
         // 若 PGC 接口偶发受限但持有有效 BV + CID，再尝试一次普通 UGC 接口兜底
         if ((!play.ok || string.IsNullOrEmpty(play.url))
@@ -1123,7 +1176,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         var eng = _engine;
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng == null || !eng.IsInitialized)
             return false;
 
         if (!play.ok || string.IsNullOrEmpty(play.url))
@@ -1211,7 +1264,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             InitialRate = eng.PlaybackRate,
             StartPositionSeconds = startSec
         });
-        if (_disposed || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng.State == PlaybackState.Error)
+        if (_disposed || !account.IsCurrent || sessionGen != _playbackSessionGen || myStreamGen != _streamGen || eng.State == PlaybackState.Error)
             return false;
         if (keepPaused) eng.Pause();
         return true;
@@ -1324,7 +1377,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         BtnFollowUp.Style = Application.Current.Resources[_isFollowing ? "BiliSubtleButtonStyle" : "BiliAccentButtonStyle"] as Style;
     }
 
-    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int sessionGen, int ticket)
+    private async Task LoadSubtitlesAsync(string bvid, long cid, long aid, int sessionGen, int? ticket)
     {
         try
         {
@@ -1332,8 +1385,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             long savedMs = 0;
             var tracks = await CoreSvc.Api.GetSubtitlesAsync(bvid, cid, aid, ms => savedMs = ms);
             if (_disposed || sessionGen != _playbackSessionGen || _activeCid != cid) return;
-            if (savedMs > 0 && !string.IsNullOrEmpty(account))
-                _ = OfferResumeAsync(savedMs, ticket, account, cid);
+            if (ticket is int resumeTicket && savedMs > 0 && !string.IsNullOrEmpty(account))
+                _ = OfferResumeAsync(savedMs, resumeTicket, account, cid);
             _subtitleTracks = tracks;
             SubtitleBtnText.Text = _subtitleTracks.Count > 0 ? $"字幕({_subtitleTracks.Count})" : "字幕";
 
@@ -1418,16 +1471,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
-    private async Task LoadRelatedAsync(string bvid, int? expectedSessionGen = null)
+    private async Task LoadRelatedAsync(string bvid, int sessionGen)
     {
-        var sessionGen = expectedSessionGen ?? _playbackSessionGen;
-        RelatedStack.Children.Clear();
         var (ok, _, items) = await CoreSvc.Api.GetRelatedAsync(bvid);
-        if (_disposed || sessionGen != _playbackSessionGen || _activeBvid != bvid || !ok || items == null) return;
+        if (!IsCurrentVideoSource(sessionGen) || _activeBvid != bvid || !ok || items == null) return;
 
-        foreach (var v in items.Take(18))
+        BindRelatedItems(items.Take(18), sessionGen);
+    }
+
+    private void BindRelatedItems(IEnumerable<VideoItem> items, int sessionGen)
+    {
+        RelatedStack.Children.Clear();
+        foreach (var item in items)
         {
-            var item = v;
             var grid = new Grid { ColumnSpacing = 10 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1480,6 +1536,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
             var row = new Border
             {
+                Tag = item,
                 Padding = new Thickness(4),
                 CornerRadius = new CornerRadius(8),
                 Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
@@ -1487,17 +1544,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
             };
             row.PointerEntered += (_, _) => row.Background = Application.Current.Resources["BiliControlFillDefaultBrush"] as Brush;
             row.PointerExited += (_, _) => row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            void PlayHere(VideoItem video)
+            {
+                if (!IsCurrentVideoSource(sessionGen) || video.Bvid == _activeBvid) return;
+                WinUiSeamlessTransition.Capture(covHost, video.Bvid, video.Cover, img.Source,
+                    cornerRadius: 6.0, sourceWindow: _hostWindow);
+                _ = PlayRecommendationAsync(video, sessionGen);
+            }
+
             var suppressRelatedTap = VideoCardContextMenuHelper.Attach(
                 row,
                 () => item,
                 new VideoCardMenuOptions
                 {
                     PlayLabel = "在当前窗口播放",
-                    OnPlay = v =>
-                    {
-                        WinUiSeamlessTransition.Capture(covHost, v.Bvid, v.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
-                        _ = PlayBvidAsync(v.Bvid, v.Title);
-                    },
+                    OnPlay = PlayHere,
                     SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
                     OnSecondaryOpen = _embeddedMode ? null : AppShell.OpenVideo,
                     OnAfterBlock = _ => row.Visibility = Visibility.Collapsed,
@@ -1506,8 +1567,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             row.Tapped += (_, _) =>
             {
                 if (WinUiHorizontalSwipe.ShouldSuppressTap || suppressRelatedTap()) return;
-                WinUiSeamlessTransition.Capture(covHost, item.Bvid, item.Cover, img.Source, cornerRadius: 6.0, sourceWindow: _hostWindow);
-                _ = PlayBvidAsync(item.Bvid, item.Title);
+                PlayHere(item);
             };
             RelatedStack.Children.Add(row);
         }
@@ -1599,7 +1659,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                     Padding = new Thickness(10, 7, 10, 7)
                 };
                 Func<bool>? suppressPress=null;
-                btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid); };
+                btn.Click += (_, _) => { if (suppressPress?.Invoke()!=true) _ = PlayInPlaceAsync(e.Bvid, e.Title, e.Cid); };
                 if (!string.IsNullOrWhiteSpace(e.Bvid))
                 {
                     var epVideo = new VideoItem
@@ -1617,7 +1677,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         new VideoCardMenuOptions
                         {
                             PlayLabel = "在当前窗口播放",
-                            OnPlay = v => _ = PlayBvidAsync(e.Bvid, e.Title, e.Cid),
+                            OnPlay = v => _ = PlayInPlaceAsync(e.Bvid, e.Title, e.Cid),
                             SecondaryOpenLabel = _embeddedMode ? null : "在新窗口打开",
                             OnSecondaryOpen = _embeddedMode ? null : _ => AppShell.OpenBvid(e.Bvid, e.Title, e.Cid),
                             HideBlockActions = true,
@@ -1631,9 +1691,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void SwitchToPart(VideoDetail d, VideoPage part)
     {
+        AbandonPendingVideoReturn();
         _laterCursor?.SetDirection(d.Pages.FindIndex(p => p.Cid == _activeCid), d.Pages.FindIndex(p => p.Cid == part.Cid));
         var sessionGen = _playbackSessionGen;
         BeginMediaChange();
+        _offlineSource = null;
         _activeCid = part.Cid;
         _activeSubtitleKey = "";
         _subtitleTracks.Clear();
@@ -2948,6 +3010,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (_disposed) return;
         if (_awaitingStream) return;
         _readyForResume = true;
+        CompleteVideoReturnIfReady();
         ResetStallTracking();
         var isBufferingNow = _engine?.State == PlaybackState.Buffering;
         if (!isBufferingNow)
@@ -3483,6 +3546,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnPositionChanged(TimeSpan pos)
     {
+        if (_videoHistory.HasPreparedReturn) CompleteVideoReturnIfReady();
         if (_disposed) return;
         if (Environment.TickCount64 - _islandProgressTick >= 500)
         {
@@ -3523,6 +3587,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStateChanged(PlaybackState state)
     {
         var playing = state == PlaybackState.Playing;
+        if (state is PlaybackState.Playing or PlaybackState.Paused) CompleteVideoReturnIfReady();
         if (!playing)
         {
             LeaveMusicDomain();
@@ -3691,7 +3756,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
             {
                 var attempt = _activeStreamBackupIndex;
                 var total = _activeStreamTotalBackups;
-                var resumeSec = _engine.Position.TotalSeconds > 1.0 ? _engine.Position.TotalSeconds : _activeStreamStartSec;
+                var resumeSec = PendingVideoReturn?.Position ??
+                    (_engine.Position.TotalSeconds > 1.0 ? _engine.Position.TotalSeconds : _activeStreamStartSec);
                 ShowLoadingOverlay($"主线路异常，自动切换备用线路 ({attempt}/{total})…");
                 ShowHud($"自动切换备用线路 ({attempt}/{total})…", "\uE72C");
                 _ = RetryBackupStreamAsync(nextVideo, nextAudio, resumeSec, _activeStreamSessionGen, _activeStreamMyGen);
@@ -3724,6 +3790,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 InitialRate = eng.PlaybackRate,
                 StartPositionSeconds = resumeSec
             });
+            if (IsCurrentVideoSource(sessionGen) && myStreamGen == _streamGen &&
+                eng.State != PlaybackState.Error && PendingVideoReturn is { } previous)
+                PrepareVideoReturn(previous, sessionGen);
         }
         catch (Exception ex)
         {
@@ -3736,7 +3805,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     private void OnEndReached()
     {
-        if (_watchLater is { } queue && (_awaitingStream || !IsCurrentLaterQueue(queue))) return;
+        if (_awaitingStream || (_watchLater is { } queue && !IsCurrentLaterQueue(queue))) return;
+        ResetVideoZoom();
         PlayNextEpisode(forceAdvance: false);
     }
 
@@ -3764,7 +3834,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (sIdx >= 0 && sIdx + 1 < eps.Count)
             {
                 var nextEp = eps[sIdx + 1];
-                _ = PlayBvidAsync(nextEp.Bvid, nextEp.Title, nextEp.Cid);
+                _ = PlayInPlaceAsync(nextEp.Bvid, nextEp.Title, nextEp.Cid);
                 return;
             }
         }
@@ -3793,7 +3863,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             if (sIdx > 0)
             {
                 var prevEp = eps[sIdx - 1];
-                _ = PlayBvidAsync(prevEp.Bvid, prevEp.Title, prevEp.Cid);
+                _ = PlayInPlaceAsync(prevEp.Bvid, prevEp.Title, prevEp.Cid);
                 return;
             }
         }
@@ -4794,12 +4864,24 @@ public sealed partial class PlayerView : UserControl, IDisposable
         if (!detached && _sideTab == 1 && !_commentsLoaded) _ = LoadCommentsAsync(reset: true);
     }
 
+    private bool _animateSideIndicator;
+
     private void MoveSideTabIndicator(bool animate)
     {
-        RadioButton[] tabs = [SideTabIntro, SecondaryTabButton];
-        var target = tabs[Math.Clamp(_sideTab, 0, tabs.Length - 1)];
-        target.UpdateLayout();
-        WinUiTabIndicator.MoveToTab(SideTabIndicator, target, SideTabsRow, animate);
+        // 全屏切回网页布局时侧栏还在重新挂载，强制 UpdateLayout 会重入尺寸变更。
+        // 合并同一帧的请求，等实际布局完成再对齐指示条。
+        _animateSideIndicator = animate;
+        SideTabsRow.LayoutUpdated -= PositionSideIndicator;
+        SideTabsRow.LayoutUpdated += PositionSideIndicator;
+        SideTabsRow.InvalidateArrange();
+    }
+
+    private void PositionSideIndicator(object? sender, object e)
+    {
+        SideTabsRow.LayoutUpdated -= PositionSideIndicator;
+        if (_disposed || SidePanelHost.Visibility != Visibility.Visible) return;
+        var target = _sideTab == 0 ? SideTabIntro : SecondaryTabButton;
+        WinUiTabIndicator.MoveToTab(SideTabIndicator, target, SideTabsRow, _animateSideIndicator);
     }
 
     private void OnSideTabSwipeProgress(int fromIdx, int toIdx, double fraction)
@@ -5791,10 +5873,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
 
     // ---- 1:1 完整触屏 / 精密触控板 / 鼠标 / 键盘手势引擎（严格对齐 WPF 历史迭代） ----
 
-    private bool IsInsideControlBar(DependencyObject? source)
+    private bool IsInsideControlBar(DependencyObject? source, bool allowEndOverlay = false)
     {
         for (var d = source; d != null && !ReferenceEquals(d, VideoStage); d = VisualTreeHelper.GetParent(d))
-            if (ReferenceEquals(d, ControlBar) || ReferenceEquals(d, SkipNoticeBorder) || ReferenceEquals(d, EndOverlay)
+            if (ReferenceEquals(d, ControlBar) || ReferenceEquals(d, SkipNoticeBorder)
+                || (!allowEndOverlay && ReferenceEquals(d, EndOverlay))
                 || ReferenceEquals(d, StatsBadge) || ReferenceEquals(d, BtnWebBackToVideo) || d is ButtonBase or Slider or TextBox)
                 return true;
         return false;
@@ -5856,10 +5939,45 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private bool CanStartStageGesture(DependencyObject? source, PointerDeviceType device, out bool pinchOnly)
+    {
+        // 已播完时只放行全屏触摸捏合，重播按钮等交互控件仍优先处理输入。
+        pinchOnly = device == PointerDeviceType.Touch && _isFullscreen && EndOverlay.Visibility == Visibility.Visible;
+        return !IsInsideControlBar(source, allowEndOverlay: pinchOnly);
+    }
+
+    private bool TrackStageTouch(uint id, Windows.Foundation.Point position, PointerDeviceType device, bool pinchOnly)
+    {
+        _lastTouchInputTick = Environment.TickCount64;
+        _controlAutoHideTimer?.Stop();
+        if (_activeTouches.Count == 0) _touchOnly = true;
+        _touchOnly &= device == PointerDeviceType.Touch;
+        _activeTouches[id] = position;
+        _twoFingerTap.Press(id, position.X, position.Y, _lastTouchInputTick,
+            !pinchOnly && device == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
+        if (pinchOnly || _activeTouches.Count >= 2)
+        {
+            // 结束遮罩上的第一指或普通画面的第二指落下：立刻锁死本轮手势为双指捏合，彻底禁止单指音量/亮度误触发直到所有手指抬起
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            _wheelAccum = 0;
+            CancelSingleTouchGesture();
+            if (_activeTouches.Count >= 3)
+                StartVideoZoom();
+            else if (_activeTouches.Count == 2 && !_threeFingerSession)
+            {
+                _pinchStartDist = CurrentPinchDistance();
+                _pinchActive = _pinchStartDist > 24;
+                _pinchTriggered = false;
+            }
+        }
+        return _pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil;
+    }
+
     private void OnStagePointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (IsInsideControlBar(e.OriginalSource as DependencyObject)) return;
-        Focus(FocusState.Programmatic);
+        if (!CanStartStageGesture(e.OriginalSource as DependencyObject, e.Pointer.PointerDeviceType, out var pinchOnly)) return;
+        if (!pinchOnly) Focus(FocusState.Programmatic);
 
         var pt = e.GetCurrentPoint(VideoStage);
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
@@ -5901,32 +6019,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         // ---- 触屏 / 触控笔：双指捏合全屏 + 单指四向手势 + 双击播放暂停（已移除首次弹窗干扰） ----
-        _lastTouchInputTick = Environment.TickCount64;
-        _controlAutoHideTimer?.Stop();
-        _activeTouches[e.Pointer.PointerId] = pt.Position;
-        _twoFingerTap.Press(e.Pointer.PointerId, pt.Position.X, pt.Position.Y, _lastTouchInputTick,
-            e.Pointer.PointerDeviceType == PointerDeviceType.Touch && !_holdSpeedActive, _activeTouches.Count);
-        if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 1)
+        if (VideoStage.CapturePointer(e.Pointer) && _activeTouches.Count == 0)
             _capturedTouchPointer = e.Pointer;
-
-        if (_activeTouches.Count >= 2)
-        {
-            // 第二根手指落下：立刻锁死本轮手势为双指捏合，彻底禁止单指音量/亮度误触发直到所有手指抬起
-            _pinchSessionLocked = true;
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
-            _wheelAccum = 0;
-            CancelSingleTouchGesture();
-            if (_activeTouches.Count == 2)
-            {
-                _pinchStartDist = CurrentPinchDistance();
-                _pinchActive = _pinchStartDist > 24;
-                _pinchTriggered = false;
-            }
-            e.Handled = true;
-            return;
-        }
-
-        if (_pinchSessionLocked || Environment.TickCount64 < _pinchVolumeSuppressUntil)
+        if (TrackStageTouch(e.Pointer.PointerId, pt.Position, e.Pointer.PointerDeviceType, pinchOnly))
         {
             e.Handled = true;
             return;
@@ -5948,6 +6043,21 @@ public sealed partial class PlayerView : UserControl, IDisposable
         e.Handled = true;
     }
 
+    private bool TrackStageMove(uint id, Windows.Foundation.Point pt)
+    {
+        _twoFingerTap.Move(id, pt.X, pt.Y);
+        _activeTouches[id] = pt;
+
+        if (_activeTouches.Count >= 2)
+        {
+            _pinchSessionLocked = true;
+            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
+            if (_threeFingerSession) MoveVideoZoom();
+            else CheckPinchGesture();
+        }
+        return _pinchSessionLocked || _pinchActive;
+    }
+
     private void OnStagePointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
@@ -5964,19 +6074,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _lastTouchInputTick = Environment.TickCount64;
         if (!_activeTouches.ContainsKey(e.Pointer.PointerId)) return;
         var pt = e.GetCurrentPoint(VideoStage).Position;
-        _twoFingerTap.Move(e.Pointer.PointerId, pt.X, pt.Y);
-        _activeTouches[e.Pointer.PointerId] = pt;
-
-        if (_activeTouches.Count >= 2)
-        {
-            _pinchSessionLocked = true;
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 550;
-            CheckPinchGesture();
-            e.Handled = true;
-            return;
-        }
-
-        if (_pinchSessionLocked || _pinchActive)
+        if (TrackStageMove(e.Pointer.PointerId, pt))
         {
             e.Handled = true;
             return;
@@ -6023,6 +6121,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
     }
 
+    private void FinishPinchContact()
+    {
+        // 双指捏合期间抬起手指：绝不触发单指音量/进度/双击；所有手指抬起后再给 400ms 尾包静默窗口
+        _pinchVolumeSuppressUntil = Environment.TickCount64 + 400;
+        _wheelAccum = 0;
+        if (_activeTouches.Count == 0)
+        {
+            _pinchSessionLocked = false;
+            _pinchTriggered = false;
+        }
+        CancelSingleTouchGesture();
+    }
+
     private void OnStagePointerReleased(object sender, PointerRoutedEventArgs e)
     {
         _touchHoldTimer?.Stop();
@@ -6050,23 +6161,14 @@ public sealed partial class PlayerView : UserControl, IDisposable
         }
 
         _lastTouchInputTick = Environment.TickCount64;
-        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        if (!RemoveStageContact(e.Pointer.PointerId)) return;
         var releasePoint = e.GetCurrentPoint(VideoStage).Position;
         bool twoFingerMenu = _twoFingerTap.Release(e.Pointer.PointerId, releasePoint.X, releasePoint.Y,
             _lastTouchInputTick, _activeTouches.Count, _pinchTriggered || _holdSpeedActive);
         try { VideoStage.ReleasePointerCapture(e.Pointer); } catch { }
-        if (_activeTouches.Count < 2) _pinchActive = false;
         if (_pinchSessionLocked)
         {
-            // 双指捏合期间抬起手指：绝不触发单指音量/进度/双击；所有手指抬起后再给 400ms 尾包静默窗口
-            _pinchVolumeSuppressUntil = Environment.TickCount64 + 400;
-            _wheelAccum = 0;
-            if (_activeTouches.Count == 0)
-            {
-                _pinchSessionLocked = false;
-                _pinchTriggered = false;
-            }
-            CancelSingleTouchGesture();
+            FinishPinchContact();
             e.Handled = true;
             if (twoFingerMenu) ShowStageContextMenu(releasePoint);
             return;
@@ -6122,8 +6224,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnStagePointerCanceled(object sender, PointerRoutedEventArgs e)
     {
         _twoFingerTap.Reset();
-        _activeTouches.Remove(e.Pointer.PointerId);
-        if (_activeTouches.Count < 2) _pinchActive = false;
+        RemoveStageContact(e.Pointer.PointerId);
         if (_activeTouches.Count == 0) { _pinchSessionLocked = false; _pinchTriggered = false; }
         _mouseLeftDown = false;
         CancelSingleTouchGesture();
@@ -6133,7 +6234,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_capturedTouchPointer != null && e.Pointer.PointerId == _capturedTouchPointer.PointerId)
             _capturedTouchPointer = null;
-        if (!_activeTouches.Remove(e.Pointer.PointerId)) return;
+        if (!RemoveStageContact(e.Pointer.PointerId)) return;
         _twoFingerTap.Reset();
         if (_activeTouches.Count == 0)
         {
@@ -6255,6 +6356,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var item = new ToggleMenuFlyoutItem { Text = label, IsChecked = curAspect == m };
             item.Click += (_, _) =>
             {
+                ResetVideoZoom();
                 _engine?.SetVideoAspectMode(m);
                 ShowHud($"画面比例：{label}", "\uE740");
             };
@@ -6271,6 +6373,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             var item = new ToggleMenuFlyoutItem { Text = lbl, IsChecked = curRot == d };
             item.Click += (_, _) =>
             {
+                ResetVideoZoom();
                 _engine?.SetVideoRotation(d);
                 ShowHud($"画面旋转：{lbl}", "\uE7AD");
             };
@@ -6436,13 +6539,19 @@ public sealed partial class PlayerView : UserControl, IDisposable
     private void OnErrorRetryClick(object sender, RoutedEventArgs e)
     {
         HideErrorOverlay();
+        if (PendingVideoReturn is { } previous)
+        {
+            _ = ReturnToVideoAsync(previous);
+            return;
+        }
         if (_activeEpId > 0 || !string.IsNullOrWhiteSpace(_activeBvid))
         {
             EnsureEngineInitialized();
-            if (_activeEpId > 0 || (_activeCid > 0 && _detail != null))
+            if (IsCurrentVideoSource(_playbackSessionGen) && (_activeEpId > 0 || (_activeCid > 0 && _detail != null)))
                 _ = OpenStreamAsync(_activeBvid, _activeCid, CoreSvc.Settings.PreferredQualityQn, 0);
             else
-                _ = PlayBvidAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId, queue: _watchLater);
+                _ = PlayInPlaceAsync(_activeBvid, _detail?.Title, _activeCid, _activeEpId,
+                    queue: _watchLater is { } queue && IsCurrentLaterQueue(queue) ? queue : null);
         }
     }
 
@@ -6518,20 +6627,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
             $"双指横滑进度    {(settings.PlayerTouchpadWebStyle ? "已关闭" : "已开启")}\n" +
             $"鼠标长按加速    {((settings.HoldToSpeed ?? !settings.PlayerTouchpadWebStyle) ? "已开启" : "已关闭")}\n" +
             "以上操作可在「设置 → 播放」中调整。\n\n" +
-            "Space / Enter / K   播放 / 暂停\n" +
-            "ESC                 退出画廊 → 评论详情 → 全屏 → 铺满 → 返回/关窗\n" +
-            "← / →               快退 / 快进 5 秒（长按 → 临时 2.0x 快进）\n" +
-            "Shift + ← / →       快退 / 快进 30 秒\n" +
-            "↑ / ↓               音量 +5% / -5%\n" +
-            "F / W / P           全屏 / 铺满窗口 / 画中画小窗\n" +
-            "Ctrl + S            截取当前视频画面并复制到剪贴板\n" +
-            "M / D / L           静音 / 弹幕开关 / 单集循环\n" +
-            "[ / ]               减慢 / 加快播放倍速\n" +
-            ", / .               逐帧后退 / 逐帧前进\n" +
-            "0 ~ 9               跳转至 0% ~ 90% 进度\n" +
-            "I                   视频统计信息面板\n" +
+            PlayerShortcuts.Help + "\nEsc    退出当前模式或返回\n\n" +
             "双指点按 / 右键      打开视频详情右键菜单\n" +
-            "双指张开 / 捏合      进入 / 退出全屏";
+            "双指张开 / 捏合      进入 / 退出全屏\n" +
+            "三指张开 / 捏合      缩放画面，三指移动可平移\n" +
+            "Ctrl + 滚轮          以指针为中心缩放，轻点画面后可还原";
         var dlg = new ContentDialog
         {
             Title = "播放器快捷键与手势说明",
@@ -6565,11 +6665,12 @@ public sealed partial class PlayerView : UserControl, IDisposable
         var delta = props.MouseWheelDelta;
         if (delta == 0) return;
 
-        // 1. 触控板捏合（Windows 以 Ctrl+Wheel 投递）→ 进入 / 退出全屏（并静默 500ms 尾包防止松手误调音量）
-        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        // Windows 也可能把触控板捏合投递成 Ctrl+滚轮。
+        var ctrl = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) ||
+            InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (ctrl)
         {
-            HandleTrackpadPinchWheel(delta);
+            ZoomWithWheel(delta, e.GetCurrentPoint(VideoStage).Position);
             e.Handled = true;
             return;
         }
@@ -6607,37 +6708,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
             UpdateVolumeIconVisual();
         }
         e.Handled = true;
-    }
-
-    private void HandleTrackpadPinchWheel(int delta)
-    {
-        _wheelAccum = 0;
-        _pinchVolumeSuppressUntil = Environment.TickCount64 + 520;
-        if (_pinchWheelIdle == null)
-        {
-            _pinchWheelIdle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-            _pinchWheelIdle.Tick += (_, _) =>
-            {
-                _pinchWheelIdle.Stop();
-                _pinchWheelConsumed = false;
-                _pinchWheelAccum = 0;
-            };
-        }
-        _pinchWheelIdle.Stop();
-        _pinchWheelIdle.Start();
-        if (_pinchWheelConsumed) return;
-        if (Math.Sign(delta) != Math.Sign(_pinchWheelAccum)) _pinchWheelAccum = 0;
-        _pinchWheelAccum += delta;
-        if (Math.Abs(_pinchWheelAccum) < 120) return;
-
-        var enter = _pinchWheelAccum > 0;
-        _pinchWheelConsumed = true;
-        _pinchWheelAccum = 0;
-        if (_isFullscreen != enter)
-        {
-            FullscreenToggleRequested?.Invoke(enter);
-            ShowHud(enter ? "捏合张开 · 全屏" : "捏合收拢 · 退出全屏", enter ? "\uE740" : "\uE73F");
-        }
     }
 
     // ---- 统一横向触控板 / 横向滚轮路由（PlayerWindow / MainWindow 嵌入式播放器共用） ----
@@ -6816,18 +6886,16 @@ public sealed partial class PlayerView : UserControl, IDisposable
             return false;
         }
 
-        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (ctrl && !alt && !shift && e.Key == VirtualKey.S)
+        var action = PlayerShortcuts.Resolve(PlayerChord.Read(e.Key));
+        if (action.Ctrl && action.Key == VirtualKey.S)
         {
             _ = CaptureScreenshotAsync();
             e.Handled = true;
             return true;
         }
-        if (ctrl || alt) return false;
+        var shift = action.Shift;
 
-        switch (e.Key)
+        switch (action.Key)
         {
             case VirtualKey.Space:
             case VirtualKey.Enter:
@@ -6851,6 +6919,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 }
                 if (!_rightKeyDown)
                 {
+                    _heldSeekKey = e.Key;
                     _rightKeyDown = true;
                     _rightKeyFastForward = false;
                     if (_rightKeyHoldTimer == null)
@@ -6954,7 +7023,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
                         var d = Math.Abs(PlaybackRates[i] - cur);
                         if (d < bestDiff) { bestDiff = d; idx = i; }
                     }
-                    var nextIdx = Math.Clamp(idx + (e.Key == (VirtualKey)221 ? 1 : -1), 0, PlaybackRates.Length - 1);
+                    var nextIdx = Math.Clamp(idx + (action.Key == (VirtualKey)221 ? 1 : -1), 0, PlaybackRates.Length - 1);
                     var nextRate = PlaybackRates[nextIdx];
                     _engine.SetRate(nextRate);
                     RateText.Text = $"{nextRate:0.##}x";
@@ -6967,7 +7036,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case (VirtualKey)190: // '.' 逐帧前进
                 if (_engine != null)
                 {
-                    var fwd = e.Key == (VirtualKey)190;
+                    var fwd = action.Key == (VirtualKey)190;
                     _engine.FrameStep(fwd);
                     ShowHud(fwd ? "前进一帧" : "后退一帧", fwd ? "\uE893" : "\uE892");
                 }
@@ -6986,7 +7055,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             case VirtualKey.Number9:
                 if (_engine != null && SeekSlider.Maximum > 2)
                 {
-                    var pct = (int)e.Key - (int)VirtualKey.Number0;
+                    var pct = (int)action.Key - (int)VirtualKey.Number0;
                     var sec = SeekSlider.Maximum * (pct / 10.0);
                     SeekByUser(TimeSpan.FromSeconds(sec));
                     _engine.Danmaku.ResetClock(sec);
@@ -7009,9 +7078,11 @@ public sealed partial class PlayerView : UserControl, IDisposable
         return false;
     }
 
+    private VirtualKey _heldSeekKey;
+
     public bool HandleWindowPreviewKeyUp(KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Right || !_rightKeyDown) return false;
+        if (e.Key != _heldSeekKey || !_rightKeyDown) return false;
         _rightKeyHoldTimer?.Stop();
         var wasFf = _rightKeyFastForward;
         _rightKeyDown = false;
@@ -7123,6 +7194,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public void ResetForReuse()
     {
         if (_disposed) return;
+        ClearVideoHistory();
+        ResetVideoZoom();
         ReportCurrentHistory(force: true);
         _readyForResume = false;
         StopHeaderSignal();
@@ -7140,7 +7213,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _touchTapTimer?.Stop();
         _mouseSingleClickTimer?.Stop();
         _rightKeyHoldTimer?.Stop();
-        _pinchWheelIdle?.Stop();
         _legacyHWheelIdle?.Stop();
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();
@@ -7192,6 +7264,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
         DmCharCountText.Visibility = Visibility.Collapsed;
         _twoFingerTap.Reset();
         _activeTouches.Clear();
+        _threeFingerSession = _pinchSessionLocked = _pinchActive = _pinchTriggered = false;
         _touchSession = null;
         _updatingSlider = true;
         SeekSlider.Minimum = 0;
@@ -7248,6 +7321,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CoreSvc.Session.AccountChanged -= OnVideoHistoryAccountChanged;
+        ClearVideoHistory();
+        if (_viewportPending) CompositionTarget.Rendering -= ApplyVideoZoom;
         StopHeaderSignal();
         ++_playbackSessionGen;
         ++_streamGen;
@@ -7279,7 +7355,6 @@ public sealed partial class PlayerView : UserControl, IDisposable
         _touchTapTimer?.Stop();
         _mouseSingleClickTimer?.Stop();
         _rightKeyHoldTimer?.Stop();
-        _pinchWheelIdle?.Stop();
         _legacyHWheelIdle?.Stop();
         _tripleHoldTimer?.Stop();
         _favHoldTimer?.Stop();

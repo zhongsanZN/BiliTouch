@@ -36,6 +36,9 @@ namespace BiliTouch.WinUI.Pages;
 /// </summary>
 public sealed partial class SettingsPage : Page
 {
+    private async void OnShortcutsClick(object sender, RoutedEventArgs e) =>
+        await WinUiDialogService.ShowAsync(PlayerShortcutDialog.Create(), XamlRoot);
+
     private const long BiliTouchAuthorMid = 349921038; // 中三
     private const long UpstreamAuthorMid = 697238372;  // ABing
 

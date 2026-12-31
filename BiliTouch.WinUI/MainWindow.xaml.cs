@@ -59,7 +59,12 @@ public sealed partial class MainWindow : Window
 
         // 1:1 自定义无边框壳层：隐藏系统标题栏/三键，采用自绘 WindowButtons，复用页面标题行的空白区域
         WindowChromeHelper.ConfigureCustomFramelessChrome(this);
+        var minWidth = CoreSvc.Settings.TabletMode == TabletMode.Off ? DesktopMinWidth : TabletPortraitMinWidth;
+#if WINDOWS
+        MainWindowPlacement.Initialize(this, minWidth, WindowMinHeight);
+#else
         WindowChromeHelper.ApplyInitialDipSizeAndCenter(this, 1280, 800);
+#endif
         WindowButtons.AttachWindow(this);
         WinUiSeamlessTransition.RegisterMainWindow(this);
         InitIslands();
@@ -94,6 +99,7 @@ public sealed partial class MainWindow : Window
         WireAppShellHandlers();
 
         _homePage.PartitionToggleRequested += TogglePartitionPanel;
+        _homePage.WatchLaterRequested += OpenTrayLater;
         WinUiThemeManager.ThemeChanged += UpdateThemeVisuals;
         WinUiThemeManager.SkinChanged += UpdateSkinVisuals;
         CoreSvc.Settings.LayoutChanged += OnLayoutSettingsChanged;
@@ -163,7 +169,13 @@ public sealed partial class MainWindow : Window
 
     internal PlayerWindow? TrayPlayer => _playerWindow is { IsReusableHidden: false, IsClosingSeamless: false } p ? p : null;
     internal void OpenTraySearch() { SelectNav(0); _homePage.FocusIslandSearch(); }
-    internal void OpenTrayLater() { SelectNav(2); _minePage?.SelectTab(3); }
+    internal void OpenTrayLater()
+    {
+        SelectNav(2);
+        // 缓存的“我的”页可能在隐藏期间经历了缩放或旋转，先让翻页器更新实际宽度。
+        _minePage?.UpdateLayout();
+        _minePage?.SelectTab(3, animate: false);
+    }
 
     private bool TryMinimizeToTrayOnClose()
     {
@@ -733,6 +745,7 @@ public sealed partial class MainWindow : Window
             _embeddedPlayer = new PlayerView();
             _embeddedPlayer.SetHostWindow(this);
             _embeddedPlayer.SetEmbeddedMode(true);
+            _embeddedPlayer.NavigationElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _embeddedPlayer.TopActionsElement.SizeChanged += (_, _) => ScheduleCaptionUpdate();
             _embeddedPlayer.EmbeddedBackRequested += CloseEmbeddedPlayer;
             _embeddedPlayer.FullscreenToggleRequested += fs =>
@@ -788,6 +801,110 @@ public sealed partial class MainWindow : Window
     {
         Directory.CreateDirectory(outDir);
 #if WINDOWS
+        if (Environment.GetEnvironmentVariable("BILITOUCH_END_PINCH_AUDIT") is { Length: > 0 } pinchClip)
+        {
+            if (Environment.GetEnvironmentVariable("BILITOUCH_ZOOM_AUDIT") == "portrait")
+            {
+                CoreSvc.Settings.SetTabletMode(TabletMode.Always);
+                WindowChromeHelper.SetMinDipSize(this, TabletPortraitMinWidth, WindowMinHeight);
+                WindowChromeHelper.ResizeClientDip(this, 480, 860);
+                await Task.Delay(400);
+                ApplyResponsiveLayout(force: true);
+            }
+            var player = EnsureEmbeddedPlayer();
+            EmbeddedPlayerHost.Visibility = Visibility.Visible;
+            await Task.Delay(400);
+            await player.AuditEndPinchAsync(pinchClip, outDir, () => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_HOME_LATER_AUDIT") == "1")
+        {
+            // 在隔离资料目录内验证两个入口、实际布局和窄窗口下的控件命中。
+            void Check(bool ok, string label)
+            {
+                File.AppendAllText(Path.Combine(outDir, "home-later.txt"), $"{label}: {ok}\n");
+                if (!ok) throw new InvalidOperationException(label);
+            }
+            bool IsLaterPage() => _activeNav == 2 && _minePage?.FindName("TabLater") is RadioButton { IsChecked: true }
+                && _minePage.FindName("PlayAllLaterButton") is Button { IsLoaded: true } play
+                && Bounds(play).Left >= 0 && Bounds(play).Right <= RootGrid.ActualWidth + 1;
+            var later = (Button)_homePage.FindName("HomeWatchLaterButton");
+            Check(later.Content is PathIcon { Data: not null }, "watch later play-arrow icon");
+            var partition = _homePage.PartitionButtonElement;
+            var refresh = (Button)_homePage.FindName("HomeRefreshButton");
+            Windows.Foundation.Rect Bounds(FrameworkElement element) =>
+                element.TransformToVisual(RootGrid).TransformBounds(new(0, 0, element.ActualWidth, element.ActualHeight));
+            foreach (var (width, height) in new[] { (1280, 800), (840, 680), (480, 860) })
+            {
+                if (width == 480)
+                {
+                    CoreSvc.Settings.SetTabletMode(TabletMode.Always);
+                    WindowChromeHelper.SetMinDipSize(this, TabletPortraitMinWidth, WindowMinHeight);
+                }
+                SelectNav(0);
+                await ResizeDipAndCapture(width, height, $"home-{width}.png");
+                var box = Bounds(later);
+                Check(Math.Abs(RootGrid.ActualWidth - width) < 3, $"width {width} ({RootGrid.ActualWidth})");
+                Check(box.Width >= 44 && box.Height >= 44 && box.Right + 7 <= Bounds(partition).Left
+                    && Bounds(partition).Right + 7 <= Bounds(refresh).Left, "button sizes and spacing");
+                Check(Bounds(_homePage.SearchInputElement).Right <= box.Left
+                    && Bounds((FrameworkElement)_homePage.FindName("HomeTabs")).Right <= box.Left, "search and tabs clear");
+                foreach (var y in new[] { box.Top + 3, box.Bottom - 3 })
+                    Check(VisualTreeHelper.FindElementsInHostCoordinates(new Windows.Foundation.Point(box.Left + 22, y),
+                        RootGrid, false).Contains(later), $"hit test y={y}");
+                var peer = new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(later);
+                ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)peer.GetPattern(
+                    Microsoft.UI.Xaml.Automation.Peers.PatternInterface.Invoke)).Invoke();
+                await Task.Delay(900);
+                await WinUiVisualAudit.CaptureElementPngAsync(UiScaleHost, Path.Combine(outDir, $"later-{width}.png"));
+                Check(IsLaterPage(), "home shortcut");
+                var mine = _minePage!;
+                mine.SelectTab(0);
+                await Task.Delay(450);
+                SelectNav(0);
+                await Task.Delay(120);
+                OnNavClick(IsTabletPortrait ? BotMine : NavMine, new RoutedEventArgs());
+                await Task.Delay(300);
+                ((RadioButton)mine.FindName("TabLater")).IsChecked = true;
+                await Task.Delay(850);
+                await WinUiVisualAudit.CaptureElementPngAsync(UiScaleHost, Path.Combine(outDir, $"original-{width}.png"));
+                Check(IsLaterPage() && ReferenceEquals(mine, _minePage), "original entry, same page");
+                mine.SelectTab(0);
+                await Task.Delay(450);
+            }
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_BACK_AUDIT") is { Length: > 0 } backClip)
+        {
+            await AuditPlayerHistoryAsync(outDir, backClip);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_PLACEMENT_AUDIT") is { } placementTest)
+        {
+            await AuditPlacementAsync(outDir, placementTest);
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("BILITOUCH_KEYS_AUDIT") == "1")
+        {
+            for (int i = 0; i < 100 && Content.XamlRoot == null; i++) await Task.Delay(50);
+            var dialog = Pages.PlayerShortcutDialog.Create();
+            dialog.XamlRoot = Content.XamlRoot;
+            var pending = dialog.ShowAsync();
+            await Task.Delay(400);
+            dialog.Hide();
+            await pending;
+            var map = PlayerShortcuts.Defaults();
+            var seek = new PlayerChord(Windows.System.VirtualKey.Right);
+            var custom = new PlayerChord(Windows.System.VirtualKey.J, Ctrl: true);
+            map[seek] = custom;
+            PlayerShortcuts.Save(map);
+            if (PlayerShortcuts.Load()[seek] != custom || PlayerShortcuts.Resolve(custom) != seek ||
+                PlayerShortcuts.Resolve(seek) != default) throw new InvalidOperationException("Shortcut override");
+            PlayerShortcuts.Save(PlayerShortcuts.Defaults());
+            foreach (var key in map.Keys)
+                if (PlayerShortcuts.Resolve(key) != key) throw new InvalidOperationException("Shortcut reset");
+            return;
+        }
         if (Environment.GetEnvironmentVariable("BILITOUCH_TRAY_AUDIT") == "1")
         {
             var tray = WinUiTrayService.Instance;
@@ -2088,7 +2205,7 @@ public sealed partial class MainWindow : Window
         if (EmbeddedPlayerHost.Visibility == Visibility.Visible && _embeddedPlayer is { } player)
         {
             WindowChromeHelper.UpdateCaptionDragRectangles(this, RootGrid, PlayerView.CaptionHeightDip,
-                player.EmbeddedBackElement, player.TopActionsElement);
+                player.NavigationElement, player.TopActionsElement);
             return;
         }
         var topLevel = EmbeddedHost.Visibility != Visibility.Visible;
@@ -2097,8 +2214,7 @@ public sealed partial class MainWindow : Window
             WindowButtons, TabletTopActions, NavRail.Visibility == Visibility.Visible ? BrandLogo : null,
             topLevel ? _headerAction : null,
             home ? _homePage.SearchInputElement : topLevel && _activeNav == 5 ? _searchPage?.SearchInputElement : null,
-            home ? _homePage.FindName("HomePartitionButton") as FrameworkElement : null,
-            home ? _homePage.FindName("HomeRefreshButton") as FrameworkElement : null);
+            home ? _homePage.ActionsElement : null);
     }
 
     public void RefreshFeedMetrics() => _homePage.RefreshMetrics();

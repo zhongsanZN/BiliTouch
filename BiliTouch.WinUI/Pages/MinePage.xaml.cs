@@ -213,6 +213,13 @@ public sealed partial class MinePage : Page
                     TabBarHost,
                     OnSwipeProgress);
 
+                // 直接进入非首页签时也走跨页定位，避免首次布局时停在相邻页签。
+                if (_activeTab != 0)
+                {
+                    PanesHost.UpdateLayout();
+                    _swipe.SyncSelectedIndex(_activeTab, animate: false);
+                }
+
                 _gestures = WinUiModuleGestures.Install(
                     PanesHost,
                     PanesHost,
@@ -254,7 +261,9 @@ public sealed partial class MinePage : Page
         if (sender is Button button && int.TryParse(button.Tag?.ToString(), out var tab)) SelectTab(tab);
     }
 
-    public void SelectTab(int idx)
+    public void SelectTab(int idx) => SelectTab(idx, animate: true);
+
+    internal void SelectTab(int idx, bool animate)
     {
         _activeTab = Math.Clamp(idx, 0, 4);
         _syncingTabs = true;
@@ -264,7 +273,7 @@ public sealed partial class MinePage : Page
 
         if (_swipe != null)
         {
-            _swipe.SyncSelectedIndex(_activeTab);
+            _swipe.SyncSelectedIndex(_activeTab, animate);
         }
         else
         {
