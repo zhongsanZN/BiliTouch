@@ -260,6 +260,8 @@
 
                             <Border Height="1" Background="{StaticResource BiliDividerBrush}" />
 
+                            <CheckBox x:Name="HoverPreviewCheck" Content="鼠标悬停封面时预览视频" Click="OnHoverPreviewClick"
+                                      ToolTipService.ToolTip="停留后自动浏览分镜，左右移动可查看不同时间点，不播放声音" />
                             <!-- 软件缩放 + 卡片列数 -->
                             <Grid ColumnSpacing="28">
                                 <Grid.ColumnDefinitions>

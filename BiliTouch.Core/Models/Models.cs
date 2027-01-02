@@ -1681,6 +1681,7 @@ public class AppSettings
     /// ★ 与 Services/SettingsStore.cs 的同名属性是**读写契约**, 两处必须一致。
     /// </summary>
     public bool FollowCardWall { get; set; }
+    public bool HoverPreview { get; set; } = true;
 
     /// <summary>左栏排序：0=最近更新，1=未读优先（默认），2=关注顺序。</summary>
     public int FollowSortMode { get; set; } = (int)BiliTouch.Models.FollowSortMode.UnreadFirst;

@@ -99,8 +99,8 @@
                     </Grid>
 
                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
-                        <TextBlock x:Name="VideoTitleText" FontSize="14.5" FontWeight="Bold" MaxLines="2"
-                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                        <TextBlock x:Name="VideoTitleText" FontSize="14.5" FontWeight="Bold"
+                                   TextWrapping="Wrap"
                                    Foreground="{StaticResource BiliTextPrimaryBrush}" />
                         <TextBlock x:Name="VideoStatText" FontSize="12" Foreground="{StaticResource BiliTextSecondaryBrush}" />
                     </StackPanel>
@@ -175,7 +175,7 @@
                                 <Image x:Name="ForwardVideoCover" Stretch="UniformToFill" />
                             </Border>
                             <TextBlock x:Name="ForwardVideoTitle" Grid.Column="1" VerticalAlignment="Center"
-                                       MaxLines="2" TextWrapping="Wrap" FontSize="13" FontWeight="Bold"
+                                       TextWrapping="Wrap" FontSize="13" FontWeight="Bold"
                                        Foreground="{StaticResource BiliTextPrimaryBrush}" />
                         </Grid>
                     </Border>

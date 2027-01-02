@@ -12,6 +12,10 @@ internal sealed class FlowFixture : HttpMessageHandler
         object data;
         switch (request.RequestUri!.AbsolutePath)
         {
+            case "/x/player/videoshot":
+                data = new { img_x_len = 2, img_y_len = 2, index = new[] { 0,10,20,30,40,50,60,70 },
+                    image = new[] { "//i0.hdslb.com/bfs/videoshot/probe.jpg", "//i0.hdslb.com/bfs/videoshot/probe2.jpg" } };
+                break;
             case "/x/polymer/web-dynamic/v1/feed/all":
                 Interlocked.Increment(ref Feeds);
                 await Task.Delay(120, token);

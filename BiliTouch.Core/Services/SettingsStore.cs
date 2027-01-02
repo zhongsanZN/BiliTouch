@@ -302,6 +302,7 @@ public class SettingsStore
     ///   与"卡片列数"同一类(改了立刻落盘, 不跟着片源/页面走)。
     /// </summary>
     public bool FollowCardWall { get; set; }
+    public bool HoverPreview { get; set; } = true;
 
     /// <summary>
     /// 「动态」页**左栏 UP 主列表**的排序模式(2026-11-05):
@@ -876,6 +877,7 @@ public class SettingsStore
 
         // 动态页排版: 老配置没这个字段 ⇒ 默认 false(动态卡)。bool 没有越界值, 不需要夹取。
         FollowCardWall = s.FollowCardWall;
+        HoverPreview = s.HoverPreview;
 
         // 左栏排序: 老配置没这个字段 ⇒ 0 = 最近更新(正是默认档), 不需要版本兼容;
         // 但仍要归一 —— 手改配置可能塞进 99 / -1, 不归一的话下游 switch 会默默落到 default,
@@ -1164,6 +1166,7 @@ public class SettingsStore
         CardColumns = CardColumns,
         UiScalePercent = UiScalePercent,
         FollowCardWall = FollowCardWall,
+        HoverPreview = HoverPreview,
         FollowSortMode = (int)FollowSortMode,
         FollowSortSelectionVersion = 1,
         DownloadDir = DownloadDir,

@@ -266,6 +266,8 @@ public sealed partial class PlayerView : UserControl, IDisposable
     public PlayerView()
     {
         InitializeComponent();
+        FullTitleTip.Attach(TopTitleText);
+        FullTitleTip.Attach(TopPartText);
         CoreSvc.Session.AccountChanged += OnVideoHistoryAccountChanged;
         ActionReaction.AttachTyping(CommentInput, TypingSlot);
         PlayerTopBar.RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Owner?.SyncBrandDomains());
@@ -1519,7 +1521,7 @@ public sealed partial class PlayerView : UserControl, IDisposable
             grid.Children.Add(covHost);
 
             var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 4 };
-            txt.Children.Add(new TextBlock
+            var relatedTitle = new TextBlock
             {
                 Text = item.Title,
                 FontSize = 12.5,
@@ -1528,7 +1530,9 @@ public sealed partial class PlayerView : UserControl, IDisposable
                 MaxLines = 2,
                 TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            };
+            FullTitleTip.Attach(relatedTitle);
+            txt.Children.Add(relatedTitle);
             txt.Children.Add(new TextBlock
             {
                 Text = $"{item.Author} · {item.ViewCountText}",

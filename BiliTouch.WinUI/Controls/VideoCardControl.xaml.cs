@@ -78,6 +78,7 @@ public sealed partial class VideoCardControl : UserControl
     {
         using var loadScope = new BiliTouch.WinUI.Helpers.CardLoadScope();
         InitializeComponent();
+        FullTitleTip.Attach(TitleText);
         DataContextChanged += (_, args) =>
         {
             if (args.NewValue is VideoItem vi && !ReferenceEquals(Item, vi))
@@ -88,7 +89,10 @@ public sealed partial class VideoCardControl : UserControl
             () => Item,
             BuildMenuOptions,
             menuAnchor: CoverHost,
-            onBeforeShow: ResetPress);
+            onBeforeShow: () => { StopPreview(); ResetPress(); });
+        CoverHost.PointerEntered += OnCoverEntered;
+        CoverHost.PointerExited += (_, _) => StopPreview();
+        Unloaded += (_, _) => StopPreview();
     }
 
     private static void OnItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -103,6 +107,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void UpdateSelectVisual()
     {
+        if (Selectable) StopPreview();
         SelectBubble.Visibility = Selectable ? Visibility.Visible : Visibility.Collapsed;
         SelectCheck.Visibility = IsSelected ? Visibility.Visible : Visibility.Collapsed;
         SelectBubble.Background = IsSelected
@@ -122,9 +127,11 @@ public sealed partial class VideoCardControl : UserControl
 
     private void BindItem(VideoItem? item)
     {
+        StopPreview();
         if (_recycling && item == null)
         {
             ResetPress();
+            TitleText.Text = "";
             BindCover(null);
             return;
         }
@@ -161,7 +168,6 @@ public sealed partial class VideoCardControl : UserControl
         }
 
         TitleText.Text = item.Title;
-        ToolTipService.SetToolTip(TitleText, item.Title);
         AuthorText.Text = item.Author;
         ToolTipService.SetToolTip(AuthorText, item.Author);
 
@@ -314,6 +320,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnCardPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        StopPreview();
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) return;
         _pressed = true;
         SpringMotion.CardScale(RootPanel, pressed: true);
@@ -349,6 +356,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnCardTapped(object sender, TappedRoutedEventArgs e)
     {
+        StopPreview();
         if (BiliTouch.WinUI.Helpers.Touch.WinUiHorizontalSwipe.ShouldSuppressTap || _shouldSuppressTapAfterHold())
         {
             e.Handled = true;
@@ -391,6 +399,7 @@ public sealed partial class VideoCardControl : UserControl
 
     private void OnMoreClick(object sender, RoutedEventArgs e)
     {
+        StopPreview();
         var item = Item;
         if (item == null) return;
         VideoCardContextMenuHelper.ShowAt(MoreBtn, item, options: BuildMenuOptions());

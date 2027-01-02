@@ -27,6 +27,15 @@ namespace BiliTouch.WinUI.Controls
     {
         internal async Task CheckThreadSortAsync(Action<bool, string> check)
         {
+            var longTitle = string.Concat(Enumerable.Repeat("长标题测试 LongTitle 超长标题 ", 12)) + "标题末尾";
+            TopTitleText.Text = DetailTitleText.Text = longTitle;
+            await Task.Delay(180);
+            check(DetailTitleText.MaxLines == 0 && DetailTitleText.ActualHeight > 46 &&
+                !DetailTitleText.IsTextTrimmed, "detail-title-wrap-" + DetailTitleText.ActualHeight);
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+            await bitmap.RenderAsync(DetailTitleText);
+            check(bitmap.PixelHeight > 46 && bitmap.PixelWidth > 0, "detail-title-render");
+            TopTitleText.Text = DetailTitleText.Text = "测试";
             _activeAid = 42;
             SelectSideTab(1);
             var initial = _commentSort;

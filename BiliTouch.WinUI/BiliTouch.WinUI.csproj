@@ -22,7 +22,7 @@
     <TieredCompilation>true</TieredCompilation>
     <TieredPGO>true</TieredPGO>
     <RollForward>Major</RollForward>
-    <Version>0.5.3</Version>
+    <Version>0.5.4</Version>
     <Product>BiliTouch</Product>
     <Authors>中三</Authors>
     <IsArm64Target>false</IsArm64Target>
@@ -55,6 +55,7 @@
     <Content Include="..\BiliTouch\Assets\Skins\**\*.jpg" Link="Assets\Skins\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Skins\PhantomBladeZero\HomeLogo.xaml" Link="Assets\Skins\PhantomBladeZero\HomeLogo.xaml" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\BiliTouch\Assets\Audio\**\*.wav" Link="Assets\Audio\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\.tools\libmpv\$(_MpvRid)\vulkan-1.dll;..\..\.tools\libmpv\$(_MpvRid)\VulkanRT-License.txt" Condition="Exists('..\..\.tools\libmpv\$(_MpvRid)\vulkan-1.dll')" Link="libmpv\$(_MpvRid)\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(_MpvNativeDll)" Condition="Exists('$(_MpvNativeDll)')" Link="libmpv\$(_MpvRid)\libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

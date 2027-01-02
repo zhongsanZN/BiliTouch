@@ -120,9 +120,16 @@ public static partial class VideoCardContextMenuHelper
     {
         var flyout=new Flyout();
         bool picking=false;
+        var actions=VideoActions(menu,flyout.Hide,()=>{picking=true;flyout.Hide();});
+        if (!string.IsNullOrWhiteSpace(task.Title))
+        {
+            var heading=new TextBlock { Text=task.Title, TextWrapping=TextWrapping.Wrap,
+                FontSize=13, Margin=new Thickness(8,4,8,8) };
+            heading.Measure(new Size(actions.Width, double.PositiveInfinity));
+            if (heading.DesiredSize.Height > 36) actions.Children.Insert(0,heading);
+        }
         flyout.Content=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-            MaxHeight=Math.Max(100,anchor.XamlRoot.Size.Height-80),
-            Content=VideoActions(menu,flyout.Hide,()=>{picking=true;flyout.Hide();}) };
+            MaxHeight=Math.Max(100,anchor.XamlRoot.Size.Height-80), Content=actions };
         flyout.Closed+=(_,_)=>{
             if (!picking || !owner.NeedsIslandReplacement(task) || anchor.XamlRoot==null) return;
             var picker=new Flyout();

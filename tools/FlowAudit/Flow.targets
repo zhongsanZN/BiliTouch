@@ -4,6 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)FlowFixture.cs" Condition="'$(MSBuildProjectName)' == 'BiliTouch.Core'" />
-    <Compile Include="$(MSBuildThisFileDirectory)FlowProbe.cs;$(MSBuildThisFileDirectory)SortingProbe.cs" Condition="'$(UseWinUI)' == 'true'" />
+    <Compile Include="$(MSBuildThisFileDirectory)FlowProbe.cs;$(MSBuildThisFileDirectory)SortingProbe.cs;$(MSBuildThisFileDirectory)CoverPreviewProbe.cs" Condition="'$(UseWinUI)' == 'true'" />
   </ItemGroup>
 </Project>

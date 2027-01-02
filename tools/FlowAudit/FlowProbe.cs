@@ -57,6 +57,14 @@ public sealed partial class MainWindow
         await follow.ReloadAllAsync();
         Check(mock.Lists == 1 && mock.Feeds == 3, "refresh-reuses-list");
         await follow.CheckSortingAsync(Check);
+        var card = new Controls.VideoCardControl { Width = 260, Height = 230 };
+        MainContentGrid.Children.Add(card);
+        try
+        {
+            await Task.Delay(150);
+            await card.CheckCoverPreviewAsync(Check);
+        }
+        finally { MainContentGrid.Children.Remove(card); }
         var player = new Controls.PlayerView();
         MainContentGrid.Children.Add(player);
         try
@@ -64,6 +72,8 @@ public sealed partial class MainWindow
             await Task.Delay(120);
             player.SetLayoutForAudit(false);
             await player.CheckThreadSortAsync(Check);
+            if (Environment.GetEnvironmentVariable("BILITOUCH_PREVIEW_CLIP") is { Length: > 0 } clip)
+                Check((await player.RunSmokeProbeAsync(clip)).Passed, "play-local-clip");
         }
         finally
         {

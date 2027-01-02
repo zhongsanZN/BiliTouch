@@ -260,6 +260,7 @@ public sealed partial class SettingsPage : Page
         UiScaleSlider.Value = Math.Clamp(s.UiScalePercent, 80, 150);
         UiScaleSlider.Header = $"软件缩放 ({(int)UiScaleSlider.Value}%)";
 
+        HoverPreviewCheck.IsChecked = s.HoverPreview;
         CardColumnsSlider.Value = Math.Clamp(s.CardColumns, 0, 8);
         CardColumnsSlider.Header = s.CardColumns <= 0 ? "卡片列数（自动）" : $"卡片列数（固定 {s.CardColumns} 列）";
 
@@ -889,6 +890,13 @@ public sealed partial class SettingsPage : Page
         UiScaleSlider.Header = $"软件缩放 ({v}%)";
         CoreSvc.Settings.SetUiScalePercent(v);
         BiliTouch.WinUI.Helpers.WinUiScale.SetPercent(v);
+    }
+
+    private void OnHoverPreviewClick(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CoreSvc.Settings.HoverPreview = HoverPreviewCheck.IsChecked == true;
+        CoreSvc.Settings.Save();
     }
 
     private void OnCardColumnsSliderChanged(object sender, RangeBaseValueChangedEventArgs e)

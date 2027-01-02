@@ -116,6 +116,7 @@ foreach ($currentArch in $targetArchs) {
         throw "VC++ 运行库的 Microsoft 签名未通过验证，请检查 $vcFile"
     }
 
+    & (Join-Path $Root 'tools/Prepare-VulkanLoader.ps1') -Arch $currentArch
     Write-Host "== 2/5 [$rid] 生成安装器与便携版共用的自包含文件 =="
     dotnet publish $CsprojPath -c $Configuration -p:Platform=$platformProp -p:Optimize=true -p:Version=$Version `
         -r $rid --self-contained true -p:PublishSingleFile=false -o $InstallerDir
@@ -129,6 +130,14 @@ foreach ($currentArch in $targetArchs) {
     $payloadsToCheck = @($InstallerDir)
     foreach ($payload in $payloadsToCheck) {
         $mpvPath = Join-Path $payload "libmpv\$rid\libmpv-2.dll"
+        $loader = Join-Path $payload "libmpv\$rid\vulkan-1.dll"
+        foreach ($part in @('vulkan-1.dll', 'VulkanRT-License.txt')) {
+            $installed = Join-Path $payload "libmpv\$rid\$part"
+            $original = Join-Path $Root "..\.tools\libmpv\$rid\$part"
+            if (!(Test-Path -LiteralPath $installed) -or (Get-FileHash $installed).Hash -ne (Get-FileHash $original).Hash) {
+                throw "播放器依赖缺失或不匹配 $installed"
+            }
+        }
         if (!(Test-Path -LiteralPath $mpvPath)) {
             throw "发布包缺少原生播放引擎: $mpvPath"
         }
@@ -150,7 +159,7 @@ foreach ($currentArch in $targetArchs) {
                 throw "发布包缺少必需资源文件: $payload / $requiredAsset"
             }
         }
-        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), (Join-Path $payload 'hostfxr.dll'), (Join-Path $payload 'coreclr.dll'), $mpvPath, $winuiDll)) {
+        foreach ($bin in @((Join-Path $payload 'BiliTouch.exe'), (Join-Path $payload 'hostfxr.dll'), (Join-Path $payload 'coreclr.dll'), $mpvPath, $loader, $winuiDll)) {
             $machine = Get-PeMachine $bin
             if ($machine -ne $expectedMachine) {
                 throw ("PE 架构不匹配: $bin 期望 0x{0:X4}，实际 0x{1:X4}" -f $expectedMachine, $machine)

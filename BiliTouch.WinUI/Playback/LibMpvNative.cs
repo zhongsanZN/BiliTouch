@@ -95,13 +95,19 @@ internal static unsafe class LibMpvNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate void MpvRenderUpdateFn(IntPtr cbCtx);
 
-    private static int _resolverRegistered;
+    private static readonly object ResolverGate = new();
+    private static bool _resolverRegistered;
+    private static IntPtr _module;
     public static string? ResolvedDllPath { get; private set; }
 
     public static void EnsureResolverRegistered()
     {
-        if (System.Threading.Interlocked.Exchange(ref _resolverRegistered, 1) != 0) return;
-        NativeLibrary.SetDllImportResolver(typeof(LibMpvNative).Assembly, ResolveLibMpv);
+        lock (ResolverGate)
+        {
+            if (_resolverRegistered) return;
+            NativeLibrary.SetDllImportResolver(typeof(LibMpvNative).Assembly, ResolveLibMpv);
+            _resolverRegistered = true;
+        }
     }
 
     public static string? FindLibMpvPath()
@@ -112,8 +118,10 @@ internal static unsafe class LibMpvNative
         {
             Path.Combine(baseDir, "libmpv", rid, "libmpv-2.dll"),
             Path.Combine(baseDir, "libmpv-2.dll"),
+#if DEBUG
             Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", "..", ".tools", "libmpv", rid, "libmpv-2.dll")),
             Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..", ".tools", "libmpv", rid, "libmpv-2.dll"))
+#endif
         };
 
         foreach (var path in candidates)
@@ -123,24 +131,37 @@ internal static unsafe class LibMpvNative
         return null;
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr LoadLibraryExW(string file, IntPtr reserved, uint flags);
+
     private static IntPtr ResolveLibMpv(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        if (!string.Equals(libraryName, DllName, StringComparison.OrdinalIgnoreCase))
-            return IntPtr.Zero;
-
-        var path = FindLibMpvPath();
-        if (path != null && NativeLibrary.TryLoad(path, out var handle))
+        if (!string.Equals(libraryName, DllName, StringComparison.OrdinalIgnoreCase)) return IntPtr.Zero;
+        lock (ResolverGate)
         {
+            if (_module != IntPtr.Zero) return _module;
+            var arch = RuntimeInformation.ProcessArchitecture;
+            var path = FindLibMpvPath() ?? throw new DllNotFoundException($"缺少 libmpv-2.dll，请覆盖安装 {arch} 完整版。");
+            // 间接依赖优先在 libmpv 同目录解析，不改变进程的全局搜索路径。
+            const uint dllDir = 0x100, appDir = 0x200, system32 = 0x800;
+            _module = LoadLibraryExW(path, IntPtr.Zero, dllDir | appDir | system32);
+            if (_module == IntPtr.Zero)
+            {
+                var code = Marshal.GetLastWin32Error();
+                var hasLoader = File.Exists(Path.Combine(Path.GetDirectoryName(path)!, "vulkan-1.dll"));
+                var reason = code switch
+                {
+                    126 when !hasLoader => "缺少随包的 vulkan-1.dll，请覆盖安装完整版",
+                    126 => "播放组件依赖缺失，请修复安装并检查系统组件",
+                    193 => "播放组件损坏或架构不匹配，请重装对应架构版本",
+                    5 => "播放组件访问被拒，请检查文件权限和隔离记录",
+                    _ => new System.ComponentModel.Win32Exception(code).Message
+                };
+                throw new DllNotFoundException($"{reason}（{arch}，错误 {code}）");
+            }
             ResolvedDllPath = path;
-            return handle;
+            return _module;
         }
-
-        if (NativeLibrary.TryLoad("libmpv-2.dll", assembly, searchPath, out var fallback))
-        {
-            ResolvedDllPath = "libmpv-2.dll (PATH)";
-            return fallback;
-        }
-        return IntPtr.Zero;
     }
 
     public static string ReadUtf8(IntPtr ptr) =>

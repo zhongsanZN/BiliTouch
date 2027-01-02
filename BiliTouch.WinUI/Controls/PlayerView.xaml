@@ -50,7 +50,11 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel x:Name="IslandTitle" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                    <Grid x:Name="IslandTitle" ColumnSpacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
                         <TextBlock x:Name="TopTitleText"
                                    Text="BiliTouch 播放器"
                                    FontSize="13.5"
@@ -58,12 +62,12 @@
                                    Foreground="{StaticResource BiliTextPrimaryBrush}"
                                    TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" />
-                        <TextBlock x:Name="TopPartText"
+                        <TextBlock x:Name="TopPartText" Grid.Column="1"
                                    FontSize="12"
                                    Foreground="{StaticResource BiliTextTertiaryBrush}"
                                    VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
+                    </Grid>
                     <Viewbox x:Name="PlaybackMood" Grid.Column="1" Width="36" Height="36" Margin="8,0,0,0"
                              IsHitTestVisible="False" Visibility="Collapsed" />
                 </Grid>
@@ -683,8 +687,6 @@
                                FontSize="16"
                                FontWeight="Bold"
                                LineHeight="23"
-                               MaxLines="2"
-                               TextTrimming="CharacterEllipsis"
                                TextWrapping="Wrap"
                                IsTextSelectionEnabled="True" />
                     <TextBlock x:Name="DetailStatsText"
