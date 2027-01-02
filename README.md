@@ -8,30 +8,28 @@
 
 Windows 10 / 11 · Linux（实验性） · x64 / ARM64
 
-[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.3 更新说明](docs/release-notes/v0.5.3.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues) · [NoAnthropic](NOANTHROPIC.md)
+[下载最新版本](https://github.com/zhongsanZN/BiliTouch/releases/latest) · [选择安装包](#下载安装) · [0.5.4 更新说明](docs/release-notes/v0.5.4.md) · [源码](https://github.com/zhongsanZN/BiliTouch/tree/main) · [反馈问题](https://github.com/zhongsanZN/BiliTouch/issues) · [NoAnthropic](NOANTHROPIC.md)
 
 </div>
 
-## 0.5.3 有哪些变化
+## 0.5.4 有哪些变化
 
-这次聚焦日常浏览的响应速度、动态未读标记、评论回复阅读以及播放和界面细节。动态正文不再等待完整关注名单；楼中楼独立按时间或热度排列；封面缓存共享并发解码，播放器与超级岛优化画面交接及后台刷新。首页图标提供静态、时段、活泼三种模式。
+- **封面预览**　鼠标悬停半秒后自动轮播视频分镜，左右移动即可查看对应时间点。可在设置中关闭。
+- **长标题**　简介与动态内完整换行。首页卡片保持底部对齐，鼠标悬停标题或长按卡片即可查看长标题全文。
+- **播放与兼容性**　Windows 安装包补齐播放器依赖。新增可自定义快捷键和定点缩放，改进推荐视频连续回退、稍后再看及窗口位置恢复。
 
-- **动态与评论**　动态正文、关注名单和在播信息并行更新；刷新、分页、未读名单延迟返回均重新分组，楼中楼默认按时间从早到晚，热度排序独立于主评论。
-- **播放与动效**　减少返回转场的渲染锁等待、隐藏状态下的进度通知和主题反馈动画的 UI 定时器，合并播放器及直播间音量保存请求。
-- **卡片与加载**　减少视频卡片换页重绑、封面并发解码和重复网络请求，改善追番、投稿、搜索与个人主页的异步加载顺序。
-
-[完整 0.5.3 更新说明](docs/release-notes/v0.5.3.md) · [0.5.2 更新说明](docs/release-notes/v0.5.2.md)
+[完整 0.5.4 更新说明](docs/release-notes/v0.5.4.md) · [0.5.3 更新说明](docs/release-notes/v0.5.3.md)
 
 ## 下载安装
 
-到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。也可以直接点击下表中的文件名下载 0.5.3。旧版本的平台支持以各自的附件为准。
+到 [GitHub Releases](https://github.com/zhongsanZN/BiliTouch/releases) 展开对应版本的 **Assets**。也可以直接点击下表中的文件名下载 0.5.4。旧版本的平台支持以各自的附件为准。
 
 | 系统和处理器 | 选择这个文件 |
 | :--- | :--- |
-| Windows x64 · Intel / AMD | [`BiliTouch-0.5.3-setup.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.3/BiliTouch-0.5.3-setup.exe) |
-| Windows ARM64 · 骁龙版 Surface 等 | [`BiliTouch-0.5.3-setup-arm64.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.3/BiliTouch-0.5.3-setup-arm64.exe) |
-| Linux（实验性） x64 | [`BiliTouch-0.5.3-linux-x64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.3/BiliTouch-0.5.3-linux-x64.tar.gz) |
-| Linux（实验性） ARM64 | [`BiliTouch-0.5.3-linux-arm64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.3/BiliTouch-0.5.3-linux-arm64.tar.gz) |
+| Windows x64 · Intel / AMD | [`BiliTouch-0.5.4-setup.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.4/BiliTouch-0.5.4-setup.exe) |
+| Windows ARM64 · 骁龙版 Surface 等 | [`BiliTouch-0.5.4-setup-arm64.exe`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.4/BiliTouch-0.5.4-setup-arm64.exe) |
+| Linux（实验性） x64 | [`BiliTouch-0.5.4-linux-x64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.4/BiliTouch-0.5.4-linux-x64.tar.gz) |
+| Linux（实验性） ARM64 | [`BiliTouch-0.5.4-linux-arm64.tar.gz`](https://github.com/zhongsanZN/BiliTouch/releases/download/v0.5.4/BiliTouch-0.5.4-linux-arm64.tar.gz) |
 
 **Windows**　安装包自带 .NET 10、Windows App SDK 与 libmpv，按需离线安装相应架构的 VC++ 运行库。后续可在应用内检查更新。
 
@@ -78,7 +76,7 @@ Windows 平板可以在「设置 → 通用 → 平板模式」选择关闭、�
 
 ## 从源码构建
 
-默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.3](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.3)。
+默认分支 `main` 同时维护 [Windows 客户端](BiliTouch.WinUI/)、[共享核心](BiliTouch.Core/) 和 [Linux（实验性）](BiliTouch.Linux.Uno/)。新 PR 请以 `main` 为目标。要复现已发布的版本，请检出对应标签，例如 [v0.5.4](https://github.com/zhongsanZN/BiliTouch/tree/v0.5.4)。
 
 Windows 开发请在 `BiliTouch.sln` 中选择 `BiliTouch.WinUI` 作为启动项目。`BiliTouch/` 下的 WPF 工程用于兼容性回归，资源也由当前版本复用。Linux 构建见[打包说明](docs/Linux-打包.md)。
 
